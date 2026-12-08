@@ -225,7 +225,7 @@ async function main() {
   const assetCards = loadAssetCardPrompts(ASSET_CARDS_FILE);
   let assetsUpdated = 0;
   for (const a of nextState.assets || []) {
-    if (a.locked || (Array.isArray(a.images) && a.images.length > 0)) continue;
+    if (a.locked) continue;
     const card = assetCards.get(a.name);
     if (!card) continue;
     let changed = false;
