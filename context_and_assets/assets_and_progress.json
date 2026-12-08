@@ -1,0 +1,30 @@
+{
+  "skill_name": "jimeng-multishot-storyboard-director",
+  "project_name": "新小说名称占位",
+  "current_progress": {
+    "completed_episodes": [],
+    "completed_segments": [],
+    "next_segment_to_process": "EP01-01",
+    "next_chapter": 1,
+    "key_plot_summary": "新书开篇待启动。"
+  },
+  "key_rules_checklist": {
+    "segment_duration_range_sec": [15, 30],
+    "integer_duration_required": true,
+    "require_duration_calculator": true,
+    "no_two_speakers_in_one_shot": true,
+    "preserve_complete_idioms_and_phrasing": true,
+    "split_dense_dialogue_sequential": true,
+    "single_character_fast_cuts_for_shock": true,
+    "static_character_bar_only": true,
+    "absolute_screen_coordinates": true,
+    "dual_end_safety_redlines": true,
+    "aspect_ratio": "16:9",
+    "zero_offscreen_narration": true,
+    "no_unreadable_screen_text_reliance": true
+  },
+  "active_characters": [],
+  "key_locations": [],
+  "key_props": [],
+  "key_vehicles": []
+}
