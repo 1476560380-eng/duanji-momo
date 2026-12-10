@@ -1,4 +1,4 @@
-# AI 漫剧 / 短剧分镜导演系统 —— 多画风通用母版（v2.0.0）
+# AI 漫剧 / 短剧分镜导演系统 —— 多画风通用母版（v2.1.0）
 
 本仓库为**「零旧作残留、多画风可切换」**的 AI 漫剧/短剧分镜生产通用母版，已将导演时序铁律、多智能体隔离流水线、台词盲读与审校单、防偷懒质检与墨鱼丸一键同步全部封装完毕，可直接克隆用于任意题材与任意画风（3D CG / 纯 2D 日漫 / 新中式国风仙侠 / 自定义画风）的长篇小说改编。
 
@@ -8,18 +8,22 @@
 .
 ├── README.md                                          # 本说明与开新书启动指南
 ├── 01_原著小说/                                        # 【把新小说放这里】支持 .txt / .md 原文文件
-├── 02_拆段大纲/                                        # Stage 1 拆段规划 & Stage 3 纯台词审校单
+├── 02_拆段大纲/                                        # Stage 0 分集大纲、Stage 1.5 定稿剧本 & 台词审校单
 ├── 03_分镜成品/                                        # 每集多镜分镜提示词定稿
 ├── 04_资产与参考图/                                    # 四类资产参考图与出卡结果目录
 ├── director_skill/
 │   └── SKILL.md                                       # 核心分镜导演规范（已与画风解耦）
 ├── rules_and_guides/
 │   ├── project_style_and_rules.md                     # 【画风预设包中心】3D / 2D日漫 / 国风仙侠 / 自定义
-│   ├── multi_agent_workflow.md                        # 多智能体总控调度与上下文隔离规范
-│   └── storyboard_and_script_guide.md                 # 分镜提示词撰写与剧本拆分实操指南
+│   ├── multi_agent_workflow.md                        # 多智能体上下半场解耦调度与防卡死规范
+│   ├── script_adaptation_guide.md                     # 【上半场】小说改 AI 漫剧剧本规范（v2.1）
+│   └── storyboard_and_script_guide.md                 # 【下半场】分镜提示词撰写与导演拍法指南
 ├── scripts/
-│   ├── validate_storyboard.py                         # 硬质检（秒数/外框/红线词/语速哨兵/特效计数）
-│   ├── extract_dialogue_sheet.py                      # 一键抽提 30 秒纯台词审校单
+│   ├── locate_chapters.py                             # 零原文污染章节行号定位
+│   ├── validate_script.py                             # 上半场剧本硬质检（单句字数/纯台词/禁词）
+│   ├── validate_storyboard.py                         # 下半场分镜硬质检（秒数/双场景/语速/特效计数）
+│   ├── validate_asset_cards.py                        # 出卡硬质检（白名单/零特效/交互支点）
+│   ├── extract_dialogue_sheet.py                      # 一键抽提纯台词审校单
 │   ├── extract_asset_brief.py                         # 一键抽提本集资产交互规格简报
 │   └── normalize_headings.mjs                         # 墨鱼丸标题与正文清洗模块
 ├── context_and_assets/
@@ -27,7 +31,7 @@
 │   └── assets_and_progress.json                       # 空白新书结构化进度配置
 ├── sync_to_moyuwan.mjs                                # 墨鱼丸分镜与素材卡双入库同步脚本
 ├── 一键同步到墨鱼丸.command                            # Mac 双击一键开关门同步入口
-├── VERSION                                            # 当前母版版本号（2.0.0）
+├── VERSION                                            # 当前母版版本号（2.1.0）
 └── CHANGELOG.md                                       # 版本更新记录
 ```
 
@@ -36,4 +40,4 @@
 1. **选定/定制画风包**：打开 `rules_and_guides/project_style_and_rules.md`，在【当前激活画风包】选择 `预设 A（双城 3D＋局部 2D 叠画）`、`预设 B（高精 2D 日漫）`、`预设 C（新中式国风仙侠）` 或填写 `自定义 D`（基底画风、负面提示词与配套特效工具箱会自动联动）。
 2. **放入原著小说**：将新小说的 `.txt` 或 `.md` 文件放入 `01_原著小说/`，并在 `context_and_assets/assets_and_progress.md` / `.json` 填入书名。
 3. **指派总控开工**：对 AI 总控下达指令：
-   > “你是本项目的总控指挥官（零原文污染、只做调度与质检）。请按顺序读取 `README.md`、`rules_and_guides/multi_agent_workflow.md`、`rules_and_guides/project_style_and_rules.md`、`director_skill/SKILL.md`、`context_and_assets/assets_and_progress.md`，然后定位第 1 章行号并启动 Stage 1。”
+   > “你是本项目的总控指挥官（零原文污染、只做调度与质检，遵循 v2.1 上下半场解耦流程）。请按顺序读取 `README.md`、`rules_and_guides/multi_agent_workflow.md`、`rules_and_guides/script_adaptation_guide.md`、`rules_and_guides/project_style_and_rules.md`、`context_and_assets/assets_and_progress.md`，用 `scripts/locate_chapters.py` 查看章节行号并按当前进度断点继续推进（若新开 5 集单元先跑 Stage 0）。”

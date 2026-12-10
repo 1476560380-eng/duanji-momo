@@ -6,7 +6,7 @@ APP_PATH="/Users/zhishu/Desktop/墨鱼丸工作台.app"
 SYNC_SCRIPT="$SCRIPT_DIR/sync_to_moyuwan.mjs"
 
 echo "========================================"
-echo "  星际 测试1 · 一键同步分镜与素材卡到墨鱼丸"
+echo "  通用漫剧母版 · 一键同步分镜与素材卡到墨鱼丸"
 echo "========================================"
 
 if pgrep -f "墨鱼丸工作台.app/Contents/MacOS/Electron" >/dev/null 2>&1; then

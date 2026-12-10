@@ -1,5 +1,6 @@
 .DS_Store
 01_原著小说/*.txt
+02_拆段大纲/_draft_*
 03_分镜成品/_draft_*
 03_分镜成品/_reviewed_*
 context_and_assets/_asset_brief_*

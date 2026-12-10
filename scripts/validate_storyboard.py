@@ -4,7 +4,7 @@
 1. 检查段落标题是否符合 `## 第X集 · 第XX段（XX秒）`
 2. 检查外框 `场景/人物/道具` 三行是否在 ```text 之前、无括号、无 @、无反引号
 3. 检查每段是否有至少 1 个 ```text 代码块，且包含【负面提示】
-4. 解析 `[镜头X] X.Xs` 逐镜累加秒数，核验是否在 15~30 整数秒区间且与标题/表头一致
+4. 解析 `[镜头X] X.Xs` 逐镜累加秒数，核验是否在 15~45 整数秒区间且与标题/表头一致
 5. 检查【出场角色与音色锚点】是否误写屏幕方位词（【画面前景/深处/左侧/右侧】）
 6. 检查是否误用相对运动禁词（向前冲/向后退/面朝前方/面朝后方/面对面冲去）
 7. 检查是否命中双端内容安全红线词（自杀/老子/他妈/光屁股/遛鸟/吃小孩/流血/炸药等）
@@ -19,6 +19,8 @@ FORBIDDEN_SAFETY_WORDS = [
     "自杀",
     "老子",
     "他妈",
+    "他爹",
+    "卧槽",
     "光屁股",
     "遛鸟",
     "全裸",
@@ -26,11 +28,14 @@ FORBIDDEN_SAFETY_WORDS = [
     "头破血流",
     "鲜血",
     "流血",
+    "血液",
+    "血迹",
     "炸药",
     "旁白",
 ]
 VOICE_ANCHOR_POS_WORDS = ["【画面前景】", "【画面深处】", "【画面左侧】", "【画面右侧】"]
 FORBIDDEN_DRAFT_LEFTOVERS = ["改为", "不对，", "让我们", "总长不变"]
+SILENT_TOKENS = {"无对白", "（无对白）", "(无对白)", "无"}
 HEADING_RE = re.compile(r"^##\s+第(\d+)集\s*·\s*第(\d+)段（(\d+(?:\.\d+)?)秒）\s*$")
 SHOT_RE = re.compile(r"^\[镜头\s*(\d+)\]\s*(\d+(?:\.\d+)?)s\s*\|", re.MULTILINE)
 
@@ -46,6 +51,7 @@ def validate_file(md_path: Path) -> int:
 
     errors = 0
     warnings = 0
+    seg_durs = []
 
     for idx, start in enumerate(seg_indices):
         end = seg_indices[idx + 1] if idx + 1 < len(seg_indices) else len(lines)
@@ -78,6 +84,7 @@ def validate_file(md_path: Path) -> int:
             print(f"❌ [{title}] 第一个代码块未包含【负面提示】")
             errors += 1
 
+        scene_val = ""
         for field in ("场景", "人物", "道具"):
             m_f = re.search(rf"^{field}：(.+)$", outer_header, re.MULTILINE)
             if not m_f:
@@ -85,6 +92,8 @@ def validate_file(md_path: Path) -> int:
                 errors += 1
                 continue
             val = m_f.group(1).strip()
+            if field == "场景":
+                scene_val = val
             for bad_ch in ("（", "）", "(", ")", "@", "`"):
                 if bad_ch in val:
                     print(f"❌ [{title}] `{field}：` 行包含禁止字符 `{bad_ch}` -> {val}")
@@ -106,33 +115,83 @@ def validate_file(md_path: Path) -> int:
         shot_matches = SHOT_RE.findall(prompt_block)
         shot_durs = [float(d) for _, d in shot_matches]
 
-        # 非阻塞净语速提醒：单镜净语速 > 6.5 字/秒（扣除 0.6s 起收口气口）时给温和 Warning
+        # 非阻塞净语速与站桩念稿哨兵：
+        # 1) 单镜净语速 > 6.5 字/秒（扣除 0.6s 起收口气口）给 Warning
+        # 2) 无对白单镜 > 4.5s 给 Warning（兼容“无对白”与“（无对白）”）
+        # 3) 同一角色连续 >= 3 镜且累计 > 10.0s 无打断说话给站桩 Warning
         shot_blocks = re.findall(
             r"\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)s[^\n]*\n([\s\S]*?)(?=\n\[镜头\d+\]|\n【负面提示】|\Z)",
             prompt_block,
         )
+        streak_speaker = None
+        streak_cnt = 0
+        streak_dur = 0.0
+        streak_warned = False
+
+        def flush_streak() -> None:
+            nonlocal warnings, streak_speaker, streak_cnt, streak_dur, streak_warned
+            if streak_speaker and streak_cnt >= 3 and streak_dur > 10.0 and not streak_warned:
+                print(
+                    f"⚠️ [{title}] 疑似站桩念稿：`{streak_speaker}` 连续 {streak_cnt} 镜（{streak_dur:.1f}s）无反应镜/换人打断，建议拆镜或补听者反应"
+                )
+                warnings += 1
+            streak_speaker = None
+            streak_cnt = 0
+            streak_dur = 0.0
+            streak_warned = False
+
         for s_no, s_dur_str, s_body in shot_blocks:
             s_dur = float(s_dur_str)
             m_d = re.search(r"【台词】：([^\n]+)", s_body)
-            if m_d and m_d.group(1).strip() != "无对白":
-                m_q = re.search(r"“([^”]+)”", m_d.group(1))
-                if m_q and s_dur > 0.6:
-                    cjk_cnt = len(re.findall(r"[\u4e00-\u9fff0-9A-Za-z]", m_q.group(1)))
+            dia_val = m_d.group(1).strip() if m_d else ""
+            is_silent = (not dia_val) or (dia_val in SILENT_TOKENS)
+            if is_silent:
+                flush_streak()
+                if s_dur > 4.5:
+                    print(
+                        f"⚠️ [{title} 镜{s_no}] 无对白单镜时长 {s_dur}s > 4.5s，请确认是否节奏偏慢或发呆"
+                    )
+                    warnings += 1
+            else:
+                m_spk = re.match(r"^([^：“\":]+)[：:]", dia_val)
+                spk = m_spk.group(1).strip() if m_spk else "__unknown__"
+                if spk == streak_speaker:
+                    streak_cnt += 1
+                    streak_dur += s_dur
+                else:
+                    flush_streak()
+                    streak_speaker = spk
+                    streak_cnt = 1
+                    streak_dur = s_dur
+
+                spoken_part = re.split(r"[（(]语速[：:]", dia_val, maxsplit=1)[0]
+                quotes = re.findall(r"“([^”]+)”", spoken_part)
+                if quotes and s_dur > 0.6:
+                    cjk_cnt = sum(
+                        len(re.findall(r"[\u4e00-\u9fff0-9A-Za-z]", q)) for q in quotes
+                    )
                     rate = cjk_cnt / (s_dur - 0.6)
                     if rate > 6.5:
                         print(
                             f"⚠️ [{title} 镜{s_no}] 净语速 {rate:.1f}字/秒（{cjk_cnt}字/{s_dur}s）偏快，请确认能否念完或有无硬缩词"
                         )
                         warnings += 1
+        flush_streak()
 
         if not shot_durs:
             print(f"❌ [{title}] 未解析到 `[镜头X] X.Xs | ...` 镜头行")
             errors += 1
         else:
             total_dur = round(sum(shot_durs), 2)
-            if not (15.0 <= total_dur <= 30.0):
-                print(f"❌ [{title}] 真实累加时长 {total_dur}秒 超出 15~30秒 区间")
+            seg_durs.append(total_dur)
+            if not (15.0 <= total_dur <= 45.0):
+                print(f"❌ [{title}] 真实累加时长 {total_dur}秒 超出 15~45秒 区间")
                 errors += 1
+            if total_dur > 30.0 and ("，" in scene_val or "," in scene_val):
+                print(
+                    f"⚠️ [{title}] 时长 {total_dur}秒 > 30秒 且包含多场景（{scene_val}），建议拆回 ≤30秒 或改跨段单场景互切防漂移"
+                )
+                warnings += 1
             if abs(total_dur - round(total_dur)) > 1e-6:
                 print(f"❌ [{title}] 整段总时长必须为整数秒（当前 {total_dur}秒）")
                 errors += 1
@@ -175,12 +234,23 @@ def validate_file(md_path: Path) -> int:
                 f"⚠️ [{title}] 本段局部视觉特效为 0 处（若为有意留白可忽略，若为喜剧/爆点段请确认是否漏加）"
             )
             warnings += 1
+        elif fx_count > 4:
+            print(
+                f"⚠️ [{title}] 本段局部视觉特效达 {fx_count} 处（超出 1～4 处均衡建议，请确认是否过度堆砌）"
+            )
+            warnings += 1
 
         print(
             f"✅ [{title}] 核验完成: {len(shot_durs)} 镜, 真实累加 {round(sum(shot_durs), 2)} 秒, 局部特效 {fx_count} 处"
         )
 
-    print(f"\n质检汇总: {errors} 个错误, {warnings} 个警告")
+    if seg_durs:
+        dist = " / ".join(f"{int(d) if d.is_integer() else d}s" for d in seg_durs)
+        total_ep = round(sum(seg_durs), 2)
+        print(
+            f"\n整集时长分布: 共 {len(seg_durs)} 段, 合计 {int(total_ep) if total_ep.is_integer() else total_ep}秒 ({dist})"
+        )
+    print(f"质检汇总: {errors} 个错误, {warnings} 个警告")
     return 1 if errors > 0 else 0
 
 

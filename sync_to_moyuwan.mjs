@@ -106,7 +106,7 @@ function collectFiles(targets) {
   }
   return fs
     .readdirSync(STORYBOARD_DIR)
-    .filter((f) => /\.(md|txt|markdown)$/i.test(f) && !f.startsWith(".") && f.toLowerCase() !== "readme.md")
+    .filter((f) => /\.(md|txt|markdown)$/i.test(f) && !f.startsWith(".") && !f.startsWith("_") && f.toLowerCase() !== "readme.md")
     .map((f) => path.join(STORYBOARD_DIR, f))
     .filter((p) => fs.statSync(p).isFile())
     .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));

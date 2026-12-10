@@ -1,6 +1,8 @@
 {
   "skill_name": "jimeng-multishot-storyboard-director",
   "project_name": "新小说名称占位",
+  "style_preset": "预设 A（Fortiche 3D CG ＋ 多元局部 2D 叠画）",
+  "system_voice": "（开新书时如有画外系统/广播声线，在此锁定音色特质）",
   "current_progress": {
     "completed_episodes": [],
     "completed_segments": [],
@@ -9,7 +11,7 @@
     "key_plot_summary": "新书开篇待启动。"
   },
   "key_rules_checklist": {
-    "segment_duration_range_sec": [15, 30],
+    "segment_duration_range_sec": [15, 45],
     "integer_duration_required": true,
     "require_duration_calculator": true,
     "no_two_speakers_in_one_shot": true,

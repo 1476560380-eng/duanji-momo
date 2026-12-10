@@ -9,10 +9,12 @@ import argparse
 import re
 from pathlib import Path
 
+SILENT_TOKENS = {"无对白", "（无对白）", "(无对白)", "无"}
 HEADING_RE = re.compile(r"^##\s+第(\d+)集\s*·\s*第(\d+)段（(\d+(?:\.\d+)?)秒）\s*$")
 SHOT_BLOCK_RE = re.compile(
-    r"\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)s\s*\|\s*([^\|\n]+)\|\s*[^\n]+\n([\s\S]*?)(?=\n\[镜头\d+\]|\n【负面提示】|\Z)"
+    r"\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)s\s*\|\s*([^\|\n]+)(?:\|[^\n]*)?\n([\s\S]*?)(?=\n\[镜头\d+\]|\n【负面提示】|\Z)"
 )
+SCENE_RE = re.compile(r"^场景：([^\n]+)", re.MULTILINE)
 DIALOGUE_RE = re.compile(r"【台词】：([^\n]+)")
 QUOTE_RE = re.compile(r"“([^”]+)”")
 CJK_RE = re.compile(r"[\u4e00-\u9fff0-9A-Za-z]")
@@ -45,16 +47,21 @@ def extract_sheet(md_path: Path) -> str:
         m_code = re.search(r"```text\s*\n([\s\S]*?)\n```", block)
         if not m_code:
             continue
+        outer_header = block[: m_code.start()]
+        m_scene = SCENE_RE.search(outer_header)
+        scene_tag = f"｜场景：{m_scene.group(1).strip()}" if m_scene else ""
         prompt = m_code.group(1)
 
-        out_lines.append(f"## 第 {headings[i][3]} 段（{seg_dur}秒）")
+        out_lines.append(f"## 第 {headings[i][3]} 段（{seg_dur}秒）{scene_tag}")
         for sm in SHOT_BLOCK_RE.finditer(prompt):
             shot_no, dur_s, short_title, body = sm.groups()
             dur = float(dur_s)
+            short_title = short_title.strip()
             m_dia = DIALOGUE_RE.search(body)
             dia_raw = m_dia.group(1).strip() if m_dia else "无对白"
-            if dia_raw == "无对白":
-                out_lines.append(f"- `[镜{int(shot_no):02d}]` {dur_s}s | *（无对白）*")
+            if dia_raw in SILENT_TOKENS:
+                note = f" · {short_title}" if short_title else ""
+                out_lines.append(f"- `[镜{int(shot_no):02d}]` {dur_s}s | *（无对白{note}）*")
                 continue
 
             m_q = QUOTE_RE.search(dia_raw)
