@@ -1,5 +1,11 @@
 # 版本更新记录（CHANGELOG）
 
+## v2.1.1（2026-12-12）
+- **标杆拉片 SOP 与出卡防串位/高精致服饰规则升级**：
+  - 新增 `rules_and_guides/benchmark_reverse_engineering_sop.md`：固化开新题材或瓶颈调优时的“三级启动判断 + 四步拉片逆向拆解与双层规则写回 SOP”及模板 A/B 一键投喂指令。
+  - 将 `rules_and_guides/project_style_and_rules.md` 与 `rules_and_guides/script_adaptation_guide.md` 的资产建卡规则从“三刀切”升级为**「专卡防串位」**（凡承担交互/台词/动作的临时配角/NPC 必建 `C` 卡、高频手持与关键交互物件必建 `P` 卡，仅固定场景大件融景与纯背景无特写小摆件免卡）。
+  - 在 `rules_and_guides/project_style_and_rules.md` 第四节新增**「全员服饰高精致度、严禁过于朴素」**铁律（靠风格流派与配色体系拉开角色区分，严禁靠廉价/朴素装做反差）。
+
 ## v2.1.0（2026-12-11）
 - **上下半场彻底解耦流水线（v2.1）升级**：
   - 新增 `rules_and_guides/script_adaptation_guide.md` 与 `scripts/locate_chapters.py`、`scripts/validate_script.py`：引入 Stage 0（5 集单元统筹）、Stage 1（分集剧本撰写）、Stage 1.5（导演盲审真剧本）上半场剧作工坊；在写分镜前一次性定死大纲、台词与断头台咬合，取消下半场二次审台词打断。

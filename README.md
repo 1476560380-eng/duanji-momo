@@ -1,4 +1,4 @@
-# AI 漫剧 / 短剧分镜导演系统 —— 多画风通用母版（v2.1.0）
+# AI 漫剧 / 短剧分镜导演系统 —— 多画风通用母版（v2.1.1）
 
 本仓库为**「零旧作残留、多画风可切换」**的 AI 漫剧/短剧分镜生产通用母版，已将导演时序铁律、多智能体隔离流水线、台词盲读与审校单、防偷懒质检与墨鱼丸一键同步全部封装完毕，可直接克隆用于任意题材与任意画风（3D CG / 纯 2D 日漫 / 新中式国风仙侠 / 自定义画风）的长篇小说改编。
 
@@ -17,7 +17,8 @@
 │   ├── project_style_and_rules.md                     # 【画风预设包中心】3D / 2D日漫 / 国风仙侠 / 自定义
 │   ├── multi_agent_workflow.md                        # 多智能体上下半场解耦调度与防卡死规范
 │   ├── script_adaptation_guide.md                     # 【上半场】小说改 AI 漫剧剧本规范（v2.1）
-│   └── storyboard_and_script_guide.md                 # 【下半场】分镜提示词撰写与导演拍法指南
+│   ├── storyboard_and_script_guide.md                 # 【下半场】分镜提示词撰写与导演拍法指南
+│   └── benchmark_reverse_engineering_sop.md           # 【前置/迭代】标杆拉片逆向拆解与规则迭代 SOP
 ├── scripts/
 │   ├── locate_chapters.py                             # 零原文污染章节行号定位
 │   ├── validate_script.py                             # 上半场剧本硬质检（单句字数/纯台词/禁词）
@@ -31,7 +32,7 @@
 │   └── assets_and_progress.json                       # 空白新书结构化进度配置
 ├── sync_to_moyuwan.mjs                                # 墨鱼丸分镜与素材卡双入库同步脚本
 ├── 一键同步到墨鱼丸.command                            # Mac 双击一键开关门同步入口
-├── VERSION                                            # 当前母版版本号（2.1.0）
+├── VERSION                                            # 当前母版版本号（2.1.1）
 └── CHANGELOG.md                                       # 版本更新记录
 ```
 
