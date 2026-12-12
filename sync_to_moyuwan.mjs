@@ -160,6 +160,11 @@ async function main() {
 
   const stripOuterSixAndFence = (segText) =>
     segText.replace(
+      /(^#{2,6}[ \t]*[^\n]*第\s*\d+\s*段[^\n]*\n)(?:(?!^#{1,6}[ \t]).*\r?\n)*?```(?:text)?[ \t]*\r?\n([\s\S]*?)\r?\n```/gm,
+      "$1\n$2"
+    );
+  const legacyStripOuterSixAndFence = (segText) =>
+    segText.replace(
       /(^#{1,6}[ \t]*第[^\n]+\n)[\s\S]*?```(?:text)?[ \t]*\r?\n([\s\S]*?)\r?\n```/gm,
       "$1\n$2"
     );
@@ -175,7 +180,18 @@ async function main() {
     const old = existingByName.get(item.name);
     const oldSource = old?.sourceSnapshot?.content ?? old?.content;
     const cleanedItem = stripOuterSixAndFence(item.content);
-    if (old && (oldSource === cleanedItem || old.content === cleanedItem)) {
+    const legacyCleaned = legacyStripOuterSixAndFence(item.content);
+    const expectedSegCount = (item.content.match(/^#{2,6}[ \t]*[^\n]*第\s*\d+\s*段[^\n]*/gm) || []).length;
+    const oldVideoCount = old ? (state.videos || []).filter((v) => v.docId === old.id).length : 0;
+    const segCountOk = expectedSegCount === 0 || oldVideoCount === expectedSegCount;
+    if (
+      old &&
+      segCountOk &&
+      (oldSource === cleanedItem ||
+        old.content === cleanedItem ||
+        oldSource === legacyCleaned ||
+        old.content === legacyCleaned)
+    ) {
       unchanged.push(item.name);
       continue;
     }

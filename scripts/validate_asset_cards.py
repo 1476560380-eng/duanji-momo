@@ -127,6 +127,14 @@ def validate_cards(cards_path: Path, whitelist_path: Path | None = None) -> int:
 
     whitelist = load_whitelist(whitelist_path) if whitelist_path else set()
     scene_briefs = load_scene_briefs(whitelist_path.parent) if whitelist_path else {}
+    # Collect all base character names (C* without '-') to detect cross-character name leakage in variants
+    base_char_names: set[str] = set()
+    for blk in card_blocks:
+        hm = CARD_HEADER_RE.match(blk.splitlines()[0].strip())
+        if hm:
+            c_code, c_name = hm.group(1).strip(), hm.group(2).strip()
+            if c_code.startswith("C") and "-" not in c_code:
+                base_char_names.add(c_name)
     errors = 0
     warnings = 0
     seen_names: set[str] = set()
@@ -193,6 +201,15 @@ def validate_cards(cards_path: Path, whitelist_path: Path | None = None) -> int:
                         errors += 1
 
         elif code.startswith("C"):
+            if "-" in code and "·" in name:
+                owner_name, variant_suffix = name.split("·", 1)
+                owner_name = owner_name.strip()
+                for other_char in sorted(base_char_names):
+                    if other_char != owner_name and len(other_char) >= 2 and other_char in variant_suffix:
+                        print(
+                            f"❌ [{label}] 变体名夹带其他角色名「{other_char}」，易引发资产串位/串脸（请改为纯服饰特征名）"
+                        )
+                        errors += 1
             for kw in ("four-panel", "front view", "back view"):
                 if kw not in pos_lower:
                     print(f"⚠️ [{label}] 角色卡建议包含四视图关键词 `{kw}`")

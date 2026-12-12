@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""上半场分集剧本轻量硬校验脚本（安全网，不束缚动作文笔）：
+"""上半场分集剧本轻量硬校验脚本（安全网，不束缚动作文笔，支持自然完整活人口语）：
 1. 检查必需核心段落结构（章节边界 / 纯资产白名单 / 正式分集剧本正文 / 跨集断头台咬合锚点）
-2. 检查正文内每句台词是否超长（> 15 字 Warning，防即梦吞字）
-3. 统计纯台词总量（参考 250~450 字，< 200 或 > 480 给 Warning；正文总字数仅统计不卡死）
+2. 检查正文内每句台词字数（常规 6~20 字自然口语，21~24 字给气口提示，> 24 字 Warning 建议按自然逗号气口拆成紧邻 2 行防单镜超 4.8s）
+3. 统计纯台词总量（推荐 380~650 字，兼容警戒区间 250~720 字；正文总字数仅统计不卡死）
 4. 拦截正文混入分镜工程词（[镜头X]、推拉摇移、8K/HDR、负面提示）或违规形式（OS/内心独白/旁白/Q版/弹幕）
 5. 拦截正文触发双端安全红线词（鲜血/流血/血液/血迹/自杀/粗口等）
-6. 检查单段连续无台词纯动作是否 > 5 行，以及白名单是否混入当前项目配置的免单卡（见 `DISALLOWED_PROP_CARDS`）
+6. 检查单段连续无台词纯动作是否 > 5 行，检查结构化《本集交接因果卡》必需字段与盲听双代词/模糊指代风险
 """
 
 from __future__ import annotations
@@ -58,13 +58,17 @@ FORBIDDEN_SAFETY_WORDS = (
     "死亡游戏",
 )
 
-# 开新书如有明确并入场景/正文直出的免单道具编号，可在此配置拦截前缀，如 ("P02 ·",)
+# 可按单书需要填写免单卡黑名单（如 ("P02 ·", "P05 ·")），通用母版默认为空
 DISALLOWED_PROP_CARDS: tuple[str, ...] = ()
 
 SEG_HEADER_RE = re.compile(r"^###\s+第\s*(\d+)\s*段[^\n]*")
 DIALOGUE_LINE_RE = re.compile(r"^([^「“\n：:]+)[：:]\s*[「“](.+)[」”]\s*$")
 QUOTED_SPAN_RE = re.compile(r"[「“]([^」”]+)[」”]")
 CJK_ALNUM_RE = re.compile(r"[\u4e00-\u9fff0-9A-Za-z]")
+VAGUE_DIALOGUE_CHECKS = (
+    (re.compile(r"(?=.*(?<!其)他(?!们|人))(?=.*她(?!们))"), "单句同时含『他』与『她』双第三人称代词，盲听易歧义，请用姓名/称谓消歧"),
+    (re.compile(r"(?:这东西|那东西|这玩意|那玩意)"), "含模糊指代词，建议直呼具体道具/怪物/实体名以保证盲听可读"),
+)
 
 
 def extract_section(text: str, heading_prefix: str) -> str:
@@ -159,11 +163,20 @@ def validate_script(md_path: Path) -> int:
                 total_dialogue_chars += line_chars
                 if line_chars > max_line_chars:
                     max_line_chars = line_chars
-                if line_chars > 15:
+                if line_chars > 24:
                     print(
-                        f"⚠️ [{seg_title}] 单句台词 {line_chars} 字 > 15 字（即梦有吞字风险）-> {ln}"
+                        f"⚠️ [{seg_title}] 单句台词 {line_chars} 字 > 24 字（建议按自然逗号气口拆成紧邻 2 行，防单镜 > 4.8s 漂移或吞字）-> {ln}"
                     )
                     warnings += 1
+                elif line_chars > 20:
+                    print(
+                        f"ℹ️ [{seg_title}] 完整长句 {line_chars} 字（21~24 字，请确认分镜按气口拆 2 镜或给足 4.5~4.8s）-> {ln}"
+                    )
+                spoken_joined = "".join(quotes)
+                for pat, reason in VAGUE_DIALOGUE_CHECKS:
+                    if pat.search(spoken_joined):
+                        print(f"⚠️ [{seg_title}] 台词盲听指代风险（{reason}）-> {ln}")
+                        warnings += 1
             else:
                 # Ignore scene switch tags like `【演播室】...` if inline with action
                 action_streak += 1
@@ -175,14 +188,34 @@ def validate_script(md_path: Path) -> int:
 
         print(f"✅ [{seg_title}] 核验通过: {seg_dialogue_cnt} 句台词")
 
-    if not (4 <= seg_count <= 6):
-        print(f"⚠️ 全集段数为 {seg_count} 段（常规建议 4～6 段）")
+    if not (4 <= seg_count <= 7):
+        print(f"⚠️ 全集段数为 {seg_count} 段（常规建议 4～7 段）")
         warnings += 1
-    if total_dialogue_chars < 200 or total_dialogue_chars > 480:
+    if total_dialogue_chars < 250 or total_dialogue_chars > 720:
         print(
-            f"⚠️ 纯台词总字数 {total_dialogue_chars} 字超出安全区间（建议 250～450 字，硬警戒 200～480 字）"
+            f"⚠️ 纯台词总字数 {total_dialogue_chars} 字超出安全区间（推荐 380～650 字，兼容硬警戒 250～720 字）"
         )
         warnings += 1
+
+    # 强制校验结构化《本集交接因果卡》必需字段（第 1 集起全面生效）
+    m_ep = re.search(r"第(\d+)集", md_path.name)
+    ep_num = int(m_ep.group(1)) if m_ep else 0
+    if ep_num >= 1 or "交接因果卡" in text:
+        card_sec = extract_section(text, "六、")
+        if "交接因果卡" not in card_sec:
+            print("❌ 缺少结构化 `《本集交接因果卡》`（必填：末镜精确时钟 / 全员实时位置 / 道具状态 / 伤势与未收伏笔）")
+            errors += 1
+        else:
+            required_card_keys = (
+                ("末镜时钟/精确时钟", ("末镜精确时钟", "末镜时钟")),
+                ("全员实时位置", ("全员实时位置", "全员位置")),
+                ("道具状态", ("道具",)),
+                ("伤势/伏笔/已约事项", ("伤势", "伏笔", "已约")),
+            )
+            for label, variants in required_card_keys:
+                if not any(v in card_sec for v in variants):
+                    print(f"❌ 《本集交接因果卡》缺少必需字段：`{label}`")
+                    errors += 1
 
     print(
         f"\n剧本统计: 共 {seg_count} 段 | 正文纯汉英数 {total_body_chars} 字（仅参考不卡死）| "

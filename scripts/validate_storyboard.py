@@ -10,9 +10,11 @@
 7. 检查是否命中双端内容安全红线词（自杀/老子/他妈/光屁股/遛鸟/吃小孩/流血/炸药等）
 """
 
+import json
 import re
 import sys
 from pathlib import Path
+from typing import Optional, Set, Tuple
 
 FORBIDDEN_REL_WORDS = ["向前冲", "向后退", "面朝前方", "面朝后方", "面对面冲去"]
 FORBIDDEN_SAFETY_WORDS = [
@@ -38,11 +40,90 @@ FORBIDDEN_DRAFT_LEFTOVERS = ["改为", "不对，", "让我们", "总长不变"]
 SILENT_TOKENS = {"无对白", "（无对白）", "(无对白)", "无"}
 HEADING_RE = re.compile(r"^##\s+第(\d+)集\s*·\s*第(\d+)段（(\d+(?:\.\d+)?)秒）\s*$")
 SHOT_RE = re.compile(r"^\[镜头\s*(\d+)\]\s*(\d+(?:\.\d+)?)s\s*\|", re.MULTILINE)
+VAGUE_DIALOGUE_CHECKS = (
+    (re.compile(r"(?=.*(?<!其)他(?!们|人))(?=.*她(?!们))"), "单句同时含『他』与『她』双第三人称代词，盲听易歧义，请用姓名/称谓消歧"),
+    (re.compile(r"(?:这东西|那东西|这玩意|那玩意)"), "含模糊指代词，建议直呼具体道具/怪物/实体名以保证盲听可读"),
+)
+
+
+def _load_base_character_names() -> Set[str]:
+    ledger = Path(__file__).resolve().parent.parent / "context_and_assets" / "assets_and_progress.json"
+    if not ledger.exists():
+        return set()
+    try:
+        data = json.loads(ledger.read_text(encoding="utf-8"))
+        names = set()
+        for entry in data.get("active_characters", []):
+            name = entry.split("·", 1)[1].strip() if "·" in entry else entry.strip()
+            base = name.split("·", 1)[0].strip()
+            if len(base) >= 2:
+                names.add(base)
+        return names
+    except Exception:
+        return set()
+
+
+def _parse_clock_anchor(anchor_line: str) -> Optional[Tuple[int, int, str]]:
+    cn = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+    def cn2i(s: str) -> Optional[int]:
+        s = s.strip()
+        if not s:
+            return None
+        if s.isdigit():
+            return int(s)
+        if s == "十":
+            return 10
+        if "十" in s:
+            p = s.split("十", 1)
+            return (cn.get(p[0], 1) if p[0] else 1) * 10 + (cn.get(p[1], 0) if p[1] else 0)
+        if len(s) == 2 and all(c in cn for c in s):
+            return cn[s[0]] * 10 + cn[s[1]]
+        return cn.get(s)
+
+    m = re.search(
+        r"(次日|翌日|第二天|第一夜|次夜|凌晨|清晨|早上|上午|正午|中午|午后|下午|傍晚|黄昏|日落|夜间|深夜|入夜)?"
+        r"(次日|翌日|第二天|凌晨|清晨|早上|上午|正午|中午|午后|下午|傍晚|黄昏|日落|夜间|深夜)?\s*"
+        r"([零〇一二两三四五六七八九十\d]{1,3})[点时](?:([零〇一二两三四五六七八九十\d]{1,3})分?|半|整)?",
+        anchor_line,
+    )
+    if not m:
+        return None
+    p1, p2, h_raw, m_raw = m.groups()
+    period = (p1 or "") + (p2 or "")
+    hour = cn2i(h_raw)
+    if hour is None:
+        return None
+    if "半" in m.group(0) and m_raw is None:
+        minute = 30
+    elif m_raw:
+        minute = cn2i(m_raw) or 0
+    else:
+        minute = 0
+    if any(k in period for k in ("午后", "下午", "傍晚", "黄昏", "日落")) and 1 <= hour <= 11:
+        hour += 12
+    elif any(k in period for k in ("夜间", "深夜", "入夜")) and 6 <= hour <= 11:
+        hour += 12
+    elif "中午" in period and 1 <= hour <= 6:
+        hour += 12
+    day_hint = 1 if any(k in period for k in ("次日", "翌日", "第二天", "次夜")) else 0
+    return day_hint, hour * 60 + minute, m.group(0).strip()
+
+
+def _extract_start_end_clocks(anchor_line: str) -> Tuple[Optional[Tuple[int, int, str]], Optional[Tuple[int, int, str]]]:
+    """若锚点行含 `→` / `切换至` 跨时段表达，分别解析起点与终点时钟，防单段跨夜触发误报。"""
+    parts = re.split(r"→|切换至", anchor_line)
+    parsed = [_parse_clock_anchor(p) for p in parts]
+    parsed = [c for c in parsed if c is not None]
+    if not parsed:
+        return None, None
+    return parsed[0], parsed[-1]
 
 
 def validate_file(md_path: Path) -> int:
     text = md_path.read_text(encoding="utf-8")
     lines = text.splitlines()
+    base_char_names = _load_base_character_names()
 
     seg_indices = [i for i, ln in enumerate(lines) if ln.startswith("## 第")]
     if not seg_indices:
@@ -52,6 +133,12 @@ def validate_file(md_path: Path) -> int:
     errors = 0
     warnings = 0
     seg_durs = []
+    prev_clk: Optional[Tuple[int, int, str]] = None
+    prev_raw_anchor = ""
+
+    # 校验整集顶行标题 `全集 X 段 · Y 镜 · Z 秒`
+    total_shots_actual = 0
+    m_ep_hdr = re.search(r"^#\s+第\s*\d+\s*集[^\n]*?(?:全集\s*(\d+)\s*段\s*·\s*)?(\d+)\s*镜\s*·\s*(\d+(?:\.\d+)?)\s*秒", lines[0] if lines else "")
 
     for idx, start in enumerate(seg_indices):
         end = seg_indices[idx + 1] if idx + 1 < len(seg_indices) else len(lines)
@@ -94,6 +181,18 @@ def validate_file(md_path: Path) -> int:
             val = m_f.group(1).strip()
             if field == "场景":
                 scene_val = val
+            if field == "人物" and base_char_names:
+                for item in re.split(r"[，,]", val):
+                    item = item.strip()
+                    if "·" in item:
+                        owner, suffix = item.split("·", 1)
+                        owner = owner.strip()
+                        for other in base_char_names:
+                            if other != owner and other in suffix:
+                                print(
+                                    f"❌ [{title}] 变体名跨角色污染：`{item}` 后缀含其他角色名 `{other}`，请去掉该角色名（如改纯服装描述）"
+                                )
+                                errors += 1
             for bad_ch in ("（", "）", "(", ")", "@", "`"):
                 if bad_ch in val:
                     print(f"❌ [{title}] `{field}：` 行包含禁止字符 `{bad_ch}` -> {val}")
@@ -111,14 +210,77 @@ def validate_file(md_path: Path) -> int:
                         f"⚠️ [{title}] `【出场角色与音色锚点】` 含屏幕方位词 `{pos_w}`，建议下放至具体镜头"
                     )
                     warnings += 1
+            # 闪回/画外防实体幻觉检查：若音色锚点标明某人“仅闪回/不在现场/非实体”，人物状态栏必须同步写明“闪回/不在”
+            m_state_line = re.search(r"^人物状态：(.+)$", outer_header, re.MULTILINE)
+            state_val = m_state_line.group(1) if m_state_line else ""
+            for vline in voice_sec.splitlines():
+                m_vc = re.match(r"^-\s*([^（(：:]+)[（(：:]", vline.strip())
+                if m_vc and any(k in vline for k in ("闪回", "无实体", "不在现场")) and "系统男音" not in vline:
+                    cname = m_vc.group(1).strip()
+                    if cname in outer_header and not any(k in state_val for k in ("闪回", "不在", "非在场")):
+                        print(
+                            f"⚠️ [{title}] 闪回防幻觉：`{cname}` 标为仅闪回/不在现场，但 `人物状态：` 未注明 `闪回/不在`，生视频易误画在场"
+                        )
+                        warnings += 1
+
+        # 外框人物出镜反查：禁止把本段镜头中未点名出镜的角色塞进 `人物：`（防墨鱼丸/即梦串脸崩图）
+        m_char_outer = re.search(r"^人物：(.+)$", outer_header, re.MULTILINE)
+        shots_only_text = prompt_block.split("【镜头脚本序列】", 1)[1] if "【镜头脚本序列】" in prompt_block else prompt_block
+        if m_char_outer:
+            for item in re.split(r"[，,]", m_char_outer.group(1)):
+                item = item.strip()
+                if not item or item == "无":
+                    continue
+                base = item.split("·", 1)[0].strip()
+                in_shots = (item in shots_only_text) or (base in shots_only_text) or (len(base) > 4 and base[-2:] in shots_only_text)
+                if not in_shots:
+                    print(
+                        f"⚠️ [{title}] 外框 `人物：` 含未在镜头脚本出镜的角色 `{item}`，请核实并移出外框防生视频串脸"
+                    )
+                    warnings += 1
+
+        # 时钟锚点段内顺行检查（兼容 `→ / 切换至` 跨时段与午后→零点跨夜）
+        single_anchor_clk: Optional[Tuple[int, int, str]] = None
+        m_anchor = re.search(r"【统一时间与光影锚点】\n([^\n]+)", prompt_block)
+        if m_anchor:
+            full_anchor = m_anchor.group(1).strip()
+            raw_anchor = full_anchor.split("|")[0].strip()
+            start_clk, end_clk = _extract_start_end_clocks(full_anchor)
+            if (
+                start_clk
+                and end_clk
+                and start_clk[1] == end_clk[1]
+                and not any(k in full_anchor for k in ("→", "切换至", "前半", "后半", "转入", "至"))
+            ):
+                single_anchor_clk = start_clk
+            if start_clk and prev_clk and "实况直播" not in raw_anchor and "实况直播" not in prev_raw_anchor:
+                p_day, p_min, _ = prev_clk
+                c_day, c_min, c_txt = start_clk
+                # 若本段显式声明 次日/翌日/第二天，视为在上一日基础上 +1；否则顺承上一日
+                eff_c_day = (p_day + 1) if any(k in c_txt for k in ("次日", "翌日", "第二天")) else max(c_day, p_day)
+                is_midnight_roll = (c_min <= 4 * 60) and (p_min >= 12 * 60) and any(k in c_txt for k in ("夜", "零点", "凌晨"))
+                if not is_midnight_roll and eff_c_day == p_day and c_min < p_min and "副本" not in raw_anchor:
+                    print(f"⚠️ [{title}] 本集内时间锚点疑似倒流：`{prev_raw_anchor}` → `{raw_anchor}`")
+                    warnings += 1
+            if end_clk and "实况直播" not in raw_anchor:
+                e_day, e_min, e_txt = end_clk
+                if prev_clk and any(k in e_txt for k in ("次日", "翌日", "第二天")):
+                    next_day = prev_clk[0] + 1
+                else:
+                    next_day = max(e_day, prev_clk[0]) if prev_clk else e_day
+                if prev_clk and (e_min <= 4 * 60) and (prev_clk[1] >= 12 * 60) and any(k in e_txt for k in ("夜", "零点", "凌晨")):
+                    next_day += 1
+                prev_clk = (next_day, e_min, e_txt)
+                prev_raw_anchor = raw_anchor
 
         shot_matches = SHOT_RE.findall(prompt_block)
         shot_durs = [float(d) for _, d in shot_matches]
 
-        # 非阻塞净语速与站桩念稿哨兵：
-        # 1) 单镜净语速 > 6.5 字/秒（扣除 0.6s 起收口气口）给 Warning
-        # 2) 无对白单镜 > 4.5s 给 Warning（兼容“无对白”与“（无对白）”）
-        # 3) 同一角色连续 >= 3 镜且累计 > 10.0s 无打断说话给站桩 Warning
+        # 非阻塞净语速、单镜上限与站桩念稿哨兵（只卡绝对客观红线，不按动作字数设死框）：
+        # 1) 单镜净语速 > 6.0 字/秒（扣除 0.6s 起收口气口）给 Warning（防长句吞尾字）
+        # 2) 含对白单镜 > 4.8s 给 Warning（防 AI 单镜脸部漂移，建议按气口拆 2 镜）
+        # 3) 无对白单镜 > 4.5s 给 Warning（兼容“无对白”与“（无对白）”）
+        # 4) 同一角色连续 >= 3 镜且累计 > 13.5s 无打断说话给站桩 Warning
         shot_blocks = re.findall(
             r"\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)s[^\n]*\n([\s\S]*?)(?=\n\[镜头\d+\]|\n【负面提示】|\Z)",
             prompt_block,
@@ -130,7 +292,7 @@ def validate_file(md_path: Path) -> int:
 
         def flush_streak() -> None:
             nonlocal warnings, streak_speaker, streak_cnt, streak_dur, streak_warned
-            if streak_speaker and streak_cnt >= 3 and streak_dur > 10.0 and not streak_warned:
+            if streak_speaker and streak_cnt >= 3 and streak_dur > 13.5 and not streak_warned:
                 print(
                     f"⚠️ [{title}] 疑似站桩念稿：`{streak_speaker}` 连续 {streak_cnt} 镜（{streak_dur:.1f}s）无反应镜/换人打断，建议拆镜或补听者反应"
                 )
@@ -142,6 +304,17 @@ def validate_file(md_path: Path) -> int:
 
         for s_no, s_dur_str, s_body in shot_blocks:
             s_dur = float(s_dur_str)
+            if single_anchor_clk:
+                m_st = re.search(r"【极速动势与拆招与肢体表演】：【([^｜|】]+)", s_body)
+                if m_st:
+                    st_txt = m_st.group(1).strip()
+                    if not any(k in st_txt for k in ("→", "切换至", "实况", "演播", "闪回")):
+                        st_clk = _parse_clock_anchor(st_txt)
+                        if st_clk and st_clk[1] != single_anchor_clk[1]:
+                            print(
+                                f"❌ [{title} 镜{s_no}] 镜内时钟 `{st_clk[2]}` 与段首锚点 `{single_anchor_clk[2]}` 不一致，请同步修正"
+                            )
+                            errors += 1
             m_d = re.search(r"【台词】：([^\n]+)", s_body)
             dia_val = m_d.group(1).strip() if m_d else ""
             is_silent = (not dia_val) or (dia_val in SILENT_TOKENS)
@@ -153,6 +326,11 @@ def validate_file(md_path: Path) -> int:
                     )
                     warnings += 1
             else:
+                if s_dur > 4.8:
+                    print(
+                        f"⚠️ [{title} 镜{s_no}] 含对白单镜时长 {s_dur}s > 4.8s（防即梦单镜脸部漂移，建议按自然气口拆成 2 镜）"
+                    )
+                    warnings += 1
                 m_spk = re.match(r"^([^：“\":]+)[：:]", dia_val)
                 spk = m_spk.group(1).strip() if m_spk else "__unknown__"
                 if spk == streak_speaker:
@@ -171,11 +349,19 @@ def validate_file(md_path: Path) -> int:
                         len(re.findall(r"[\u4e00-\u9fff0-9A-Za-z]", q)) for q in quotes
                     )
                     rate = cjk_cnt / (s_dur - 0.6)
-                    if rate > 6.5:
+                    if rate > 6.0:
                         print(
-                            f"⚠️ [{title} 镜{s_no}] 净语速 {rate:.1f}字/秒（{cjk_cnt}字/{s_dur}s）偏快，请确认能否念完或有无硬缩词"
+                            f"⚠️ [{title} 镜{s_no}] 净语速 {rate:.1f}字/秒（{cjk_cnt}字/{s_dur}s）偏快（>6.0字/秒），请拉长镜长或按气口拆镜防吞字"
                         )
                         warnings += 1
+                if quotes:
+                    spoken_joined = "".join(quotes)
+                    for pat, reason in VAGUE_DIALOGUE_CHECKS:
+                        if pat.search(spoken_joined):
+                            print(
+                                f"⚠️ [{title} 镜{s_no}] 台词盲听指代风险（{reason}）-> {spoken_part.strip()}"
+                            )
+                            warnings += 1
         flush_streak()
 
         if not shot_durs:
@@ -187,9 +373,10 @@ def validate_file(md_path: Path) -> int:
             if not (15.0 <= total_dur <= 45.0):
                 print(f"❌ [{title}] 真实累加时长 {total_dur}秒 超出 15~45秒 区间")
                 errors += 1
-            if total_dur > 30.0 and ("，" in scene_val or "," in scene_val):
+            multi_limit = 32.0 if any(k in scene_val for k in ("演播室", "直播间")) else 30.0
+            if total_dur > multi_limit and ("，" in scene_val or "," in scene_val):
                 print(
-                    f"⚠️ [{title}] 时长 {total_dur}秒 > 30秒 且包含多场景（{scene_val}），建议拆回 ≤30秒 或改跨段单场景互切防漂移"
+                    f"⚠️ [{title}] 时长 {total_dur}秒 > {int(multi_limit)}秒 且包含多场景（{scene_val}），建议拆回 ≤{int(multi_limit)}秒 或改跨段单场景互切防漂移"
                 )
                 warnings += 1
             if abs(total_dur - round(total_dur)) > 1e-6:
@@ -209,6 +396,32 @@ def validate_file(md_path: Path) -> int:
                     )
                     errors += 1
 
+            # 秒数三合一检查：【时长核算计算器】 + 【本段节奏设计原因】总秒数
+            m_calc_dur = re.search(r"时长区间核验[：:]\s*(\d+(?:\.\d+)?)\s*秒", seg_text)
+            if m_calc_dur and abs(float(m_calc_dur.group(1)) - total_dur) > 0.05:
+                print(
+                    f"❌ [{title}] 计算器核验时长({m_calc_dur.group(1)}秒) != 真实累加({total_dur}秒)"
+                )
+                errors += 1
+            m_calc_cnt = re.search(r"总镜数核验[：:].*?共\s*(\d+)\s*镜", seg_text)
+            if m_calc_cnt and int(m_calc_cnt.group(1)) != len(shot_durs):
+                print(
+                    f"❌ [{title}] 计算器总镜数({m_calc_cnt.group(1)}镜) != 实际({len(shot_durs)}镜)"
+                )
+                errors += 1
+            m_note = re.search(r"\*\*【本段节奏设计原因】\*\*[^\n]+", seg_text)
+            if m_note:
+                m_note_dur = re.search(
+                    r"(?:控在|压在|锁死在|全长|扩至|缩至|独立(?:享用)?|定格在|精准)\D{0,6}`?(\d+(?:\.\d+)?)\s*秒`?(?!\s*(?:安全线|上限|红线|以内|内))",
+                    m_note.group(0),
+                )
+                if m_note_dur and float(m_note_dur.group(1)) >= 15.0 and abs(float(m_note_dur.group(1)) - total_dur) > 0.05:
+                    print(
+                        f"⚠️ [{title}] 【本段节奏设计原因】提及总时长 {m_note_dur.group(1)}秒 != 实际 {total_dur}秒，请同步说明文字"
+                    )
+                    warnings += 1
+            total_shots_actual += len(shot_durs)
+
         for w in FORBIDDEN_REL_WORDS:
             if w in prompt_block:
                 print(f"⚠️ [{title}] 检测到相对运动禁词 `{w}`，建议改用屏幕绝对坐标系")
@@ -219,8 +432,9 @@ def validate_file(md_path: Path) -> int:
                 print(f"❌ [{title}] 触发双端内容安全红线词 `{sw}`，请按安全转译法则替换")
                 errors += 1
 
+        prompt_no_quotes = re.sub(r"“[^”]*”", "", prompt_block)
         for dw in FORBIDDEN_DRAFT_LEFTOVERS:
-            if dw in prompt_block:
+            if dw in prompt_no_quotes:
                 print(f"❌ [{title}] 检测到子代理思考草稿残留词 `{dw}`，请清理干净")
                 errors += 1
 
@@ -231,9 +445,8 @@ def validate_file(md_path: Path) -> int:
         )
         if fx_count == 0:
             print(
-                f"⚠️ [{title}] 本段局部视觉特效为 0 处（若为有意留白可忽略，若为喜剧/爆点段请确认是否漏加）"
+                f"ℹ️ [{title}] 本段局部视觉特效为 0 处（写实/留白段完全正常，严禁为凑数硬加）"
             )
-            warnings += 1
         elif fx_count > 4:
             print(
                 f"⚠️ [{title}] 本段局部视觉特效达 {fx_count} 处（超出 1～4 处均衡建议，请确认是否过度堆砌）"
@@ -247,6 +460,16 @@ def validate_file(md_path: Path) -> int:
     if seg_durs:
         dist = " / ".join(f"{int(d) if d.is_integer() else d}s" for d in seg_durs)
         total_ep = round(sum(seg_durs), 2)
+        if m_ep_hdr:
+            ep_segs, ep_shots, ep_secs = m_ep_hdr.groups()
+            if ep_segs and int(ep_segs) != len(seg_durs):
+                print(f"❌ 顶行标题段数({ep_segs}) != 实际({len(seg_durs)})")
+                errors += 1
+            if int(ep_shots) != total_shots_actual or abs(float(ep_secs) - total_ep) > 0.05:
+                print(
+                    f"❌ 顶行标题汇总({ep_shots}镜/{ep_secs}秒) != 实际({total_shots_actual}镜/{total_ep}秒)"
+                )
+                errors += 1
         print(
             f"\n整集时长分布: 共 {len(seg_durs)} 段, 合计 {int(total_ep) if total_ep.is_integer() else total_ep}秒 ({dist})"
         )

@@ -1,5 +1,20 @@
 # 版本更新记录（CHANGELOG）
 
+## v2.2.0（2026-12-12）
+- **通用母版重磅升级（因果闭环＋台词盲听主谓宾＋单棒顺写＋禁止拆东墙补西墙＋三脚本硬闸门＋允许道具实字）**：
+  - **架构与工作流防回归升级（`multi_agent_workflow.md` / `script_adaptation_guide.md` / `auto_relay_protocol.md`）**：
+    - 新增通用版 [auto_relay_protocol.md](rules_and_guides/auto_relay_protocol.md)（人工/自动双模式切换、单窗口配额接力与防漂移自动审核口令）；
+    - Stage 0 新增置顶 **《单元四维锁死表》**（独立时钟轴、一句话空间拓扑图防一卡两用、道具伤势生命周期、情绪与观察者轮换）；
+    - Stage 1 确立分集剧本为台词唯一真相源，放宽自然口语为 `6～20 字`（纯台词推荐 `380～650 字`），第 1 集起强制落盘结构化 **《本集交接因果卡》**；
+    - Stage 1.5 废除《假设清单》放行权，确立**两遍盲审法**与 **「台词盲听可读原则」**（严禁无主语/无动词的“名词清单式电报句”与双代词/模糊指代歧义），改稿先标“0 修改锁定段”仅做局部外科 `edit_file`；
+    - Stage 2 废除多棒并行盲写，改为**默认单棒顺写**（≥7 段仅允许抽 `--skeleton` 顺序接力）；Stage 2.5 强制代码硬闸门并确立 **「严禁拆东墙补西墙」**（加词加时直接顺延段总时长并同步账本，绝不挤压其他正常镜头）。
+  - **画风、特效与线索道具规范升级（`project_style_and_rules.md` / `storyboard_and_script_guide.md` / `director_skill/SKILL.md`）**：
+    - 放开剧情内部线索道具自然显示清晰精炼的中文与数字文字（日记、旧信、账页、名片、卷宗、门牌、终端屏幕等），仅保留禁画外附加字幕、平台水印与弹幕漂浮 UI 红线；
+    - 确立局部特效「按单集主基调定调 · 选最合适 · 不为加而加」与角色换装变体名「严禁夹带其他角色名」防串脸铁律。
+  - **质检与同步脚本全面升级**：
+    - 新增跨集连贯性核验脚本 [check_continuity.py](scripts/check_continuity.py)（全量核验跨集时钟单调不倒流、台词 1:1 严格对齐剧本与账本总秒数一致）；
+    - 升级 [validate_script.py](scripts/validate_script.py)（第 1 集起强制校验《本集交接因果卡》＋盲听双代词/模糊指代预警）、[validate_storyboard.py](scripts/validate_storyboard.py)（新增外框未出镜人物反查、镜内时钟与段首锚点一致性 Error 硬拦截、台词盲听扫描、引号内草稿词豁免、演播室短切软上限 32s）、[validate_asset_cards.py](scripts/validate_asset_cards.py)（拦截变体名跨角色污染）、[extract_dialogue_sheet.py](scripts/extract_dialogue_sheet.py)（新增 `--skeleton` 剥壳骨架抽提）及 [sync_to_moyuwan.mjs](sync_to_moyuwan.mjs)（精准段数校验与容错清洗）。
+
 ## v2.1.1（2026-12-12）
 - **标杆拉片 SOP 与出卡防串位/高精致服饰规则升级**：
   - 新增 `rules_and_guides/benchmark_reverse_engineering_sop.md`：固化开新题材或瓶颈调优时的“三级启动判断 + 四步拉片逆向拆解与双层规则写回 SOP”及模板 A/B 一键投喂指令。

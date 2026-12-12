@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""从分镜成品 Markdown 中抽提极简「纯台词审校单」，方便导演/作者30秒快速通读与改词。
+"""从分镜成品 Markdown 中抽提极简「纯台词审校单」或「剥壳动作骨架表」。
 
 用法：
+  # 1) 抽纯台词审校单（归档供快速通读改词）
   python3 scripts/extract_dialogue_sheet.py 03_分镜成品/第02集.md -o 02_拆段大纲/第02集_台词审校单.md
+  # 2) 终端直出 ~100 行剥壳骨架（总控15秒防呆扫3题，不污染目录）
+  python3 scripts/extract_dialogue_sheet.py 03_分镜成品/第02集.md --skeleton
 """
 
 import argparse
@@ -15,9 +18,71 @@ SHOT_BLOCK_RE = re.compile(
     r"\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)s\s*\|\s*([^\|\n]+)(?:\|[^\n]*)?\n([\s\S]*?)(?=\n\[镜头\d+\]|\n【负面提示】|\Z)"
 )
 SCENE_RE = re.compile(r"^场景：([^\n]+)", re.MULTILINE)
+CHARS_RE = re.compile(r"^人物：([^\n]+)", re.MULTILINE)
+PROPS_RE = re.compile(r"^道具：([^\n]+)", re.MULTILINE)
+ACTION_RE = re.compile(r"【极速动势与拆招与肢体表演】：([^\n]+)")
+REACT_RE = re.compile(r"【受击反馈与对手反应】：([^\n]+)")
 DIALOGUE_RE = re.compile(r"【台词】：([^\n]+)")
 QUOTE_RE = re.compile(r"“([^”]+)”")
 CJK_RE = re.compile(r"[\u4e00-\u9fff0-9A-Za-z]")
+
+
+def extract_skeleton(md_path: Path) -> str:
+    text = md_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+
+    headings = []
+    for idx, line in enumerate(lines):
+        m = HEADING_RE.match(line.strip())
+        if m:
+            headings.append((idx, line.strip(), m.group(1), m.group(2), m.group(3)))
+
+    if not headings:
+        raise ValueError(f"未在 {md_path} 中找到段落标题")
+
+    ep_num = headings[0][2]
+    out_lines = [
+        f"# 第 {ep_num} 集 · 剥壳动作与道具骨架（防呆 3 题速查）",
+        "> 用途：剥离画质/光影/负面套话，专供 15 秒防呆扫 3 题：① 物理时间演得完吗 ② 道具归属与相邻动作有无穿帮/重复 ③ 跨段衔接顺不顺。无硬伤即 0 修改放行。",
+        "",
+    ]
+
+    for i, (h_idx, _, _, seg_no, seg_dur) in enumerate(headings):
+        end_idx = headings[i + 1][0] if i + 1 < len(headings) else len(lines)
+        block = "\n".join(lines[h_idx:end_idx])
+        m_code = re.search(r"```(?:text)?\s*\n([\s\S]*?)\n```", block)
+        if not m_code:
+            continue
+        outer = block[: m_code.start()]
+        m_sc = SCENE_RE.search(outer)
+        m_ch = CHARS_RE.search(outer)
+        m_pr = PROPS_RE.search(outer)
+        meta = []
+        if m_sc:
+            meta.append(f"场景:{m_sc.group(1).strip()}")
+        if m_ch:
+            meta.append(f"人物:{m_ch.group(1).strip()}")
+        if m_pr:
+            meta.append(f"道具:{m_pr.group(1).strip()}")
+        out_lines.append(f"## 第 {seg_no} 段（{seg_dur}秒）｜{' ｜ '.join(meta)}")
+
+        prompt = m_code.group(1)
+        for sm in SHOT_BLOCK_RE.finditer(prompt):
+            shot_no, dur_s, short_title, body = sm.groups()
+            m_act = ACTION_RE.search(body)
+            act = m_act.group(1).strip() if m_act else ""
+            # 去掉开头【时间｜场景｜光影】与【承接...】前缀，保留净动作
+            act = re.sub(r"^(?:【[^】]+】\s*\+?\s*)+", "", act).strip()
+            m_rea = REACT_RE.search(body)
+            rea = m_rea.group(1).strip() if m_rea else ""
+            m_dia = DIALOGUE_RE.search(body)
+            dia = m_dia.group(1).strip() if m_dia else "无对白"
+            dia_short = "" if dia in SILENT_TOKENS else f" ｜ 台词：{re.split(r'[（(]语速[：:]', dia, maxsplit=1)[0].strip()}"
+            rea_short = "" if (not rea or rea == "无") else f" 〔反应：{rea}〕"
+            out_lines.append(f"- [镜{int(shot_no):02d}] {dur_s}s ({short_title.strip()}): {act}{rea_short}{dia_short}")
+        out_lines.append("")
+
+    return "\n".join(out_lines).rstrip() + "\n"
 
 
 def extract_sheet(md_path: Path) -> str:
@@ -70,7 +135,12 @@ def extract_sheet(md_path: Path) -> str:
                 char_cnt = len(CJK_RE.findall(spoken))
                 net_dur = max(dur - 0.6, 0.4)
                 rate = char_cnt / net_dur
-                warn_tag = f" ⚠️偏快({rate:.1f}字/s)" if rate > 6.5 else ""
+                tags = []
+                if rate > 6.0:
+                    tags.append(f"⚠️偏快({rate:.1f}字/s)")
+                if dur > 4.8:
+                    tags.append(f"⚠️单镜偏长({dur_s}s>4.8s)")
+                warn_tag = (" " + " ".join(tags)) if tags else ""
                 out_lines.append(
                     f"- `[镜{int(shot_no):02d}]` {dur_s}s | {dia_raw} （{char_cnt}字{warn_tag}）"
                 )
@@ -82,11 +152,29 @@ def extract_sheet(md_path: Path) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="抽提分镜纯台词审校单")
+    parser = argparse.ArgumentParser(description="抽提分镜纯台词审校单或剥壳动作骨架")
     parser.add_argument("input_md", help="输入分镜成品路径，如 03_分镜成品/第02集.md")
-    parser.add_argument("-o", "--output", required=True, help="输出台词审校单路径")
+    parser.add_argument("-o", "--output", help="输出路径（--skeleton 模式下省略则直接输出到终端）")
+    parser.add_argument(
+        "--skeleton",
+        action="store_true",
+        help="剥离画质/光影套话，输出极简动作与道具骨架表（供15秒防呆扫3题）",
+    )
     args = parser.parse_args()
 
+    if args.skeleton:
+        content = extract_skeleton(Path(args.input_md))
+        if args.output:
+            out_path = Path(args.output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(content, encoding="utf-8")
+            print(f"✅ 已生成剥壳动作骨架: {out_path}")
+        else:
+            print(content, end="")
+        return
+
+    if not args.output:
+        parser.error("抽提纯台词审校单时必须指定 -o/--output")
     sheet = extract_sheet(Path(args.input_md))
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
