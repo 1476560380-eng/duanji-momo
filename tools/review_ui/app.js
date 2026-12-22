@@ -5658,23 +5658,44 @@ function bindGlobalEvents() {
       } catch {}
     }
 
-    // 若包含按导演新意自动生成的邻段过渡补丁（neighborPatch），拍板时一并写入邻段分镜防瞬移
+    // 若包含按导演新意自动生成的邻段过渡补丁（neighborPatch），拍板时严审范围：只允许自动写入本集相邻段（当前段±1），绝不跨集误写本集已有段落！
     let neighborSynced = false;
+    let crossEpisodeSaved = false;
     const np = ann.aiResponse?.neighborPatch;
-    if (np?.targetSegNum && np?.shotNo && (np.camera || np.action || np.dialogue)) {
-      try {
-        const nr = await reviewApi.updateShotFields({
-          dramaId: state.currentDramaId,
-          docName: v?.docName || state.currentDocName,
-          segNum: Number(np.targetSegNum),
+    if (np && np.needed !== false && np.shotNo && (np.camera || np.action || np.dialogue)) {
+      const curSegNum = Number(v?.segNum || 0);
+      const targetSegNum = Number(np.targetSegNum || 0);
+      const docVidsAll = getDocVideos();
+      const targetSegObj = targetSegNum > 0 ? docVidsAll.find((x) => Number(x.segNum) === targetSegNum) : null;
+      const isSafeAdjacentSameEp = Boolean(curSegNum > 0 && targetSegObj && Math.abs(targetSegNum - curSegNum) === 1);
+      if (isSafeAdjacentSameEp) {
+        try {
+          const nr = await reviewApi.updateShotFields({
+            dramaId: state.currentDramaId,
+            docName: v?.docName || state.currentDocName,
+            segNum: targetSegNum,
+            shotNo: Number(np.shotNo),
+            camera: np.camera || "",
+            action: np.action || "",
+            sfx: np.sfx || "",
+            dialogue: np.dialogue || "无对白",
+          });
+          if (nr?.ok) neighborSynced = true;
+        } catch {}
+      } else if (v) {
+        const curSegSt = getSegState(v.id);
+        curSegSt.crossEpisodeHandoff = {
+          targetSegNum,
+          targetSegTitle: np.targetSegTitle || "",
           shotNo: Number(np.shotNo),
           camera: np.camera || "",
           action: np.action || "",
-          sfx: np.sfx || "",
-          dialogue: np.dialogue || "无对白",
-        });
-        if (nr?.ok) neighborSynced = true;
-      } catch {}
+          dialogue: np.dialogue || "",
+          reason: np.reason || "跨集或非相邻段衔接补丁（已防呆拦截，未误写本集其他段）",
+          savedAt: new Date().toISOString(),
+        };
+        crossEpisodeSaved = true;
+      }
     }
 
     // 若本次修改涉及本段尾镜或跨段联动，给紧邻下一段标 ⚠️ 黄灯提醒核对衔接
@@ -5734,7 +5755,7 @@ function bindGlobalEvents() {
     $("compareAnnModal")?.classList.add("hidden");
     showToast(
       diskSynced
-        ? `✅ ${syncedShots.map((n) => `镜${n}`).join("+")} 已落盘${neighborSynced ? "+同步邻段过渡" : ""}${scriptSynced ? "+同步剧本" : ""}${qaNote}`
+        ? `✅ ${syncedShots.map((n) => `镜${n}`).join("+")} 已落盘${neighborSynced ? "+同步邻段过渡" : ""}${crossEpisodeSaved ? "+跨集交接已记(防误写本集)" : ""}${scriptSynced ? "+同步剧本" : ""}${qaNote}`
         : "✅ 已拍板定稿！"
     );
   }
