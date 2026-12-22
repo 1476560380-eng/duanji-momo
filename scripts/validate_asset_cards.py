@@ -45,23 +45,38 @@ CHAR_FORBIDDEN_VFX = (
     (r"\bhologram\b", "hologram（全息特效）"),
     (r"\bfloating\b", "floating（漂浮物特效）"),
 )
+CHAR_FORBIDDEN_VFX_ZH = (
+    (r"发光特效", "发光特效"),
+    (r"能量光环", "能量光环"),
+    (r"法阵", "法阵"),
+    (r"漂浮粒子", "漂浮粒子"),
+    (r"火焰特效", "火焰特效"),
+    (r"全息投影", "全息投影"),
+)
 
 # Mapping from Chinese interactive fixture keywords in `_asset_brief_*.md`
-# to required English entity patterns in the corresponding `S*` scene card.
+# to required English or Chinese entity patterns in the corresponding `S*` scene card.
 BRIEF_FIXTURE_CHECKS = (
-    (r"主持台|台面|长桌|圆桌|茶几|餐桌|书桌", r"\b(desk|table|counter|podium)\b", "桌/台面 (desk/table/counter)"),
-    (r"沙发", r"\b(sofa|couch)\b", "沙发 (sofa/couch)"),
-    (r"落地窗|花窗|格窗|舷窗", r"\bwindows?\b", "窗 (window)"),
-    (r"扶手椅|高背椅|木椅|座椅", r"\b(chair|armchair|stool|seat)\b", "椅/座 (chair/seat)"),
-    (r"吊灯", r"\b(chandelier|pendant lamp|lantern)\b", "吊灯 (chandelier/pendant lamp)"),
-    (r"幕墙|大屏", r"\b(display wall|screen|monitor)\b", "幕墙/大屏 (display wall/screen)"),
-    (r"灌木", r"\b(bush|bushes|shrub)\b", "灌木 (bush/shrub)"),
+    (r"主持台|台面|长桌|圆桌|茶几|餐桌|书桌", r"\b(desk|table|counter|podium)\b|长桌|书桌|餐桌|茶几|圆桌|主持台|台面", "桌/台面 (desk/table/counter)"),
+    (r"沙发", r"\b(sofa|couch)\b|沙发", "沙发 (sofa/couch)"),
+    (r"落地窗|花窗|格窗|舷窗", r"\bwindows?\b|落地窗|花窗|格窗|舷窗|玻璃窗", "窗 (window)"),
+    (r"扶手椅|高背椅|木椅|座椅", r"\b(chair|armchair|stool|seat)\b|扶手椅|高背椅|木椅|座椅", "椅/座 (chair/seat)"),
+    (r"吊灯", r"\b(chandelier|pendant lamp|lantern)\b|吊灯|枝形吊灯", "吊灯 (chandelier/pendant lamp)"),
+    (r"幕墙|大屏", r"\b(display wall|screen|monitor)\b|幕墙|大屏|屏幕", "幕墙/大屏 (display wall/screen)"),
+    (r"灌木", r"\b(bush|bushes|shrub)\b|灌木", "灌木 (bush/shrub)"),
 )
 
 
+def is_chinese_prompt(prompt: str) -> bool:
+    """Return True when the prompt is primarily written in Chinese."""
+    return len(re.findall(r"[\u4e00-\u9fff]", prompt)) >= 12
+
+
 def strip_no_clauses(pos_lower: str) -> str:
-    """Remove explicit negative phrases like 'no glowing effects' before VFX scanning."""
-    return re.sub(r"\bno\s+[a-z0-9-]+(?:\s+[a-z0-9-]+){0,2}", "", pos_lower)
+    """Remove explicit negative phrases like 'no glowing effects' or '禁止...' before VFX scanning."""
+    cleaned = re.sub(r"\bno\s+[a-z0-9-]+(?:\s+[a-z0-9-]+){0,2}", "", pos_lower)
+    cleaned = re.sub(r"(?:禁止|不要出现|严禁|无)[^\n。；]*", "", cleaned)
+    return cleaned
 
 
 def load_scene_briefs(brief_dir: Path) -> dict[str, str]:
@@ -173,8 +188,13 @@ def validate_cards(cards_path: Path, whitelist_path: Path | None = None) -> int:
         prompt = pm.group(1).strip()
         pos, _neg = split_positive_and_negative(prompt)
         pos_lower = pos.lower()
+        zh_mode = is_chinese_prompt(prompt)
 
-        if "--ar 16:9" not in prompt:
+        if zh_mode:
+            if "16:9" not in prompt:
+                print(f"❌ [{label}] 纯中文提示词缺少 `16:9` 画幅参数")
+                errors += 1
+        elif "--ar 16:9" not in prompt:
             print(f"❌ [{label}] 缺少 `--ar 16:9` 画幅参数")
             errors += 1
 
@@ -182,10 +202,18 @@ def validate_cards(cards_path: Path, whitelist_path: Path | None = None) -> int:
             if len(prompt) > 1000:
                 print(f"❌ [{label}] 场景卡提示词超长（{len(prompt)} > 1000 字符安全线）")
                 errors += 1
-            for phrase in SCENE_REQUIRED_PHRASES:
-                if phrase not in prompt.lower():
-                    print(f"❌ [{label}] 场景卡缺少必含光影/空间词: `{phrase}`")
+            if zh_mode:
+                if not any(k in prompt for k in ("空镜", "无人", "空无一人")):
+                    print(f"⚠️ [{label}] 纯中文场景卡建议注明“空镜/空无一人”防人物混入")
+                    warnings += 1
+                if not any(k in prompt for k in ("光", "窗光", "柔光", "布光")):
+                    print(f"❌ [{label}] 纯中文场景卡缺少光线/布光描述")
                     errors += 1
+            else:
+                for phrase in SCENE_REQUIRED_PHRASES:
+                    if phrase not in prompt.lower():
+                        print(f"❌ [{label}] 场景卡缺少必含光影/空间词: `{phrase}`")
+                        errors += 1
             for pat in SCENE_FORBIDDEN_SPATIAL:
                 if re.search(pat, pos_lower):
                     print(f"❌ [{label}] 场景卡命中空间禁用词 `{pat}`")
@@ -195,9 +223,9 @@ def validate_cards(cards_path: Path, whitelist_path: Path | None = None) -> int:
                 errors += 1
             if name in scene_briefs:
                 brief_text = scene_briefs[name]
-                for zh_pat, en_pat, desc in BRIEF_FIXTURE_CHECKS:
-                    if re.search(zh_pat, brief_text) and not re.search(en_pat, pos_lower):
-                        print(f"❌ [{label}] 分镜交互简报提及「{desc}」，但场景卡英文提示词中缺失对应实体词")
+                for zh_pat, entity_pat, desc in BRIEF_FIXTURE_CHECKS:
+                    if re.search(zh_pat, brief_text) and not re.search(entity_pat, pos_lower):
+                        print(f"❌ [{label}] 分镜交互简报提及「{desc}」，但场景卡提示词中缺失对应实体词")
                         errors += 1
 
         elif code.startswith("C"):
@@ -210,12 +238,22 @@ def validate_cards(cards_path: Path, whitelist_path: Path | None = None) -> int:
                             f"❌ [{label}] 变体名夹带其他角色名「{other_char}」，易引发资产串位/串脸（请改为纯服饰特征名）"
                         )
                         errors += 1
-            for kw in ("four-panel", "front view", "back view"):
-                if kw not in pos_lower:
-                    print(f"⚠️ [{label}] 角色卡建议包含四视图关键词 `{kw}`")
-                    warnings += 1
+            if zh_mode:
+                for kw in ("正视图", "侧视图", "后视图"):
+                    if kw not in pos:
+                        print(f"⚠️ [{label}] 纯中文角色卡建议包含三视图关键词 `{kw}`")
+                        warnings += 1
+            else:
+                for kw in ("four-panel", "front view", "back view"):
+                    if kw not in pos_lower:
+                        print(f"⚠️ [{label}] 角色卡建议包含四视图关键词 `{kw}`")
+                        warnings += 1
             cleaned_pos = strip_no_clauses(pos_lower)
             for pat, desc in CHAR_FORBIDDEN_VFX:
+                if re.search(pat, cleaned_pos):
+                    print(f"❌ [{label}] 角色基准卡严禁自带特效，检测到 `{desc}`（请移至分镜锚定特效）")
+                    errors += 1
+            for pat, desc in CHAR_FORBIDDEN_VFX_ZH:
                 if re.search(pat, cleaned_pos):
                     print(f"❌ [{label}] 角色基准卡严禁自带特效，检测到 `{desc}`（请移至分镜锚定特效）")
                     errors += 1

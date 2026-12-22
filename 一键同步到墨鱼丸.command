@@ -3,14 +3,32 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_PATH="/Users/zhishu/Desktop/墨鱼丸工作台.app"
+BRIDGE_FILE="$APP_PATH/Contents/Resources/app/data/.runtime-bridge.json"
 SYNC_SCRIPT="$SCRIPT_DIR/sync_to_moyuwan.mjs"
 
 echo "========================================"
-echo "  通用漫剧母版 · 一键同步分镜与素材卡到墨鱼丸"
+echo "  通用漫剧母版 · 安全同步到墨鱼丸"
 echo "========================================"
 
+# 优先走墨鱼丸 Live Bridge 静默推入 Staging 候选轨：免杀进程、免重启、不打断在跑视频
+if [ -f "$BRIDGE_FILE" ] && pgrep -f "墨鱼丸工作台.app/Contents/MacOS/Electron" >/dev/null 2>&1; then
+  echo "⚡ 检测到墨鱼丸多项目事务桥正在运行，执行免重启静默推入 Staging 候选轨..."
+  if node "$SYNC_SCRIPT" --staging "$@"; then
+    echo ""
+    echo "✅ 已免重启推送完毕（未关闭墨鱼丸，也不影响其他项目与在跑视频）。"
+    exit 0
+  fi
+fi
+
+echo "🔍 第 1 步：无损安全预检（校验锁死剧目 + 检查全剧库是否有在跑视频任务）..."
+if ! node "$SYNC_SCRIPT" --preflight "$@"; then
+  echo ""
+  echo "⛔ 已取消同步，未关闭也未影响正在运行的墨鱼丸工作台。"
+  exit 1
+fi
+
 if pgrep -f "墨鱼丸工作台.app/Contents/MacOS/Electron" >/dev/null 2>&1; then
-  echo "⏳ 正在退出墨鱼丸工作台以防止数据覆盖..."
+  echo "⏳ 第 2 步：预检通过，正在优雅退出墨鱼丸工作台以防止数据覆盖..."
   pkill -TERM -f "墨鱼丸工作台.app/Contents/MacOS/Electron" || true
   for i in {1..10}; do
     if ! pgrep -f "墨鱼丸工作台.app/Contents/MacOS/Electron" >/dev/null 2>&1; then
@@ -24,8 +42,8 @@ if pgrep -f "墨鱼丸工作台.app/Contents/MacOS/Electron" >/dev/null 2>&1; th
   fi
 fi
 
-echo "📦 正在同步 03_分镜成品/ 与 04_资产与参考图/出卡结果.md 到墨鱼丸工作台..."
-node "$SYNC_SCRIPT" "$@"
+echo "📦 第 3 步：正在写入分镜与资产卡提示词到锁定目标剧目..."
+node "$SYNC_SCRIPT" --direct "$@"
 
 echo "🚀 正在重新打开墨鱼丸工作台..."
 open -a "$APP_PATH"

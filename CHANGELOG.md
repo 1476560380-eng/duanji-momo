@@ -1,5 +1,35 @@
 # 版本更新记录（CHANGELOG）
 
+## v2.2.4（2026-12-17）
+- **吸纳动作流畅度与物理防穿模三大核心内功（[SKILL.md](director_skill/SKILL.md)）**：
+  - 新增**动笔前导演内部推演**（无声意图校验、隐性转身与越位补全、打斗力量弧线，仅内部推演不占正文字数）；
+  - 新增**动作物理剥离四步法**（禁用“化作/变成”，锁定实体原貌与能量脱离飞行轨迹，防武器/肢体变形）；
+  - 新增**空间清算防穿模铁律**（救场挡刀先写物理清场过程再落位，防角色与武器叠模穿模）。
+
+## v2.2.3（2026-12-17）
+- **Stage 2.5 分镜意境透视与修改边界固化**：
+  - 升级 [extract_dialogue_sheet.py](scripts/extract_dialogue_sheet.py) `--skeleton` 模式：在不增加额外行数的情况下保留每镜运镜/景别短标签（`短标题｜运镜`），让总控快速体检可直接看清景别与运镜是否贴戏；
+  - 升级 [multi_agent_workflow.md](rules_and_guides/multi_agent_workflow.md) 与 [auto_relay_protocol.md](rules_and_guides/auto_relay_protocol.md) Stage 2.5 体检规则：新增主高潮段完整分镜块抽检（对照剧本《本集主基调》/《必保硬节拍》防图文割裂站桩），并锁死“台词无误只局部补镜头细节；改词必先改剧本再同步分镜”的修改边界。
+
+## v2.2.2（2026-12-17）
+- **轻量化补强切段因果边界与独立渲染防呆（吸纳 `2.5` 核心防穿帮规则）**：
+  - **Stage 1 / 1.5（[script_adaptation_guide.md](rules_and_guides/script_adaptation_guide.md)）**：新增集内「源头切段防穿帮四铁律」（发声/界面启动不分离、常规动作与第一结果/沉降尾同段闭合、多人运动不丢主体），并合入 Stage 1.5 段间过桥 3 问核查；
+  - **Stage 2（[SKILL.md](director_skill/SKILL.md) / [storyboard_and_script_guide.md](rules_and_guides/storyboard_and_script_guide.md)）**：将“末镜必须停在动作惯性半空”修正为“常规段优先收完第一结果与沉降尾再切，仅刻意悬念钩子或显式跨段同动作承接才停在动作惯性”，并补齐多人运动独立渲染防丢人要求；
+  - **Stage 2.5（[multi_agent_workflow.md](rules_and_guides/multi_agent_workflow.md) / [auto_relay_protocol.md](rules_and_guides/auto_relay_protocol.md)）**：6 维只读体检第 4 维增加“遮住上段单看本段”独立核查（防多人丢同伴/丢方向及发声/界面/普通动作硬切）。
+
+## v2.2.1（2026-12-17）
+- **融入「关键屏幕信息【信息音频】强制可听化与知情范围隔离」机制（防 AI 屏幕文字乱码兜底）**：
+  - **规则协同更新（`project_style_and_rules.md` / `script_adaptation_guide.md` / `director_skill/SKILL.md` / `storyboard_and_script_guide.md` / `multi_agent_workflow.md` / `auto_relay_protocol.md`）**：
+    - 在保持「0 叙事旁白、0 画外 OS」前提下，为命中「屏幕乱码剥离测试」的剧情承载型屏幕信息（系统光幕、天榜、任务警告、关键私信、设备读数等）开放受控 `【信息音频】` 兜底音轨；
+    - 强制区分 `剧内`（明确具体可闻范围）与 `观众层`（`可闻范围：仅观众`，严禁现场角色代读或触发剧内角色听觉因果）；
+    - 规定信息音频文字单条/单镜硬上限 `80 字`，按 `3.5～4.5 字/秒` 实算时长并与并行动作/微反应取 `max` 计时。
+  - **脚本与同步全链路适配**：
+    - 升级 [validate_script.py](scripts/validate_script.py)（识别 `【信息音频：...】` 元数据、拦截“仅显示无人朗读”与占位词、强制校验 `观众层->仅观众` 与 `80 字` 屏幕信息硬上限、放行信息音轨发声主体）；
+    - 升级 [validate_storyboard.py](scripts/validate_storyboard.py)（支持 `【信息音频】：...` 镜头校验、按 `5.0 字/秒` 语速上限复核信息音清晰度、拦截“仅显示无人朗读”与占位词、识别 `系统信息音轨`/`界面信息音轨` 为无实体音轨）；
+    - 升级 [check_continuity.py](scripts/check_continuity.py)（除台词 1:1 对齐外，同步核验剧本 `【信息音频】` 条目在分镜中未遗漏）；
+    - 升级 [extract_dialogue_sheet.py](scripts/extract_dialogue_sheet.py)（在审校单与 `--skeleton` 中透出 `[信息音：...]` 层级与可闻范围标签）；
+    - 升级 [sync_to_moyuwan.mjs](sync_to_moyuwan.mjs)（入库墨鱼丸时自动剥离纯制作层 `【信息音频】：...` 元数据行，只保留干净 `【台词】：发声主体：“正文”` 提示词送入视频生成）。
+
 ## v2.2.0（2026-12-12）
 - **通用母版重磅升级（因果闭环＋台词盲听主谓宾＋单棒顺写＋禁止拆东墙补西墙＋三脚本硬闸门＋允许道具实字）**：
   - **架构与工作流防回归升级（`multi_agent_workflow.md` / `script_adaptation_guide.md` / `auto_relay_protocol.md`）**：

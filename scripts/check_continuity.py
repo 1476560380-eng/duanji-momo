@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from info_audio_utils import match_info_audio_line, parse_info_audio_meta
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_DIR = ROOT / "02_拆段大纲"
 SB_DIR = ROOT / "03_分镜成品"
@@ -98,6 +100,16 @@ def extract_script_dialogues(sc_text: str) -> List[str]:
     return lines
 
 
+def extract_info_audio_records(text: str) -> List[Dict[str, str]]:
+    """Extract ordered `【信息音频】` metadata records from a script or storyboard."""
+    records: List[Dict[str, str]] = []
+    for raw in text.splitlines():
+        payload = match_info_audio_line(raw)
+        if payload is not None:
+            records.append(parse_info_audio_meta(payload))
+    return records
+
+
 def normalize_dialogue_line(line: str) -> str:
     """规范化说话人基础名（去掉 `·形态后缀`）并去除英文数字两侧多余空格以便比对真实台词差异。"""
     if "：“" in line:
@@ -158,6 +170,22 @@ def main() -> int:
                             print(f"   首个差异 #{idx+1}: 剧本=[{a}] vs 分镜=[{b}]")
                             break
                     errors += 1
+            sc_info = extract_info_audio_records(sc_text)
+            sb_info = extract_info_audio_records(sb_text)
+            if len(sb_info) < len(sc_info):
+                print(
+                    f"❌ [第{ep:02d}集] 剧本含 {len(sc_info)} 条 `【信息音频】`，但分镜仅保留 {len(sb_info)} 条，请勿漏配屏幕信息音轨"
+                )
+                errors += 1
+            elif len(sc_info) > 0 and len(sc_info) == len(sb_info):
+                for idx, (sc_rec, sb_rec) in enumerate(zip(sc_info, sb_info), 1):
+                    if sc_rec.get("layer") != sb_rec.get("layer") or sc_rec.get("scope") != sb_rec.get("scope"):
+                        print(
+                            f"❌ [第{ep:02d}集] 第 {idx} 条 `【信息音频】` 层级/可闻范围与剧本不一致："
+                            f"剧本=({sc_rec.get('layer')}/{sc_rec.get('scope')}) vs "
+                            f"分镜=({sb_rec.get('layer')}/{sb_rec.get('scope')})"
+                        )
+                        errors += 1
 
         # 2. JSON completed_segments 与 MD 摘要同步校验
         expected_json_segs = [f"EP{ep:02d}-{i:02d}" for i in range(1, len(seg_blocks) + 1)]

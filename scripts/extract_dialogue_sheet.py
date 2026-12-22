@@ -12,16 +12,19 @@ import argparse
 import re
 from pathlib import Path
 
+from info_audio_utils import format_info_audio_badge
+
 SILENT_TOKENS = {"无对白", "（无对白）", "(无对白)", "无"}
 HEADING_RE = re.compile(r"^##\s+第(\d+)集\s*·\s*第(\d+)段（(\d+(?:\.\d+)?)秒）\s*$")
 SHOT_BLOCK_RE = re.compile(
-    r"\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)s\s*\|\s*([^\|\n]+)(?:\|[^\n]*)?\n([\s\S]*?)(?=\n\[镜头\d+\]|\n【负面提示】|\Z)"
+    r"\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)s\s*\|\s*([^\|\n]+)(?:\|\s*([^\n]*))?\n([\s\S]*?)(?=\n\[镜头\d+\]|\n【负面提示】|\Z)"
 )
 SCENE_RE = re.compile(r"^场景：([^\n]+)", re.MULTILINE)
 CHARS_RE = re.compile(r"^人物：([^\n]+)", re.MULTILINE)
 PROPS_RE = re.compile(r"^道具：([^\n]+)", re.MULTILINE)
 ACTION_RE = re.compile(r"【极速动势与拆招与肢体表演】：([^\n]+)")
 REACT_RE = re.compile(r"【受击反馈与对手反应】：([^\n]+)")
+INFO_AUDIO_RE = re.compile(r"【信息音频】：([^\n]+)")
 DIALOGUE_RE = re.compile(r"【台词】：([^\n]+)")
 QUOTE_RE = re.compile(r"“([^”]+)”")
 CJK_RE = re.compile(r"[\u4e00-\u9fff0-9A-Za-z]")
@@ -68,18 +71,21 @@ def extract_skeleton(md_path: Path) -> str:
 
         prompt = m_code.group(1)
         for sm in SHOT_BLOCK_RE.finditer(prompt):
-            shot_no, dur_s, short_title, body = sm.groups()
+            shot_no, dur_s, short_title, cam_raw, body = sm.groups()
+            cam_tag = f"｜{cam_raw.strip()}" if cam_raw and cam_raw.strip() else ""
             m_act = ACTION_RE.search(body)
             act = m_act.group(1).strip() if m_act else ""
             # 去掉开头【时间｜场景｜光影】与【承接...】前缀，保留净动作
             act = re.sub(r"^(?:【[^】]+】\s*\+?\s*)+", "", act).strip()
             m_rea = REACT_RE.search(body)
             rea = m_rea.group(1).strip() if m_rea else ""
+            m_inf = INFO_AUDIO_RE.search(body)
+            inf_badge = f" {format_info_audio_badge(m_inf.group(1).strip())}" if m_inf else ""
             m_dia = DIALOGUE_RE.search(body)
             dia = m_dia.group(1).strip() if m_dia else "无对白"
-            dia_short = "" if dia in SILENT_TOKENS else f" ｜ 台词：{re.split(r'[（(]语速[：:]', dia, maxsplit=1)[0].strip()}"
+            dia_short = "" if dia in SILENT_TOKENS else f" ｜ 台词{inf_badge}：{re.split(r'[（(]语速[：:]', dia, maxsplit=1)[0].strip()}"
             rea_short = "" if (not rea or rea == "无") else f" 〔反应：{rea}〕"
-            out_lines.append(f"- [镜{int(shot_no):02d}] {dur_s}s ({short_title.strip()}): {act}{rea_short}{dia_short}")
+            out_lines.append(f"- [镜{int(shot_no):02d}] {dur_s}s ({short_title.strip()}{cam_tag}): {act}{rea_short}{dia_short}")
         out_lines.append("")
 
     return "\n".join(out_lines).rstrip() + "\n"
@@ -119,9 +125,11 @@ def extract_sheet(md_path: Path) -> str:
 
         out_lines.append(f"## 第 {headings[i][3]} 段（{seg_dur}秒）{scene_tag}")
         for sm in SHOT_BLOCK_RE.finditer(prompt):
-            shot_no, dur_s, short_title, body = sm.groups()
+            shot_no, dur_s, short_title, _cam_raw, body = sm.groups()
             dur = float(dur_s)
             short_title = short_title.strip()
+            m_inf = INFO_AUDIO_RE.search(body)
+            inf_badge = f"{format_info_audio_badge(m_inf.group(1).strip())} " if m_inf else ""
             m_dia = DIALOGUE_RE.search(body)
             dia_raw = m_dia.group(1).strip() if m_dia else "无对白"
             if dia_raw in SILENT_TOKENS:
@@ -136,16 +144,17 @@ def extract_sheet(md_path: Path) -> str:
                 net_dur = max(dur - 0.6, 0.4)
                 rate = char_cnt / net_dur
                 tags = []
-                if rate > 6.0:
+                rate_limit = 5.0 if m_inf else 6.0
+                if rate > rate_limit:
                     tags.append(f"⚠️偏快({rate:.1f}字/s)")
-                if dur > 4.8:
+                if not m_inf and dur > 4.8:
                     tags.append(f"⚠️单镜偏长({dur_s}s>4.8s)")
                 warn_tag = (" " + " ".join(tags)) if tags else ""
                 out_lines.append(
-                    f"- `[镜{int(shot_no):02d}]` {dur_s}s | {dia_raw} （{char_cnt}字{warn_tag}）"
+                    f"- `[镜{int(shot_no):02d}]` {dur_s}s | {inf_badge}{dia_raw} （{char_cnt}字{warn_tag}）"
                 )
             else:
-                out_lines.append(f"- `[镜{int(shot_no):02d}]` {dur_s}s | {dia_raw}")
+                out_lines.append(f"- `[镜{int(shot_no):02d}]` {dur_s}s | {inf_badge}{dia_raw}")
         out_lines.append("")
 
     return "\n".join(out_lines).rstrip() + "\n"

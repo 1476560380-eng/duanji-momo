@@ -3,7 +3,7 @@
 1. 检查必需核心段落结构（章节边界 / 纯资产白名单 / 正式分集剧本正文 / 跨集断头台咬合锚点）
 2. 检查正文内每句台词字数（常规 6~20 字自然口语，21~24 字给气口提示，> 24 字 Warning 建议按自然逗号气口拆成紧邻 2 行防单镜超 4.8s）
 3. 统计纯台词总量（推荐 380~650 字，兼容警戒区间 250~720 字；正文总字数仅统计不卡死）
-4. 拦截正文混入分镜工程词（[镜头X]、推拉摇移、8K/HDR、负面提示）或违规形式（OS/内心独白/旁白/Q版/弹幕）
+4. 拦截正文混入分镜工程词（[镜头X]、推拉摇移、8K/HDR、负面提示）或违规形式（Q版/弹幕）
 5. 拦截正文触发双端安全红线词（鲜血/流血/血液/血迹/自杀/粗口等）
 6. 检查单段连续无台词纯动作是否 > 5 行，检查结构化《本集交接因果卡》必需字段与盲听双代词/模糊指代风险
 """
@@ -13,6 +13,14 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+
+from info_audio_utils import (
+    INFO_AUDIO_MAX_CHARS,
+    find_forbidden_silent_screen,
+    match_info_audio_line,
+    parse_info_audio_meta,
+    validate_info_audio_meta,
+)
 
 FORBIDDEN_STORYBOARD_TERMS = (
     "[镜头",
@@ -31,13 +39,10 @@ FORBIDDEN_STORYBOARD_TERMS = (
 )
 
 FORBIDDEN_FORMAT_TERMS = (
-    "内心独白",
-    "旁白",
     "Q版",
     "Ｑ版",
     "弹幕",
 )
-FORBIDDEN_OS_RE = re.compile(r"(?<![A-Za-z])OS(?![A-Za-z])")
 
 FORBIDDEN_SAFETY_WORDS = (
     "自杀",
@@ -100,6 +105,10 @@ def validate_script(md_path: Path) -> int:
     if not hook_sec.strip():
         print("⚠️ 未找到 `## 五、 跨集断头台咬合锚点` 区块")
         warnings += 1
+    else:
+        for bad_silent in find_forbidden_silent_screen(hook_sec):
+            print(f"❌ [跨集断头台锚点] 命中禁用无声屏幕标记 `{bad_silent}`，剧情承载型屏幕信息必须配置 `【信息音频】`")
+            errors += 1
 
     # Check three-cut prop card hygiene in whitelist
     if whitelist_sec:
@@ -132,8 +141,24 @@ def validate_script(md_path: Path) -> int:
 
         action_streak = 0
         seg_dialogue_cnt = 0
+        pending_info_audio = None
 
         for ln in seg_lines:
+            for bad_silent in find_forbidden_silent_screen(ln):
+                print(f"❌ [{seg_title}] 命中禁用无声屏幕标记 `{bad_silent}`，剧情承载型屏幕信息必须配置 `【信息音频】` -> {ln}")
+                errors += 1
+
+            info_payload = match_info_audio_line(ln)
+            if info_payload is not None:
+                if pending_info_audio is not None:
+                    print(f"❌ [{seg_title}] 上一条 `【信息音频】` 后未紧跟发声主体的台词行")
+                    errors += 1
+                for err in validate_info_audio_meta(info_payload, seg_title):
+                    print(err)
+                    errors += 1
+                pending_info_audio = parse_info_audio_meta(info_payload)
+                continue
+
             total_body_chars += len(CJK_ALNUM_RE.findall(ln))
 
             # Forbidden storyboard / format / safety checks inside body
@@ -145,9 +170,6 @@ def validate_script(md_path: Path) -> int:
                 if term in ln:
                     print(f"❌ [{seg_title}] 正文混入违规形式 `{term}` -> {ln}")
                     errors += 1
-            if FORBIDDEN_OS_RE.search(ln):
-                print(f"❌ [{seg_title}] 正文混入画外 `OS` -> {ln}")
-                errors += 1
             for sw in FORBIDDEN_SAFETY_WORDS:
                 if sw in ln:
                     print(f"❌ [{seg_title}] 触发双端安全红线词 `{sw}` -> {ln}")
@@ -158,26 +180,51 @@ def validate_script(md_path: Path) -> int:
                 action_streak = 0
                 seg_dialogue_cnt += 1
                 total_dialogue_lines += 1
+                spk_raw = m_dia.group(1).strip()
+                spk_base = re.split(r"[（(]", spk_raw, maxsplit=1)[0].strip()
                 quotes = QUOTED_SPAN_RE.findall(ln)
                 line_chars = sum(len(CJK_ALNUM_RE.findall(q)) for q in quotes)
                 total_dialogue_chars += line_chars
                 if line_chars > max_line_chars:
                     max_line_chars = line_chars
-                if line_chars > 24:
-                    print(
-                        f"⚠️ [{seg_title}] 单句台词 {line_chars} 字 > 24 字（建议按自然逗号气口拆成紧邻 2 行，防单镜 > 4.8s 漂移或吞字）-> {ln}"
-                    )
-                    warnings += 1
-                elif line_chars > 20:
-                    print(
-                        f"ℹ️ [{seg_title}] 完整长句 {line_chars} 字（21~24 字，请确认分镜按气口拆 2 镜或给足 4.5~4.8s）-> {ln}"
-                    )
+
+                if pending_info_audio is not None:
+                    exp_spk = pending_info_audio.get("speaker", "")
+                    if exp_spk and spk_base != exp_spk:
+                        print(
+                            f"❌ [{seg_title}] `【信息音频】` 发声主体为 `{exp_spk}`，但紧接台词说话人为 `{spk_base}`"
+                        )
+                        errors += 1
+                    if line_chars > INFO_AUDIO_MAX_CHARS:
+                        print(
+                            f"❌ [{seg_title}] `【信息音频】` 屏幕文本 {line_chars} 字 > {INFO_AUDIO_MAX_CHARS} 字硬上限，请按完整信息项或标点拆分"
+                        )
+                        errors += 1
+                    elif line_chars > 65:
+                        print(
+                            f"ℹ️ [{seg_title}] `【信息音频】` {line_chars} 字（按 3.5~4.5 字/秒需约 {line_chars/4.0:.1f}s，请确认单镜/段时长充足）"
+                        )
+                    pending_info_audio = None
+                else:
+                    if line_chars > 24:
+                        print(
+                            f"⚠️ [{seg_title}] 单句台词 {line_chars} 字 > 24 字（建议按自然逗号气口拆成紧邻 2 行，防单镜 > 4.8s 漂移或吞字）-> {ln}"
+                        )
+                        warnings += 1
+                    elif line_chars > 20:
+                        print(
+                            f"ℹ️ [{seg_title}] 完整长句 {line_chars} 字（21~24 字，请确认分镜按气口拆 2 镜或给足 4.5~4.8s）-> {ln}"
+                        )
                 spoken_joined = "".join(quotes)
                 for pat, reason in VAGUE_DIALOGUE_CHECKS:
                     if pat.search(spoken_joined):
                         print(f"⚠️ [{seg_title}] 台词盲听指代风险（{reason}）-> {ln}")
                         warnings += 1
             else:
+                if pending_info_audio is not None:
+                    print(f"❌ [{seg_title}] `【信息音频】` 后必须紧跟 `发声主体：「屏幕正文」`，不得插入其他动作行 -> {ln}")
+                    errors += 1
+                    pending_info_audio = None
                 # Ignore scene switch tags like `【演播室】...` if inline with action
                 action_streak += 1
                 if action_streak == 6:
@@ -185,6 +232,10 @@ def validate_script(md_path: Path) -> int:
                         f"⚠️ [{seg_title}] 连续超过 5 行无台词纯动作，请确认是否偏哑巴或需穿插台词"
                     )
                     warnings += 1
+
+        if pending_info_audio is not None:
+            print(f"❌ [{seg_title}] 段末 `【信息音频】` 缺少紧接台词正文")
+            errors += 1
 
         print(f"✅ [{seg_title}] 核验通过: {seg_dialogue_cnt} 句台词")
 

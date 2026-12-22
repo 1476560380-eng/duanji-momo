@@ -1,0 +1,1650 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>导演审片台 v2.2.1 · 墨鱼丸伴生工作台</title>
+  <link rel="stylesheet" href="/styles.css?v=2.2.1" />
+  <link rel="stylesheet" href="/creation.css?v=2.2.1" />
+</head>
+<body>
+  <!-- 统一线性 SVG 图标库（1.7px 精细描边，Retina 锐利清晰，深色/简白双主题自动随文字变色） -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
+    <defs>
+      <symbol id="ic-film" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"/></symbol>
+      <symbol id="ic-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+      <symbol id="ic-doc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></symbol>
+      <symbol id="ic-scissors" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></symbol>
+      <symbol id="ic-compare" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
+      <symbol id="ic-package" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></symbol>
+      <symbol id="ic-panel-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+      <symbol id="ic-panel-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+      <symbol id="ic-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
+      <symbol id="ic-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></symbol>
+      <symbol id="ic-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="ic-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></symbol>
+      <symbol id="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
+      <symbol id="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></symbol>
+      <symbol id="ic-play" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M7 5.2v13.6a1 1 0 0 0 1.53.85l10.6-6.8a1 1 0 0 0 0-1.7L8.53 4.35A1 1 0 0 0 7 5.2z"/></symbol>
+      <symbol id="ic-pause" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+      <symbol id="ic-prev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></symbol>
+      <symbol id="ic-next" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="ic-mouse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/></symbol>
+      <symbol id="ic-pen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+      <symbol id="ic-arrow-up-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></symbol>
+      <symbol id="ic-square" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/></symbol>
+      <symbol id="ic-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></symbol>
+      <symbol id="ic-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
+      <symbol id="ic-image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-8 8"/></symbol>
+      <symbol id="ic-video" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3z"/></symbol>
+      <symbol id="ic-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></symbol>
+      <symbol id="ic-music" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+      <symbol id="ic-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></symbol>
+      <symbol id="ic-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+      <symbol id="ic-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+      <symbol id="ic-sparkles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
+      <symbol id="ic-thumb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88z"/></symbol>
+      <symbol id="ic-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+      <symbol id="ic-compass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36z"/></symbol>
+      <symbol id="ic-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></symbol>
+      <symbol id="ic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="ic-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    </defs>
+  </svg>
+
+  <!-- 顶部极简总控条 (44px) -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark"><svg class="ic"><use href="#ic-film"/></svg></span>
+        <span>导演审片台</span>
+        <span id="toolVersionBadge" class="badge">v2.0.0</span>
+      </div>
+      <button id="wsSwitchBtn" class="ws-pill-btn" title="多项目工作区切换 / 新标签双开不打扰（点击管理项目仓）">
+        <span id="wsColorDot" class="ws-color-dot"></span>
+        <span id="wsNameLabel">默认项目</span>
+        <span class="ws-caret">▾</span>
+      </button>
+      <div class="topbar-sep"></div>
+      <select id="dramaSelect" class="select select-compact" title="选择剧目"></select>
+      <select id="docSelect" class="select select-compact" title="选择分集文档"></select>
+    </div>
+
+    <div class="topbar-center">
+      <!-- AI 实时处理进度可视化胶囊（处理时自动转动） -->
+      <button id="aiLivePill" class="ai-live-pill hidden" title="点击查看当前 AI 处理状态">
+        <span class="spinner-dot"></span>
+        <span id="aiLiveText">AI 处理中…</span>
+      </button>
+    </div>
+
+    <div class="topbar-right">
+      <span id="saveIndicator" class="save-indicator">已就绪</span>
+
+      <!-- 深色影院 / 墨鱼丸简白 一键主题切换 -->
+      <button id="themeToggleBtn" class="btn btn-sm btn-ghost theme-btn" title="一键切换「影院深灰」与「墨鱼丸简白」主题，提前看并入墨鱼丸的视觉效果">
+        <svg id="themeIconSun" class="ic hidden"><use href="#ic-sun"/></svg>
+        <svg id="themeIconMoon" class="ic"><use href="#ic-moon"/></svg>
+        <span id="themeToggleLabel">简白</span>
+      </button>
+
+      <div class="panel-toggles" title="工作台面板布局开关">
+        <button id="toggleLeftBtn" class="icon-btn active" title="显示/隐藏左侧动作与文稿抽屉">
+          <svg class="ic ic-sm"><use href="#ic-panel-left"/></svg><span>动作</span>
+        </button>
+        <button id="toggleDualBtn" class="icon-btn" title="切换单屏 / 双屏参考对标 (快捷键 R)">
+          <svg class="ic ic-sm"><use href="#ic-compare"/></svg><span>双屏</span>
+        </button>
+        <button id="toggleRightBtn" class="icon-btn active" title="显示/隐藏右侧导演阐述与改进台">
+          <span>记录台</span><svg class="ic ic-sm"><use href="#ic-panel-right"/></svg>
+        </button>
+      </div>
+
+      <button id="popoutFocusBtn" class="btn btn-sm btn-accent" title="一键全屏拉出导演精审模组 (Esc 收起)">
+        <svg class="ic ic-sm"><use href="#ic-expand"/></svg><span>拉出精审</span>
+      </button>
+      <button id="refreshMoyuwanBtn" class="btn btn-sm btn-icon-only" title="刷新墨鱼丸最新媒体与 AI 回执">
+        <svg class="ic"><use href="#ic-refresh"/></svg>
+      </button>
+      <button id="versionsBtn" class="btn btn-sm btn-ghost" title="版本号与一键回滚">
+        <svg class="ic ic-sm"><use href="#ic-history"/></svg><span>版本</span>
+      </button>
+      <button id="pushMoyuwanStagingBtn" class="btn btn-sm btn-ghost" title="免重启将本工作区最新分镜静默推入墨鱼丸 Staging 候选轨（不打断在跑视频）">
+        <svg class="ic ic-sm"><use href="#ic-upload"/></svg><span>推入候选轨</span>
+      </button>
+      <button id="submitAiBtn" class="btn btn-sm btn-primary" title="打包提交给 AI 分析并开启可视化处理进度">
+        <svg class="ic ic-sm"><use href="#ic-send"/></svg><span>提交 AI (<span id="annTotalCount">0</span>)</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 极简段落切换状态条 (32px) -->
+  <nav id="segmentBar" class="segment-bar"></nav>
+
+  <!-- 主工作区壳 -->
+  <div id="davinciShell" class="davinci-shell">
+    <div id="mainPageHost" class="main-page-host">
+
+      <!-- ========================================================== -->
+      <!-- 页签 0：✨ 创作（方案C 极简版：左 I/P 划段切片 → 右原稿/改稿预览 → 对话窗口实时共创） -->
+      <!-- ========================================================== -->
+      <section id="pageCreate" class="page-view cr-page hidden">
+        <!-- 顶部项目条与路线切换 -->
+        <div class="cr-topbar">
+          <div class="cr-top-left">
+            <select id="crProjectSelect" class="select select-compact" title="切换创作项目"></select>
+            <button id="crNewProjBtn" class="btn btn-xs btn-accent" title="新建一个对标改编项目">＋ 新建</button>
+            <input id="crTitleInput" class="cr-title-input" placeholder="项目名称" title="修改项目名称" />
+            <label class="muted-xs">第<input id="crEpInput" type="number" min="1" class="cr-ep-input" value="1" />集</label>
+          </div>
+
+          <div class="cr-top-center">
+            <div class="cr-mode-switch" title="选择本次创作起点">
+              <button id="crModeAdaptBtn" class="cr-mode-btn active" data-mode="adapt">路线1：小说转剧本</button>
+              <button id="crModeScratchBtn" class="cr-mode-btn" data-mode="scratch">路线2：无原稿新写</button>
+              <button id="crModeRemixBtn" class="cr-mode-btn" data-mode="remix">路线3：漫剧/短剧精改</button>
+            </div>
+            <div class="cr-output-switch" title="希望在对话里直接产出的目标">
+              <span class="muted-xs">产出:</span>
+              <button id="crOutScriptBtn" class="cr-out-btn active" data-out="script">先出剧本</button>
+              <button id="crOutBoardBtn" class="cr-out-btn" data-out="storyboard">一步出分镜</button>
+            </div>
+          </div>
+
+          <div class="cr-top-right">
+            <select id="crCreativeModeSelect" class="select select-xs" title="一键切换题材与画风模式（后台自动启用对应 8 大编剧技能与视频风格前缀）" style="max-width:150px;">
+              <option value="kdrama_cinematic">💎 韩剧高定写实</option>
+              <option value="workplace_satire">🎬 职场暗黑喜剧</option>
+              <option value="fast_hook_drama">⚡ 强反转连续短剧</option>
+              <option value="custom_mode">🪄 自定义定调</option>
+            </select>
+            <button id="crReloadProjectBtn" class="btn btn-xs btn-ghost" title="手动刷新最新回写（已开启 2 秒自动检测回填）">🔄 刷新</button>
+            <button id="crExportDownstreamBtn" class="btn btn-sm btn-success" title="一键导出剧本/分镜到 02_拆段大纲 / 03_分镜成品 并挂载到下游">➡️ 导入下游</button>
+          </div>
+        </div>
+
+        <!-- 左右分屏工作区：左 I/P 划段看片台 / 右原稿与改编预览区 -->
+        <div class="cr-split">
+          <!-- 左半屏：达芬奇粗剪台（J/K/L 变速 + 波形进度窗 + I/P 切段 + 横向粗剪拼接轨） -->
+          <div class="cr-left">
+            <div class="cr-clip-bar">
+              <div id="crClipTabs" class="cr-clip-tabs"></div>
+              <div class="cr-clip-actions">
+                <button id="crSourceTapeBtn" class="btn btn-xs btn-ghost hidden" title="达芬奇源磁带模式：把多条参考片串成一条连续扫片">🎞️ 源磁带</button>
+                <label class="btn btn-xs btn-ghost upload-label">
+                  ＋ 传参考片
+                  <input id="crUploadClipInput" type="file" accept="video/*" multiple hidden />
+                </label>
+                <button id="crRecentClipBtn" class="btn btn-xs btn-accent" title="直接从下载/桌面一键导入，免翻文件夹">⚡ 最近文件</button>
+              </div>
+            </div>
+
+            <div id="crViewerWrap" class="cr-viewer-wrap">
+              <video id="crRefVideo" class="hidden" playsinline></video>
+              <div id="crShuttleHud" class="cr-shuttle-hud hidden"></div>
+              <div id="crViewerEmpty" class="cr-viewer-empty">
+                <strong>把参考视频拖到这里（或点右上「⚡ 最近文件」）</strong>
+                达芬奇粗剪快捷键：<code>J</code> 倒放 · <code>K</code> 暂停 · <code>L</code> 连按加速 (1x→8x)<br />
+                按 <code>I</code> 定起点 → 按 <code>P</code>（或 <code>O</code>）定终点，自动落入下方粗剪拼接轨
+              </div>
+            </div>
+
+            <!-- 达芬奇全片进度窗口（音频波形 + 已划色块高亮 + 悬停快扫 + 实时百分比） -->
+            <div class="cr-overview-wrap">
+              <div class="cr-overview-hd">
+                <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                  <span id="crProgressPct" class="cr-progress-badge">00:00.0 / 00:00.0 · 0%</span>
+                  <span id="crShuttlePill" class="cr-shuttle-pill hidden">1x</span>
+                  <span id="crInPendingBadge" class="cr-in-badge hidden"></span>
+                </div>
+                <label class="micro-chk" title="开启后鼠标在进度条上滑动即可实时预览画面，不用死按拖动">
+                  <input id="crHoverScrubChk" type="checkbox" checked />悬停快扫
+                </label>
+              </div>
+              <div id="crOverviewBar" class="cr-overview-bar" title="滑动/点击任意位置跳转 · 波形凸起处为台词/音效，低谷为留白">
+                <canvas id="crWaveCanvas" class="cr-wave-canvas"></canvas>
+                <div id="crOverviewMarks" class="cr-overview-marks"></div>
+                <div id="crOverviewPlayhead" class="cr-overview-playhead" style="left:0%;"></div>
+                <div id="crOverviewHoverLine" class="cr-overview-hover-line hidden"></div>
+                <div id="crOverviewHoverTip" class="cr-overview-hover-tip hidden">00:00.0</div>
+              </div>
+            </div>
+
+            <div class="cr-transport">
+              <button id="crShuttleRevBtn" class="btn btn-xs btn-ghost" title="快捷键 J：倒放，连按加速 (-1x→-4x)">◀◀ J</button>
+              <button id="crPlayBtn" class="btn btn-xs btn-primary" title="快捷键 空格 / K：播放或暂停">▶</button>
+              <button id="crShuttleFwdBtn" class="btn btn-xs btn-ghost" title="快捷键 L：正向加速，连按 1x→2x→4x→8x">L ▶▶</button>
+              <button id="crStepBackBtn" class="btn btn-xs btn-ghost" title="快捷键 ←：退 1 帧">◀</button>
+              <button id="crStepFwdBtn" class="btn btn-xs btn-ghost" title="快捷键 →：进 1 帧">▶</button>
+              <span class="cr-tc hidden"><span id="crRefCurrent">00:00.0</span> / <span id="crRefDuration">00:00.0</span></span>
+              <button id="crSetInBtn" class="btn btn-xs btn-ghost" title="快捷键 I：设起点">I 起点</button>
+              <input id="crLoopIn" type="number" step="0.5" value="0" class="cr-num-xs" />
+              <button id="crSetOutBtn" class="btn btn-xs btn-ghost" title="快捷键 P 或 O：设终点并切入粗剪轨">P 终点</button>
+              <input id="crLoopOut" type="number" step="0.5" value="15" class="cr-num-xs" />
+              <label class="micro-chk"><input id="crLoopChk" type="checkbox" />循环</label>
+              <span class="spacer"></span>
+              <button id="crAddMarkBtn" class="btn btn-xs btn-primary" title="把当前入点到出点切入下方粗剪轨">✂️ 切出此段</button>
+              <button id="crAnalyzeCutsBtn" class="btn btn-xs btn-ghost" title="可选：ffmpeg 识别画面切镜带">拆切镜带</button>
+            </div>
+            <div class="cr-hotkey-strip">
+              <span>⌨️ <strong>J/K/L</strong> 变速 · <strong>I→P</strong> 切段直接到右边 · <strong>Del</strong> 删 · <strong>⌘Z</strong> 左右同撤 · <strong>Q/W</strong> 修边 · <strong>[/]</strong> 调序 · <strong>Esc</strong> 退输入</span>
+              <button id="crShortcutHelpBtn" class="btn btn-xs btn-ghost" style="padding:1px 6px;font-size:10px;" title="快捷键 ?：展开全部快捷键速查表">? 速查</button>
+            </div>
+
+            <!-- 可选：ffmpeg 自动切镜缩略图带（点击拆切镜带后展开，可一键收起） -->
+            <div id="crCutStripWrap" class="cr-cut-strip-wrap hidden">
+              <div class="cr-cut-strip-hd">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span id="crCutCountLabel">自动切镜带</span>
+                  <div id="rmxCutModeSwitch" class="rmx-seg-switch hidden" title="漫剧静态平移/闪白较多，切到漫剧档可防误切">
+                    <button id="rmxSourceLiveBtn" class="rmx-seg-btn active" data-kind="live">真人短剧</button>
+                    <button id="rmxSourceComicBtn" class="rmx-seg-btn" data-kind="comic">漫剧/动态漫</button>
+                  </div>
+                  <span id="rmxCutHint" class="muted-xs hidden">点任意镜标「★局部精改」（前后自动黄框缝合）· 点镜缝切转场（默认硬切）</span>
+                </div>
+                <button id="crHideCutStripBtn" class="btn btn-xs btn-ghost">✕ 隐藏</button>
+              </div>
+              <div id="crCutStrip" class="cr-cut-strip"></div>
+            </div>
+
+            <!-- 达芬奇横向粗剪拼接轨（切出来的段自动一一对应落到右屏改编卡） -->
+            <div class="cr-beats-wrap cr-assembly-only">
+              <div class="cr-section-hd">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span>🎞️ 粗剪拼接轨 (<span id="crMarksCount">0</span>)</span>
+                  <span id="crAssemblyTotalBadge" class="cr-assembly-total">总长 0.0s</span>
+                  <button id="crUndoBtn" class="btn btn-xs btn-ghost" disabled title="快捷键 Cmd+Z（Win: Ctrl+Z）：左右一起撤回上一步">↩ 撤回</button>
+                  <button id="crRedoBtn" class="btn btn-xs btn-ghost" disabled title="快捷键 Cmd+Shift+Z：重做">↪</button>
+                </div>
+                <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                  <button id="crPlayAssemblyBtn" class="btn btn-xs btn-primary" title="快捷键 Shift+空格：无缝连播粗剪片段">▶ 连播粗剪</button>
+                  <button id="crAssemblyBgmBtn" class="btn btn-xs btn-ghost" title="给粗剪连播垫一段 BGM 试节奏"><span id="crAssemblyBgmLabel">🎵 垫BGM</span></button>
+                  <label class="micro-chk" title="快捷键 M：静音/取消静音原参考片"><input id="crMuteRefChk" type="checkbox" />静音原片</label>
+                  <button id="crClearMarksBtn" class="btn btn-xs btn-ghost" title="清空粗剪轨（可用 Cmd+Z 撤回）">清空</button>
+                </div>
+              </div>
+              <!-- 横向可拖拽排序、可拉边缘微调的粗剪缩略图轨道 -->
+              <div id="crAssemblyTrack" class="cr-assembly-track cr-assembly-tall"></div>
+              <div class="cr-left-sync-tip">
+                👉 在这里按 <strong>I → P</strong> 切出的每一段，都会<strong>自动出现在右屏</strong>让你写改编想法；左边拖拽换序 / 删除 / ⌘Z 撤回，右屏全部实时同步。
+              </div>
+            </div>
+          </div>
+
+          <!-- 右半屏：原小说/原剧本 + 改编结果预览 + Antigravity 实时同步条 -->
+          <div class="cr-right">
+            <!-- 路线 1：已有原小说 / 原剧本区（可折叠） -->
+            <div id="crSourceBox" class="cr-gene-box">
+              <div id="crSourceHd" class="cr-gene-hd">
+                <span>📖 咱们原本的小说 / 原剧本</span>
+                <span id="crSourceSummary" class="cr-gene-summary"></span>
+                <div style="display:flex;align-items:center;gap:6px;" onclick="event.stopPropagation()">
+                  <select id="crImportScriptSelect" class="select select-xs" title="一键导入 02_拆段大纲 或 03_分镜成品 里的已有文稿" style="max-width:170px;">
+                    <option value="">📥 导入已有剧本…</option>
+                  </select>
+                  <label class="btn btn-xs btn-ghost upload-label" title="上传本地 .txt / .md 小说或剧本">
+                    📄 传原文
+                    <input id="crUploadSourceInput" type="file" accept=".txt,.md,.markdown" hidden />
+                  </label>
+                  <span id="crSourceToggleIcon" class="muted-xs" style="cursor:pointer;">▾ 收起</span>
+                </div>
+              </div>
+              <div id="crSourceBody" class="cr-gene-body">
+                <textarea id="crSourceText" class="cr-source-textarea" rows="5" placeholder="把原本的小说章节或已有剧本直接粘在这里（或点右上角一键导入 02_拆段大纲 里的剧本）。&#10;写有「## 第01段」标题时，左侧每个 I/P 划段都可以直接指定对应原稿哪一段！"></textarea>
+                <div class="cr-source-meta">
+                  <span id="crSourceMetaInfo" class="muted-xs">尚未载入原稿</span>
+                  <button id="crClearSourceBtn" class="btn btn-xs btn-ghost">清空原稿</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 路线 2：无原稿简要设定（切到路线 2 时显示） -->
+            <div id="crScratchBox" class="cr-gene-box hidden">
+              <div class="cr-gene-hd" style="cursor:default;">
+                <span>✨ 无原稿新写 · 简要设定（可留空，直接在对话窗口聊）</span>
+              </div>
+              <div class="cr-gene-body">
+                <div class="cr-gene-grid">
+                  <div class="cr-gene-field">
+                    <label>主角人设与关系</label>
+                    <input id="crScratchCast" placeholder="例：冷白皮落魄经纪人 × 表面乖巧实则病娇的顶流男艺人" />
+                  </div>
+                  <div class="cr-gene-field">
+                    <label>这一集核心想演什么事</label>
+                    <input id="crScratchPremise" placeholder="例：雨夜解约谈判，实则女主早把反杀证据攥在手里" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 路线 3：已有漫剧/短剧 + 原著底层精改主控面板（切到路线 3 时显示，原著大框自动隐藏腾视野） -->
+            <div id="crRemixPanel" class="rmx-panel hidden">
+              <!-- 状态轻条：原著底层 / 全剧对账表 / 画风隔离墙 / 台词源 -->
+              <div class="rmx-status-bar">
+                <button id="rmxNovelPillBtn" class="rmx-pill" title="原著放后台由 AI 自动溯源，点击查看章节索引或上传原著 .txt/.md">
+                  <span id="rmxNovelDot" class="rmx-dot"></span>
+                  <span id="rmxNovelLabel">原著未挂载（点击上传）</span>
+                </button>
+                <button id="rmxEpMapPillBtn" class="rmx-pill" title="查看全剧原著↔原短剧↔新版集数水位映射与跨集改编账本">
+                  <span id="rmxOverflowDot" class="rmx-dot warn hidden"></span>
+                  <span id="rmxEpMapLabel">全剧对账表</span>
+                </button>
+                <select id="rmxFirewallSelect" class="select select-xs" title="跨媒介画风隔离墙：自动剥离原片画风污染词" style="max-width:175px;">
+                  <option value="comic_to_live">画风墙：漫剧 → 真人写实</option>
+                  <option value="live_to_live">画风墙：真人 → 高定升级</option>
+                  <option value="comic_to_comic">画风墙：漫剧 → 精品升级</option>
+                </select>
+                <span class="spacer"></span>
+                <div class="rmx-transcript-actions">
+                  <span id="rmxTranscriptBadge" class="rmx-badge">台词源：待提取</span>
+                  <label class="btn btn-xs btn-ghost upload-label" title="导入已有 .srt 或 .txt 台词字幕">
+                    挂字幕
+                    <input id="rmxUploadSrtInput" type="file" accept=".srt,.txt" hidden />
+                  </label>
+                  <button id="rmxCliAnalyzeBtn" class="btn btn-xs btn-accent" title="调用本机 gemini CLI（0 额外 API 费）听音轨+对原著自动扒台词与章节">本机CLI看片</button>
+                </div>
+              </div>
+
+              <!-- 导演口述直达框 -->
+              <div class="rmx-dictation-box">
+                <div class="rmx-dictation-hd">
+                  <span>导演口述直达（大白话告诉 AI 这一集/这一段想怎么改，未标镜头默认按原片节奏升级画风）</span>
+                  <div style="display:flex;gap:5px;align-items:center;">
+                    <button id="rmxVoiceBtn" class="btn btn-xs btn-ghost" title="语音口述输入">语音口述</button>
+                    <button id="rmxToggleTechBtn" class="btn btn-xs btn-ghost" title="展开/收起局部技法与打斗参考片 B 控制抽屉">＋ 挂技法/打斗参考</button>
+                  </div>
+                </div>
+                <textarea id="rmxDictationInput" class="rmx-dictation-input" rows="2" placeholder="例：整体保持原片节奏升级为韩剧高定写实；第2镜男主出场太干巴，给我加雨夜逆光压迫感，补回原著第3章他手里攥着旧怀表的伏笔…"></textarea>
+                <div class="rmx-summary-strip">
+                  <span id="rmxChangeSummary">⚪ 尚未拆镜（点左侧「拆切镜带」后，单击任意镜标「★局部精改」）</span>
+                  <div class="rmx-locks">
+                    <label class="micro-chk"><input id="rmxLockAxis" type="checkbox" checked />180°轴线</label>
+                    <label class="micro-chk"><input id="rmxLockPose" type="checkbox" checked />尾帧姿态</label>
+                    <label class="micro-chk"><input id="rmxLockDir" type="checkbox" checked />运动方向</label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 渐进式披露：局部技法 / 打斗参考片 B 抽屉（平时折叠） -->
+              <div id="rmxTechDrawer" class="rmx-tech-drawer hidden">
+                <div class="rmx-tech-hd">
+                  <span>局部技法 / 打斗参考片 B（只学拍法、调度、剪辑与特效，绝不抄剧情人设）</span>
+                  <div style="display:flex;gap:4px;">
+                    <button class="btn btn-xs btn-ghost rmx-preset-btn" data-preset="fight_action">打斗/动作戏</button>
+                    <button class="btn btn-xs btn-ghost rmx-preset-btn" data-preset="emotion_pressure">情绪/压迫感</button>
+                    <button class="btn btn-xs btn-ghost rmx-preset-btn" data-preset="vfx_transition">炫酷转场/特效</button>
+                  </div>
+                </div>
+                <div class="rmx-tech-grid">
+                  <input id="rmxTechName" class="cr-inline-input" placeholder="参考技法名称（例：雨夜走廊一镜到底打斗）" />
+                  <select id="rmxTechApplyMode" class="select select-xs">
+                    <option value="replace">替换原剧此段拍法</option>
+                    <option value="mix">混合借鉴（保留原剧基调）</option>
+                  </select>
+                  <select id="rmxTechVfxMode" class="select select-xs">
+                    <option value="practical_realism">特效档：实拍质感转译</option>
+                    <option value="stylized_vfx">特效档：保留风格特效</option>
+                  </select>
+                </div>
+                <div class="rmx-tech-dims">
+                  <input id="rmxTechBlocking" class="cr-inline-input" placeholder="① 场面调度（例：攻防走位、近身压迫）" />
+                  <input id="rmxTechCamera" class="cr-inline-input" placeholder="② 特殊拍摄（例：手持贴身、低角度仰拍、甩镜）" />
+                  <input id="rmxTechTime" class="cr-inline-input" placeholder="③ 剪辑时间（例：动作接切点、撞击升格）" />
+                  <input id="rmxTechVfx" class="cr-inline-input" placeholder="④ 特效视效（例：气浪尘土、冷硬火花）" />
+                </div>
+                <div class="rmx-forbid-bar">
+                  <span>✕ 禁止模仿：</span>
+                  <input id="rmxTechForbid" class="rmx-forbid-input" value="严禁照搬原片人物服装与脸型、严禁抄袭原片台词、严禁照搬原片具体场景陈设" />
+                </div>
+                <div class="rmx-tech-ft">
+                  <div id="rmxTechLibChips" class="rmx-tech-chips"></div>
+                  <div style="display:flex;gap:5px;flex-shrink:0;">
+                    <button id="rmxSaveTechToLibBtn" class="btn btn-xs btn-ghost" title="存进跨项目常用技法库，以后做别的剧直接一键复用">存进常用库</button>
+                    <button id="rmxAttachTechBtn" class="btn btn-xs btn-primary">挂入当前剧集</button>
+                  </div>
+                </div>
+                <div id="rmxAttachedTechList" class="rmx-attached-list"></div>
+              </div>
+
+              <!-- 台词预览折叠条（扒词后显示） -->
+              <div id="rmxTranscriptPreview" class="rmx-transcript-preview hidden"></div>
+            </div>
+
+            <!-- 💡 本轮改编对账摘要（AI 回写后自动显示，可收起/叉掉） -->
+            <div id="crAdaptNotesPanel" class="cr-adapt-notes hidden"></div>
+
+            <!-- 改编结果区：剧本 / 分镜双视图切换 -->
+            <div class="cr-result-bar">
+              <div class="cr-stepper">
+                <button id="crStepScriptBtn" class="cr-step-btn active">① 改编剧本</button>
+                <button id="crLockScriptBtn" class="cr-step-btn" title="定稿后锁定剧本">🔓 未锁</button>
+                <button id="crConvertToBoardBtn" class="btn btn-xs btn-success" title="把当前剧本递送给 Antigravity 自动拆成约 15 秒一盒的正式分镜 + 资产卡">🎬 一键转分镜</button>
+                <button id="crStepBoardBtn" class="cr-step-btn">② 分镜成品</button>
+              </div>
+              <div id="crResultToolsScript" style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                <div id="crScriptVerPills" class="cr-ver-pills"></div>
+                <button id="crToggleDiffBtn" class="btn btn-xs btn-ghost" title="与上一版剧本并排对比">⇄ 对比上版</button>
+                <button id="crPickBgmBtn" class="btn btn-xs btn-ghost"><span id="crBgmLabel">＋ 试听BGM</span></button>
+                <button id="crAuditionBtn" class="btn btn-xs btn-accent" title="用神经配音 + BGM 试听节奏">▶ 试听剧本</button>
+                <button id="crAddSegBtn" class="btn btn-xs btn-ghost">＋ 加一段</button>
+              </div>
+              <div id="crResultToolsBoard" class="hidden" style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                <div id="crBoardVerPills" class="cr-ver-pills"></div>
+                <button id="crReconvertBoardBtn" class="btn btn-xs btn-success" title="根据最新剧本重新拆成正式分镜与资产卡">🔄 重新转分镜</button>
+                <button id="crToggleAssetsBtn" class="btn btn-xs btn-ghost">🎨 新增资产 (0)</button>
+              </div>
+            </div>
+
+            <!-- 阶段一：✍️ 改编剧本预览与编辑 -->
+            <div id="crStageScript" class="cr-stage-host">
+              <div id="crAuditionBar" class="cr-audition-bar hidden">
+                <span id="crAuditionText">准备试听…</span>
+                <button id="crStopAuditionBtn" class="btn btn-xs btn-ghost">停止</button>
+              </div>
+              <div id="crScriptList" class="cr-scroll-body"></div>
+            </div>
+
+            <!-- 阶段二：🎬 分镜成品预览与编辑 -->
+            <div id="crStageStoryboard" class="cr-stage-host hidden">
+              <div id="crLockedBanner" class="cr-locked-banner"></div>
+              <div id="crLockedRefDrawer" class="cr-assets-panel hidden" style="display:block;max-height:160px;"></div>
+              <div id="crAssetsPanel" class="cr-assets-panel hidden"></div>
+              <div id="crStoryboardList" class="cr-scroll-body"></div>
+            </div>
+
+            <!-- 底部实时协同条（取代原网页假聊天框，零 fetch failed） -->
+            <div class="cr-sync-footer">
+              <div class="cr-sync-footer-text">
+                <span class="cr-sync-dot"></span>
+                <span><strong>实时同步中</strong>：划段切片与原稿已实时写入 <code>05_审片复盘/active_marks.json</code>，直接切回 <strong>Antigravity 对话窗口</strong> 聊改法即可</span>
+              </div>
+              <div style="display:flex;gap:6px;flex-shrink:0;">
+                <button id="crCopyHandoffBtn" class="btn btn-xs btn-primary" title="可选：复制一句极短开场口令发给 Antigravity">📋 复制一句话口令</button>
+                <button id="crSyncPullBtn" class="btn btn-xs btn-ghost" title="拉取 Antigravity 刚写回的新版剧本/分镜">🔄 拉取最新回写</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================================== -->
+      <!-- 页签 1：媒体库 (Media Pool) -->
+      <!-- ========================================================== -->
+      <section id="pageMedia" class="page-view hidden">
+        <div class="media-grid">
+          <div class="dv-card media-col">
+            <div class="dv-card-hd">
+              <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-upload"/></svg> 一键导入素材（免翻文件夹）</span>
+              <button id="mediaRefreshRecentBtn" class="btn btn-xs btn-ghost"><svg class="ic ic-xs"><use href="#ic-refresh"/></svg> 刷新最近</button>
+            </div>
+            <div class="import-btn-grid">
+              <label class="btn btn-sm btn-accent upload-label">
+                <svg class="ic ic-sm"><use href="#ic-folder"/></svg> 批量导整集视频
+                <input id="batchVideoInput" type="file" accept="video/*" multiple hidden />
+              </label>
+              <label class="btn btn-sm btn-ghost upload-label">
+                <svg class="ic ic-sm"><use href="#ic-video"/></svg> 导入本段成片
+                <input id="localVideoInput" type="file" accept="video/*" hidden />
+              </label>
+              <label class="btn btn-sm btn-ghost upload-label">
+                <svg class="ic ic-sm"><use href="#ic-image"/></svg> 导入本段分镜图
+                <input id="storyboardInput" type="file" accept="image/*" multiple hidden />
+              </label>
+              <label class="btn btn-sm btn-ghost upload-label">
+                <svg class="ic ic-sm"><use href="#ic-compare"/></svg> 导入参考样片
+                <input id="refFileInputMedia" type="file" accept="video/*,image/*" hidden />
+              </label>
+              <label class="btn btn-sm btn-ghost upload-label">
+                <svg class="ic ic-sm"><use href="#ic-music"/></svg> 导入 BGM 音乐
+                <input id="bgmFileInputMedia" type="file" accept="audio/*" hidden />
+              </label>
+              <button id="uploadDocBtn" class="btn btn-sm btn-ghost">
+                <svg class="ic ic-sm"><use href="#ic-doc"/></svg> 上传剧本/分镜
+              </button>
+            </div>
+            <div class="filter-bar">
+              <button class="filter-chip active" data-rfilter="all">全部最近</button>
+              <button class="filter-chip" data-rfilter="video">视频</button>
+              <button class="filter-chip" data-rfilter="image">图片</button>
+              <button class="filter-chip" data-rfilter="audio">音乐</button>
+              <span class="hint-inline">支持 Cmd+V 直接粘贴截图</span>
+            </div>
+            <div id="mediaRecentList" class="media-scroll-list"></div>
+          </div>
+
+          <div class="dv-card media-col">
+            <div class="dv-card-hd">
+              <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-image"/></svg> 墨鱼丸分镜图库（<span id="mediaBoardPoolCount">0</span> 张）</span>
+              <span id="mediaSegLabel" class="muted-xs">当前段</span>
+            </div>
+            <div class="muted-note">点击任意分镜图可直接绑定到当前段落，并在「精审页」自动切分成 镜1 / 镜2 / 镜3 动态分镜稿播放。</div>
+            <div id="mediaMoyuwanBoardsGrid" class="board-pool-grid"></div>
+          </div>
+
+          <div class="dv-card media-col">
+            <div class="dv-card-hd">
+              <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-layers"/></svg> 本段绑定资产底图</span>
+              <span id="mediaAssetCount" class="muted-xs">0 项</span>
+            </div>
+            <div class="muted-note">点击查看大图；发现脸型、服装或场景源头问题可一键打入「资产底图」改进轨。</div>
+            <div id="mediaAssetsGrid" class="asset-wall-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================================== -->
+      <!-- 页签 2：剧本分镜专房 (100% 全高双栏精读与直接编辑) -->
+      <!-- ========================================================== -->
+      <section id="pageScriptBoard" class="page-view hidden">
+        <div class="sb-toolbar">
+          <div class="seg-group">
+            <button id="sbViewBothBtn" class="seg-btn active" data-sbview="both">双栏对照</button>
+            <button id="sbViewScriptBtn" class="seg-btn" data-sbview="script">仅剧本</button>
+            <button id="sbViewShotsBtn" class="seg-btn" data-sbview="shots">仅分镜卡</button>
+          </div>
+          <span id="sbMetaInfo" class="muted-xs"></span>
+          <div class="spacer"></div>
+          <button id="sbQuickScriptAnnBtn" class="btn btn-xs btn-ghost">＋ 给本段剧本提意见</button>
+        </div>
+        <div id="sbColumns" class="sb-columns">
+          <div id="sbScriptPane" class="sb-pane">
+            <div class="sb-pane-hd sb-pane-hd-flex">
+              <span>剧本表演流（单击标改进 · 双击任意段落直接改）</span>
+              <div class="hd-actions">
+                <button id="sbEditScriptBtn" class="btn btn-xs btn-accent"><svg class="ic ic-xs"><use href="#ic-pen"/></svg> 整段编辑</button>
+                <button id="sbSaveScriptBtn" class="btn btn-xs btn-success hidden"><svg class="ic ic-xs"><use href="#ic-check"/></svg> 保存同步 (Cmd+S)</button>
+                <button id="sbCancelScriptBtn" class="btn btn-xs btn-ghost hidden">取消</button>
+              </div>
+            </div>
+            <div id="sbScriptContent" class="sb-scroll"></div>
+            <div id="sbScriptEditorWrap" class="sb-editor-wrap hidden">
+              <div id="sbScriptEditorHeading" class="sb-editor-heading"></div>
+              <textarea id="sbScriptTextarea" class="sb-script-textarea" placeholder="直接编辑本段剧本（修改引号里的台词会自动同步到对应分镜文档与 T1 台词轨）…"></textarea>
+            </div>
+          </div>
+          <div id="sbShotsPane" class="sb-pane">
+            <div class="sb-pane-hd">逐镜分镜卡（点卡片右上编辑图标可直接改运镜 / 动作 / 音效 / 台词）</div>
+            <div id="sbShotsContent" class="sb-scroll"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================================== -->
+      <!-- 页签 3：精审主战场 (DaVinci Edit) -->
+      <!-- ========================================================== -->
+      <section id="pageEdit" class="page-view">
+        <div id="popoutHeader" class="popout-header hidden">
+          <div class="popout-title"><svg class="ic ic-sm"><use href="#ic-film"/></svg> 导演精审聚焦模组 · <span id="popoutSegTitle">第01段</span></div>
+          <div class="popout-actions">
+            <button id="popoutToggleDualBtn" class="btn btn-xs btn-ghost">双屏 (R)</button>
+            <button id="popoutToggleLeftBtn" class="btn btn-xs btn-ghost">动作栏</button>
+            <button id="popoutToggleRightBtn" class="btn btn-xs btn-ghost">记录台</button>
+            <button id="popoutCloseBtn" class="btn btn-xs btn-accent"><svg class="ic ic-xs"><use href="#ic-x"/></svg> 收起 (Esc)</button>
+          </div>
+        </div>
+
+        <div id="editUpper" class="edit-upper">
+          <!-- 左侧可收折抽屉 -->
+          <aside id="editLeftDrawer" class="edit-left-drawer">
+            <div class="drawer-tabs">
+              <button id="leftTabAction" class="drawer-tab active" data-ltab="action">动作流</button>
+              <button id="leftTabScript" class="drawer-tab" data-ltab="script">剧本</button>
+              <button id="leftTabShots" class="drawer-tab" data-ltab="shots">分镜</button>
+            </div>
+            <div id="actionSandwichList" class="drawer-body"></div>
+            <div id="drawerScriptView" class="drawer-body hidden"></div>
+            <div id="drawerShotsView" class="drawer-body hidden"></div>
+          </aside>
+
+          <div id="splitLeftCenter" class="splitter-v" title="拖动调整左侧栏宽度"></div>
+
+          <!-- 中央监视器舞台 -->
+          <div id="editCenterStage" class="edit-center-stage">
+            <div class="viewer-topbar">
+              <div class="seg-group pass2-mode-group" title="一键切换单屏精审与二审双台对照（左原短剧/打斗片B · 右咱们精审台）">
+                <button id="pass2ModeSingleBtn" class="seg-btn active">单屏精审</button>
+                <button id="pass2ModeDualBtn" class="seg-btn">二审：双台对照</button>
+              </div>
+
+              <div class="seg-group">
+                <button id="stageReelTab" class="seg-btn active" title="逐镜单独精致预览（支持配音与运镜预演）">
+                  <svg class="ic ic-xs"><use href="#ic-layers"/></svg> 单镜精看
+                </button>
+                <button id="stageBoardTab" class="seg-btn" title="查看多格分镜总览整图">
+                  <svg class="ic ic-xs"><use href="#ic-image"/></svg> 多格整图
+                </button>
+                <button id="stageVideoTab" class="seg-btn" title="播放成片视频">
+                  <svg class="ic ic-xs"><use href="#ic-video"/></svg> 视频成片
+                </button>
+              </div>
+
+              <div id="verSwitchGroup" class="seg-group ver-switch" title="一键切换原版与 AI 改后新版连播对比">
+                <button id="verOrigBtn" class="seg-btn active">原版</button>
+                <button id="verAiBtn" class="seg-btn">AI 新版 <span id="aiOverrideCountBadge" class="tiny-count hidden">0</span></button>
+              </div>
+
+              <div class="spacer"></div>
+              <button id="quickUploadVideoTopBtn" class="btn btn-xs btn-ghost" title="直接给当前段导入本地 .mp4 视频">＋ 传视频</button>
+              <div id="frameGenPill" class="hidden" style="display:none;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;background:rgba(251,191,36,0.16);border:1px solid rgba(251,191,36,0.45);color:#fde68a;white-space:nowrap;">
+                <span id="frameGenPillText">⚡ 生图中 0/0</span>
+                <button id="frameGenCancelBtn" type="button" title="中止后续队列（已出图全部保留）" style="background:none;border:none;color:inherit;cursor:pointer;font-size:13px;line-height:1;padding:0 2px;">×</button>
+              </div>
+              <div class="ai-gen-wrap" style="position:relative;display:inline-flex;align-items:center;gap:6px;">
+                <button id="geminiQuotaPill" type="button" class="btn btn-xs btn-ghost" title="点击查看 Gemini 图片 API 本月估算额度、切换模型与设置硬上限（仅图片模型，严禁视频）" style="border:1px solid rgba(250,204,21,0.38);background:rgba(250,204,21,0.1);color:#fde047;font-variant-numeric:tabular-nums;white-space:nowrap;">🍌 $0.00/$100 · 0张</button>
+                <button id="aiGenFramesMenuBtn" class="btn btn-xs btn-success" title="让 AI 自动生成 16:9 独立分镜画面">🎨 AI生画面 ▾</button>
+                <div id="aiGenFramesMenu" class="ai-gen-menu hidden">
+                  <button type="button" class="ai-gen-opt" data-mode="gemini_episode">🍌 Gemini 1K 生成整集（缺/过期）</button>
+                  <button type="button" class="ai-gen-opt" data-mode="gemini_fast">🍌 Gemini 1K 逐镜（当前段·约$0.034/张）</button>
+                  <button type="button" class="ai-gen-opt" data-mode="gemini_stale">🍌 Gemini 1K 仅补绘过期 / 缺失镜</button>
+                  <button type="button" class="ai-gen-opt" data-mode="gemini_single">🍌 Gemini 1K 只重画当前这 1 镜</button>
+                  <div style="height:1px;background:rgba(255,255,255,0.08);margin:4px 0;"></div>
+                  <button type="button" class="ai-gen-opt" data-mode="hd_per_shot">✨ Antigravity 逐镜高清（带角色参考图）</button>
+                  <button type="button" class="ai-gen-opt" data-mode="fast_grid">🧩 快速多格整图（草稿总览）</button>
+                </div>
+              </div>
+              <select id="segStatusSelect" class="select select-xs" title="当前段落状态">
+                <option value="待出分镜图">待出分镜</option>
+                <option value="分镜图初审">分镜初审</option>
+                <option value="待生视频">待生视频</option>
+                <option value="视频精审">视频精审</option>
+                <option value="定稿过审">定稿过审</option>
+              </select>
+              <select id="videoSourceSelect" class="select select-xs hidden" title="切换视频版本"></select>
+              <button id="moyuwanBoardsBtn" class="btn btn-xs btn-ghost" title="挑选墨鱼丸本剧已生成的分镜图">
+                <svg class="ic ic-xs"><use href="#ic-image"/></svg> 图库 (<span id="moyuwanBoardCount">0</span>)
+              </button>
+            </div>
+
+            <!-- 上侧 · 镜头运动 HUD -->
+            <div id="cameraHudBar" class="camera-hud-bar">
+              <span id="hudShotBadge" class="hud-shot-badge">镜 1 / 7 · 2.0s</span>
+              <span id="hudCameraText" class="hud-camera-text">镜头运动参数加载中…</span>
+              <span id="hudAiDiffTag" class="hud-ai-tag hidden">AI 新方案</span>
+            </div>
+
+            <!-- 二审：双台对照统一控制条（平时隐藏，切到二审双台对照时显示） -->
+            <div id="pass2ControlBar" class="pass2-bar hidden">
+              <div class="pass2-bar-left">
+                <button id="pass2SyncPlayBtn" class="btn btn-xs btn-primary" title="左台原片与右台同步联播">▶ 同步联播</button>
+                <button id="pass2SoloBtn" class="btn btn-xs btn-accent" title="快捷键 S：一键独奏切声（默认听右台新版，按 S 秒切听左台原片，绝不声音打架）">
+                  <svg class="ic ic-xs"><use href="#ic-volume"/></svg>
+                  <span id="pass2SoloLabel">听右台（咱们新版）· S切左</span>
+                </button>
+                <div class="pass2-anchors" title="两边时长不同时，按戏眼进度对齐齐跳">
+                  <button class="pass2-anchor-btn" data-pct="0">开场钩子</button>
+                  <button class="pass2-anchor-btn" data-pct="0.33">中段转折</button>
+                  <button class="pass2-anchor-btn" data-pct="0.68">高潮爆发</button>
+                  <button class="pass2-anchor-btn" data-pct="0.90">结尾卡点</button>
+                </div>
+              </div>
+              <div id="pass2PaceCompare" class="pass2-pace-compare">原片 待载入 ｜ 咱们 待统计</div>
+            </div>
+
+            <!-- 16:9 影院视口（无论深色/简白，监视器内始终纯黑影院级显色） -->
+            <div id="viewersRow" class="viewers-row">
+              <!-- 二审左台：原短剧 A ⇄ 打斗/技法参考片 B（单屏时隐藏） -->
+              <div id="pass2LeftDeck" class="pass2-left-deck hidden">
+                <div class="pass2-deck-hd">
+                  <div class="pass2-ab-switch">
+                    <button id="pass2DeckABtn" class="pass2-ab-btn active">原短剧 A</button>
+                    <button id="pass2DeckBBtn" class="pass2-ab-btn">技法参考 B</button>
+                  </div>
+                  <select id="pass2LeftClipSelect" class="select select-xs" style="max-width:170px;" title="切换左台对照视频"></select>
+                  <label class="btn btn-xs btn-ghost upload-label" title="直接选本地 .mp4 作为左台对照视频">
+                    ＋ 选片
+                    <input id="pass2LocalFileInput" type="file" accept="video/*" hidden />
+                  </label>
+                  <span id="pass2LeftTc" class="pass2-tc">00:00.0</span>
+                </div>
+                <div class="pass2-video-wrap">
+                  <video id="pass2LeftVideo" class="media-el" playsinline crossorigin="anonymous"></video>
+                  <div id="pass2LeftEmpty" class="pass2-left-empty">
+                    <div style="font-weight:600;margin-bottom:4px;">左台：原短剧 / 打斗参考对照</div>
+                    <div style="opacity:.75;font-size:11px;">在「创作」导入过原片会自动出现在这里，也可点右上「＋ 选片」直接载入本地视频</div>
+                  </div>
+                  <div id="pass2LeftSub" class="pass2-left-sub hidden"></div>
+                </div>
+              </div>
+
+              <div class="viewport-wrap" id="leftDropZone">
+                <video id="mainVideo" class="media-el hidden" playsinline crossorigin="anonymous"></video>
+                <img id="boardImg" class="media-el hidden" alt="分镜整图" />
+                <div id="reelStage" class="reel-stage">
+                  <img id="reelSliceImg" class="media-el hidden" alt="当前镜分镜图" />
+                  <svg id="storyboardSymbolSvg" class="sb-symbol-svg hidden" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid meet"></svg>
+                  <div id="reelEmptyCard" class="reel-empty-card hidden"></div>
+                  <div id="reelAiBadge" class="reel-ai-badge hidden">AI 改后新分镜图</div>
+                </div>
+                <div id="leftEmptyHint" class="empty-stage hidden">
+                  <div class="empty-title">当前段落暂无成片视频</div>
+                  <div class="empty-sub">可直接拖入本地 .mp4 接管，或点下方按钮直接导入</div>
+                  <div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;pointer-events:auto;">
+                    <button id="emptyUploadVideoBtn" type="button" class="btn btn-sm btn-primary">📂 选择本地视频 (.mp4)</button>
+                    <button id="emptyPickRecentVideoBtn" type="button" class="btn btn-sm btn-accent">⚡ 最近视频一键导入</button>
+                  </div>
+                </div>
+                <canvas id="drawCanvas" class="draw-canvas"></canvas>
+                <div id="subtitleOverlay" class="subtitle-overlay hidden"></div>
+                <div id="seamBadge" class="seam-badge hidden">接缝 ±3 秒循环中</div>
+              </div>
+
+              <!-- 临时双屏参考小监视器 -->
+              <div id="dualRefPane" class="dual-ref-pane hidden">
+                <div class="dual-ref-hd">
+                  <span class="hd-title"><svg class="ic ic-xs"><use href="#ic-compare"/></svg> 参考样片</span>
+                  <select id="dualRefSelect" class="select select-xs"></select>
+                  <button id="dualRefPlayBtn" class="btn btn-xs btn-ghost"><svg class="ic ic-xs"><use href="#ic-play"/></svg></button>
+                  <button id="dualRefCloseBtn" class="btn btn-xs btn-ghost" title="收起参考屏 (R)"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+                </div>
+                <div class="viewport-wrap dual-ref-vp">
+                  <video id="dualRefVideo" class="media-el hidden" playsinline crossorigin="anonymous"></video>
+                  <img id="dualRefImg" class="media-el hidden" alt="参考图" />
+                  <div id="dualRefEmpty" class="empty-stage">
+                    <div class="empty-sub">可在「对标页」或「媒体页」导入参考样片</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 监视器底部播控 + 统一线性图标工具条 -->
+            <div class="viewer-transport">
+              <div class="vt-group">
+                <button id="playPauseBtn" class="btn btn-xs btn-primary" title="播放/暂停 (Space)">
+                  <svg class="ic ic-xs"><use href="#ic-play"/></svg><span>播放</span>
+                </button>
+                <button id="stepBackBtn" class="btn btn-xs btn-icon-only" title="上一镜 / 上一帧 (←)"><svg class="ic ic-xs"><use href="#ic-prev"/></svg></button>
+                <button id="stepFwdBtn" class="btn btn-xs btn-icon-only" title="下一镜 / 下一帧 (→)"><svg class="ic ic-xs"><use href="#ic-next"/></svg></button>
+                <span id="timeReadout" class="timecode">00:00.0 / 00:00.0</span>
+                <button id="speedBtn" class="btn btn-xs btn-ghost" title="倍速">1.0x</button>
+              </div>
+
+              <!-- 三色语义画笔组 -->
+              <div class="vt-group draw-group" title="三色语义画笔：红=问题要改 ｜ 黄=运镜/动作方向 ｜ 绿=保留别动 (快捷键 D)">
+                <button class="pen-btn active" data-tool="off" title="关闭画笔"><svg class="ic ic-xs"><use href="#ic-mouse"/></svg></button>
+                <button class="pen-btn pen-red" data-tool="pen-red" title="红笔自由圈画：标问题/要改的地方"><span class="color-dot dot-red"></span><span>画改</span></button>
+                <button class="pen-btn pen-yellow" data-tool="arrow-yellow" title="黄箭头：标运镜推拉或视线动线"><span class="color-dot dot-yellow"></span><span>方向</span></button>
+                <button class="pen-btn pen-green" data-tool="box-green" title="绿框：框出保留区，别改这里"><span class="color-dot dot-green"></span><span>保留</span></button>
+                <button id="undoDrawBtn" class="pen-btn" title="撤销一笔"><svg class="ic ic-xs"><use href="#ic-undo"/></svg></button>
+                <button id="clearDrawBtn" class="pen-btn" title="清空画布"><svg class="ic ic-xs"><use href="#ic-trash"/></svg></button>
+              </div>
+
+              <!-- 分镜符号 / 动效 / 字幕 / 多角色配音组 -->
+              <div class="vt-group">
+                <label class="micro-chk" title="叠加精准电影分镜符号（青=运镜 ｜ 橙=走位 ｜ 黄=视线），不污染原图"><input id="showSymbolsChk" type="checkbox" checked /> 符号</label>
+                <button id="editSymbolsBtn" class="btn btn-xs btn-ghost" title="开启后可用鼠标直接拖动运镜框和走位箭头"><svg class="ic ic-xs"><use href="#ic-compass"/></svg> 调框</button>
+                <label class="micro-chk" title="播放动态分镜稿时真实模拟缓推/侧跟/环摇/移焦运镜"><input id="enableMotionChk" type="checkbox" checked /> 动效</label>
+                <label class="micro-chk" title="屏内原台词字幕开关 (快捷键 T)"><input id="showSubtitleChk" type="checkbox" checked /> 字幕</label>
+                <label class="micro-chk" title="多角色拟真神经语音 (edge-tts) 配音"><input id="reelTtsChk" type="checkbox" checked /> 配音</label>
+                <button id="voiceCastBtn" class="btn btn-xs btn-ghost" title="14 种原生中文音色 + 音高语速自由选角与试听"><svg class="ic ic-xs"><use href="#ic-sliders"/></svg> 选角</button>
+                <audio id="ttsAudio" class="hidden" crossorigin="anonymous"></audio>
+                <button id="seamPrevBtn" class="btn btn-xs btn-ghost hidden-in-reel" title="上接缝 ±3秒">上缝</button>
+                <button id="seamNextBtn" class="btn btn-xs btn-ghost hidden-in-reel" title="下接缝 ±3秒">下缝</button>
+                <button id="patchToggleBtn" class="btn btn-xs btn-warn-ghost" title="锁死前面好镜头，只补拍后面省积分"><svg class="ic ic-xs"><use href="#ic-scissors"/></svg> 锁前重后</button>
+                <button id="positiveBtn" class="btn btn-xs btn-icon-only" title="收藏当前画面为黄金正例"><svg class="ic ic-xs"><use href="#ic-thumb"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="splitEditVertical" class="splitter-h" title="上下拖动调整监视器与时间线高度比例"></div>
+
+        <!-- 下半区：达芬奇对齐多轨时间线 -->
+        <div id="editTimelineArea" class="edit-timeline-area">
+          <div class="tl-toolbar">
+            <span class="tl-title">多轨时间线</span>
+            <label class="tl-zoom-wrap" title="缩放时间线（16镜时拉宽更顺手）">
+              缩放
+              <input id="tlZoomRange" type="range" min="1" max="3" step="0.1" value="1" />
+              <span id="tlZoomVal" class="muted-xs">1.0x</span>
+            </label>
+            <select id="gridLayoutSelect" class="select select-xs" title="墨鱼丸多宫格分镜图自动切分方式">
+              <option value="auto">宫格切镜：自动</option>
+              <option value="2,2,3">2+2+3 (7镜)</option>
+              <option value="3,3">3×2 (6镜)</option>
+              <option value="2,2">2×2 (4镜)</option>
+              <option value="3,3,3">3×3 (9镜)</option>
+              <option value="4,4,4">4×3 (12镜)</option>
+              <option value="4,4,4,4">4×4 (16镜)</option>
+              <option value="1">整图不切</option>
+            </select>
+            <label class="micro-chk" title="开启后鼠标在时间线上滑动即可实时快扫预览（同达芬奇悬停快扫）">
+              <input id="tlHoverScrubChk" type="checkbox" /> 悬停快扫
+            </label>
+            <button id="tlQuickFlagBtn" class="btn btn-xs btn-ghost" title="在当前红线位置立即插旗打标 (快捷键 M)">🚩 打标(M)</button>
+            <button id="tlMarkInBtn" class="btn btn-xs btn-ghost" title="设循环复审起点 (快捷键 I)">I 起点</button>
+            <button id="tlMarkOutBtn" class="btn btn-xs btn-ghost" title="设循环复审终点 (快捷键 O)">O 终点</button>
+            <button id="tlClearRangeBtn" class="btn btn-xs btn-ghost hidden" title="清除 I/O 区间">✕ 清区间</button>
+            <span id="tlRangeReadout" class="muted-xs hidden"></span>
+
+            <div class="spacer"></div>
+
+            <!-- 音乐按需入口 -->
+            <div id="bgmIdleWrap" class="bgm-idle-wrap">
+              <label class="btn btn-xs btn-ghost upload-label" title="按需导入 BGM 音乐（不加时不占用时间线空间）">
+                <svg class="ic ic-xs"><use href="#ic-music"/></svg> + 音乐
+                <input id="bgmFileInput" type="file" accept="audio/*" hidden />
+              </label>
+              <button id="bgmPickRecentBtn" class="btn btn-xs btn-ghost" title="从下载/桌面最近音频一键装入">最近音频</button>
+            </div>
+            <div id="bgmActiveControls" class="bgm-active-controls hidden">
+              <span id="bgmNameLabel" class="bgm-pill-name">music.mp3</span>
+              <label class="inline-mini">起播 <input id="bgmOffsetInput" type="number" step="0.5" min="0" value="0" class="num-input" />s</label>
+              <label class="inline-mini">音 <input id="bgmVolInput" type="range" min="0" max="1" step="0.05" value="0.35" style="width:46px;" /></label>
+              <button id="bgmTapBeatBtn" class="btn btn-xs btn-warn-ghost" title="播放时按键盘 B 键实时踩拍">B 打拍</button>
+              <button id="bgmAutoBeatBtn" class="btn btn-xs btn-ghost" title="自动识别波形强鼓点"><svg class="ic ic-xs"><use href="#ic-sparkles"/></svg> 自动踩点</button>
+              <button id="bgmClearBeatsBtn" class="btn btn-xs btn-ghost">清拍</button>
+              <button id="bgmRemoveBtn" class="btn btn-xs btn-icon-only" title="移除音乐并隐藏音乐轨"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+            </div>
+            <audio id="bgmAudio" class="hidden" crossorigin="anonymous"></audio>
+          </div>
+
+          <div id="patchPanel" class="patch-panel hidden">
+            <span>锁定保留前半段 <strong id="patchKeepLabel">00:00.0</strong>（预计省 <strong id="patchSavePct">0%</strong> 积分），只补拍后 <strong id="patchRemSec">0</strong>s</span>
+            <div class="patch-actions">
+              <button id="patchSetNowBtn" class="btn btn-xs btn-ghost">以当前秒数切点并抽尾帧</button>
+              <label class="micro-chk"><input type="radio" name="patchMode" value="tail" checked /> 垫尾帧续生</label>
+              <label class="micro-chk"><input type="radio" name="patchMode" value="cut" /> 硬切补拍</label>
+              <button id="patchCancelBtn" class="btn btn-xs btn-ghost">取消</button>
+            </div>
+            <span id="patchWarning" class="patch-warning hidden"></span>
+          </div>
+
+          <div class="tl-body">
+            <div class="tl-headers">
+              <div class="tl-hdr tl-h-m" title="批注与 AI 回执旗标轨">M 旗标</div>
+              <div class="tl-hdr tl-h-t" title="剪映式台词轨：单击跳镜，双击直接改台词并同步写回文本">T1 台词</div>
+              <div class="tl-hdr tl-h-v" title="动态分镜镜头轨（按真实秒数比例排布）">V1 镜头</div>
+              <div id="tlHdrA1" class="tl-hdr tl-h-a1 hidden" title="成片视频原声波形">A1 原声</div>
+              <div id="tlHdrA2" class="tl-hdr tl-h-a2 hidden" title="按需添加的 BGM 音乐与鼓点轨">A2 音乐</div>
+            </div>
+
+            <div id="tlScrollWrap" class="tl-scroll-wrap">
+              <div id="tlTracksInner" class="tl-tracks-inner">
+                <div id="tlRangeOverlay" class="tl-range-overlay hidden"></div>
+                <div id="tlPlayhead" class="tl-playhead"></div>
+                <div id="tlBeatGuides" class="tl-beat-guides"></div>
+                <div id="trackMarkers" class="tl-track tl-track-m"></div>
+                <div id="trackDialogue" class="tl-track tl-track-t">
+                  <div id="dialogueBlocksLayer" class="dialogue-blocks-layer"></div>
+                </div>
+                <div id="trackShots" class="tl-track tl-track-v">
+                  <div id="patchKeepOverlay" class="patch-keep-overlay hidden"></div>
+                  <div id="shotBlocksLayer" class="shot-blocks-layer"></div>
+                </div>
+                <div id="trackA1" class="tl-track tl-track-a1 hidden">
+                  <canvas id="waveformCanvas" class="waveform-canvas"></canvas>
+                </div>
+                <div id="trackA2" class="tl-track tl-track-a2 hidden">
+                  <canvas id="bgmWaveformCanvas" class="waveform-canvas"></canvas>
+                  <div id="bgmBeatsLayer" class="beats-layer"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================================== -->
+      <!-- 页签 4：对标专房 (A/B 参考样片对比) -->
+      <!-- ========================================================== -->
+      <section id="pageCompare" class="page-view hidden">
+        <div class="compare-layout">
+          <div class="compare-stage-row">
+            <div class="dv-card compare-panel">
+              <div class="dv-card-hd">
+                <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-film"/></svg> 我方画面（<span id="cmpOurLabel">第01段</span>）</span>
+                <button id="cmpPlayBothBtn" class="btn btn-xs btn-accent"><svg class="ic ic-xs"><use href="#ic-play"/></svg> 双屏同步播</button>
+              </div>
+              <div class="viewport-wrap compare-vp">
+                <video id="cmpOurVideo" class="media-el hidden" playsinline crossorigin="anonymous"></video>
+                <img id="cmpOurImg" class="media-el hidden" alt="我方画面" />
+                <div id="cmpOurEmpty" class="empty-stage">
+                  <div class="empty-sub">切到有分镜图或成片的段落即可在此与参考片大屏对比</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="dv-card compare-panel">
+              <div class="dv-card-hd">
+                <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-compare"/></svg> 对标 / 爆款参考样片</span>
+                <div class="hd-actions">
+                  <select id="quickRefSelect" class="select select-xs"></select>
+                  <label class="btn btn-xs btn-accent upload-label">
+                    <svg class="ic ic-xs"><use href="#ic-upload"/></svg> 上传参考片
+                    <input id="refFileInput" type="file" accept="video/*,image/*" hidden />
+                  </label>
+                </div>
+              </div>
+              <div class="viewport-wrap compare-vp" id="rightDropZone">
+                <video id="refVideo" class="media-el hidden" playsinline crossorigin="anonymous"></video>
+                <img id="refImg" class="media-el hidden" alt="参考图" />
+                <div id="rightEmptyHint" class="empty-stage">
+                  <div class="empty-title">把想参考的对标/爆款片段拖到这里</div>
+                  <div class="empty-sub">支持 MP4 / MOV / 图片；框选 5~30 秒精华段并勾选提取维度，AI 会直接看片拆解</div>
+                </div>
+              </div>
+              <div class="ref-controls-bar">
+                <button id="refPlayBtn" class="btn btn-xs btn-ghost"><svg class="ic ic-xs"><use href="#ic-play"/></svg> 播放参考</button>
+                <span id="refTimeReadout" class="timecode">00:00.0</span>
+                <label class="inline-mini">入 <input id="refInInput" type="number" step="0.5" min="0" value="0" class="num-input" />s</label>
+                <button id="refSetInBtn" class="btn btn-xs btn-ghost">设入</button>
+                <label class="inline-mini">出 <input id="refOutInput" type="number" step="0.5" min="0" value="15" class="num-input" />s</label>
+                <button id="refSetOutBtn" class="btn btn-xs btn-ghost">设出</button>
+                <label class="micro-chk"><input id="refLoopChk" type="checkbox" checked /> 循环</label>
+                <button id="trimRefBtn" class="btn btn-xs btn-accent"><svg class="ic ic-xs"><use href="#ic-scissors"/></svg> 切精华段</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="dv-card compare-bottom">
+            <div class="dim-row">
+              <span class="muted-xs">只提取这些维度（防 AI 抄剧情）：</span>
+              <label class="micro-chk"><input type="checkbox" class="dim-chk" value="光影色调" checked /> 光影色调</label>
+              <label class="micro-chk"><input type="checkbox" class="dim-chk" value="剪辑节奏" checked /> 剪辑节奏</label>
+              <label class="micro-chk"><input type="checkbox" class="dim-chk" value="景别运镜" checked /> 景别运镜</label>
+              <label class="micro-chk"><input type="checkbox" class="dim-chk" value="情绪表演" checked /> 情绪表演</label>
+              <label class="micro-chk"><input type="checkbox" class="dim-chk" value="开场结构" /> 开场结构</label>
+            </div>
+            <div class="compare-vision-wrap">
+              <span class="muted-xs">本段导演对标阐述（与精审页右侧阐述实时同步）：</span>
+              <textarea id="compareVisionSync" rows="3" placeholder="例：不要抄参考片剧情，我要它第 5~12 秒那种通透冷白窗光、先静后动的压迫呼吸感…"></textarea>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================================== -->
+      <!-- 页签 5：交付与总览 (Deliver) -->
+      <!-- ========================================================== -->
+      <section id="pageDeliver" class="page-view hidden">
+        <div class="deliver-grid">
+          <div class="dv-card deliver-col">
+            <div class="dv-card-hd">
+              <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-film"/></svg> 全集连播看节奏</span>
+              <div class="hd-actions">
+                <button id="fullPlayBtn" class="btn btn-xs btn-primary"><svg class="ic ic-xs"><use href="#ic-play"/></svg> 从第01段连播</button>
+                <button id="fullPauseBtn" class="btn btn-xs btn-ghost"><svg class="ic ic-xs"><use href="#ic-pause"/></svg> 暂停</button>
+              </div>
+            </div>
+            <div class="viewport-wrap deliver-vp">
+              <video id="fullVideo" class="media-el hidden" playsinline controls></video>
+              <img id="fullBoardImg" class="media-el hidden" alt="全集分镜" />
+              <div id="fullEmptyHint" class="empty-stage">
+                <div class="empty-sub">点击「从第01段连播」顺序串播整集已上传成片或分镜图</div>
+              </div>
+              <div id="fullSubOverlay" class="subtitle-overlay hidden"></div>
+            </div>
+            <div id="fullSegCards" class="full-seg-cards"></div>
+          </div>
+
+          <div class="dv-card deliver-col">
+            <div class="dv-card-hd">
+              <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-package"/></svg> 审片交付与双轨品味库</span>
+              <div class="hd-actions">
+                <button id="deliverTasteBtn" class="btn btn-xs btn-ghost">品味库</button>
+                <button id="deliverVersionBtn" class="btn btn-xs btn-ghost"><svg class="ic ic-xs"><use href="#ic-history"/></svg> 版本回滚</button>
+                <button id="deliverExportBtn" class="btn btn-xs btn-primary"><svg class="ic ic-xs"><use href="#ic-send"/></svg> 导出并提交 AI</button>
+              </div>
+            </div>
+            <div id="deliverSummaryStats" class="deliver-stats"></div>
+            <div id="deliverAllAnnList" class="deliver-ann-list"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div id="splitCenterRight" class="splitter-v" title="拖动调整右侧导演记录台宽度"></div>
+
+    <!-- ========================================================== -->
+    <!-- 通高右侧专属记录台（3层：拍板状态条 ｜ 本段总纲 ｜ 当前镜修改） -->
+    <!-- ========================================================== -->
+    <aside id="directorRightPanel" class="director-right-panel">
+      <div id="segStatusBar" class="seg-status-bar" style="display:flex;gap:6px;padding:8px 10px 6px;border-bottom:1px solid rgba(255,255,255,0.08);">
+        <button class="btn btn-xs seg-status-btn" data-status="approved" title="标记本段通过并锁定（防止后续修改误伤本段）" style="flex:1;">✅ 本段通过</button>
+        <button class="btn btn-xs seg-status-btn active" data-status="editing" title="本段正在精修中" style="flex:1;">✏️ 修改中</button>
+        <button class="btn btn-xs seg-status-btn" data-status="redo" title="标记本段需要重做" style="flex:1;">🔁 重做本段</button>
+      </div>
+
+      <div id="visionBox" class="right-vision-box">
+        <div class="right-sec-hd">
+          <span class="hd-title"><svg class="ic ic-xs"><use href="#ic-mic"/></svg> 本段总纲（整体方向）</span>
+          <div class="hd-actions">
+            <button id="visionApplyBtn" class="btn btn-xs btn-accent" title="把本段总纲直接加入修改单，按整体方向微调本段">✨ 按总纲微调</button>
+            <button id="visionSpeechBtn" class="btn btn-xs btn-icon-only" title="语音速记"><svg class="ic ic-xs"><use href="#ic-mic"/></svg></button>
+            <button id="visionExpandBtn" class="btn btn-xs btn-icon-only" title="放大/恢复阐述框"><svg class="ic ic-xs"><use href="#ic-expand"/></svg></button>
+          </div>
+        </div>
+        <textarea id="directorVisionInput" class="vision-textarea" rows="2" placeholder="写下这段整体想改成什么感觉、节奏或与前后的区别…（自动保存，点「按总纲微调」一键记入修改单）"></textarea>
+      </div>
+
+      <div class="right-issues-box">
+        <div class="right-sec-hd">
+          <span class="hd-title"><svg class="ic ic-xs"><use href="#ic-pen"/></svg> 当前镜快捷修改（自动跟镜号）</span>
+          <button id="filterAllTrackBtn" class="pill-toggle" title="切换只看当前轨道 / 查看全部轨道">全部 (<span id="segAnnAllCnt">0</span>)</button>
+        </div>
+
+        <div class="track-tabs">
+          <button class="track-tab active" data-track="剧本">改台词 <span class="trk-cnt" id="cntScript">0</span></button>
+          <button class="track-tab" data-track="分镜">改画面 <span class="trk-cnt" id="cntShot">0</span></button>
+          <button class="track-tab" data-track="资产底图">改资产 <span class="trk-cnt" id="cntAsset">0</span></button>
+          <button class="track-tab" data-track="纯重抽">重抽 <span class="trk-cnt" id="cntReroll">0</span></button>
+        </div>
+
+        <div class="scope-row" title="告诉 AI 改这个镜头时能不能动剧本">
+          <button class="scope-btn active" data-scope="storyboard_only" title="原剧本一字不动，仅改分镜/运镜/节奏"><span class="color-dot dot-green"></span>仅改分镜</button>
+          <button class="scope-btn" data-scope="allow_micro_script" title="允许顺手微调一两句台词长度配合节奏"><span class="color-dot dot-yellow"></span>微调剧本</button>
+          <button class="scope-btn" data-scope="rewrite_script_first" title="上游台词/戏眼本身要改，先改剧本再重排"><span class="color-dot dot-red"></span>先改剧本</button>
+        </div>
+
+        <div class="tags-header-row">
+          <div id="quickTagsBox" class="quick-tags"></div>
+        </div>
+
+        <div class="composer-box">
+          <div class="composer-meta-row">
+            <select id="annShotSelect" class="select select-xs"></select>
+            <span id="annTimeBadge" class="timecode-xs">00:00.0</span>
+            <label class="micro-chk" title="P0 必改"><input id="p0Chk" type="checkbox" /> P0必改</label>
+            <label class="micro-chk" title="请求 AI 给这镜生成 1 张改后分镜图嵌回时间线"><input id="wantImgChk" type="checkbox" /> 出单镜图</label>
+            <label class="micro-chk" title="沉淀为长期品味规则"><input id="tasteChk" type="checkbox" /> 存品味</label>
+          </div>
+
+          <div id="pendingAttachBar" class="pending-attach hidden"></div>
+
+          <div class="composer-input-row">
+            <textarea id="annNoteInput" rows="2" placeholder="讲清：这镜想表达什么 / 哪里不对 / 打算怎么改…（有画笔涂鸦会自动合成附图）"></textarea>
+            <div class="composer-btns">
+              <button id="annSpeechBtn" class="btn btn-xs btn-icon-only" title="语音输入"><svg class="ic ic-xs"><use href="#ic-mic"/></svg></button>
+              <button id="addAnnBtn" class="btn btn-xs btn-primary">加入</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="annList" class="ann-list"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 底部精简 4 主线页签栏 (40px)：媒体弹药库 ｜ ① 创作(一审) → ② 剧本分镜 → ③ 精审(含二审双台对照) -->
+  <footer class="page-dock" role="tablist">
+    <button class="dock-tab" data-page="media" title="全剧共享素材总仓：原著、原片、打斗技法库、资产定妆墙"><svg class="ic"><use href="#ic-folder"/></svg><span>媒体弹药库</span></button>
+    <div style="width:1px;height:18px;background:var(--border);margin:0 4px;"></div>
+    <button class="dock-tab" data-page="create" title="一审起点：路线1小说转 / 路线2原创 / 路线3漫剧短剧精改"><svg class="ic"><use href="#ic-sparkles"/></svg><span>① 创作 · 一审</span></button>
+    <button class="dock-tab" data-page="scriptboard" title="全剧统一标准剧本与分镜稿（带路线溯源标牌）"><svg class="ic"><use href="#ic-doc"/></svg><span>② 剧本分镜</span></button>
+    <button class="dock-tab active" data-page="edit" title="单屏精审与二审双台对照（含原对标功能）"><svg class="ic"><use href="#ic-scissors"/></svg><span>③ 精审 · 二审对照</span></button>
+  </footer>
+
+  <!-- ========================================================== -->
+  <!-- 弹窗区域 -->
+  <!-- ========================================================== -->
+  <div id="compareAnnModal" class="modal hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-hd">
+        <div class="modal-title-row">
+          <span id="cmpModalTitle">镜 2 改进核验</span>
+          <span id="cmpModalStatusPill" class="status-pill">待提交</span>
+        </div>
+        <div class="cmp-lr-switch">
+          <button id="cmpLeftBtn" class="lr-btn active">左 · 我的讲述（改前）</button>
+          <button id="cmpRightBtn" class="lr-btn">右 · AI 理解与处理（改后）</button>
+          <button id="cmpBothBtn" class="lr-btn">并排双看</button>
+        </div>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div id="cmpModalBody" class="cmp-modal-body"></div>
+      <div class="cmp-modal-ft">
+        <div class="cmp-ft-left">
+          <button id="cmpPlayAfterBtn" class="btn btn-sm btn-accent"><svg class="ic ic-xs"><use href="#ic-play"/></svg> 试播改后节奏</button>
+          <button id="cmpAdoptImgBtn" class="btn btn-sm btn-success hidden"><svg class="ic ic-xs"><use href="#ic-check"/></svg> 采纳新图嵌入时间线</button>
+          <button id="cmpDemoBtn" class="btn btn-xs btn-ghost">预览右按钮示例</button>
+        </div>
+        <div class="cmp-ft-right">
+          <input id="cmpRejectNoteInput" class="reject-input hidden" placeholder="哪里没理解对？写半句纠偏意见…" />
+          <button id="cmpRejectBtn" class="btn btn-sm btn-warn-ghost">没完全懂·退回</button>
+          <button id="cmpApproveBtn" class="btn btn-sm btn-success"><svg class="ic ic-xs"><use href="#ic-check"/></svg> 懂了，拍板定稿</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="versionsModal" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hd">
+        <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-history"/></svg> 版本历史与一键回滚</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="versions-grid">
+        <div class="ver-col">
+          <div class="ver-col-hd">
+            <span>审片台工具版本</span>
+            <button id="saveToolSnapBtn" class="btn btn-xs btn-accent">＋ 存新版本号</button>
+          </div>
+          <div class="muted-note">加新组件不满意随时回滚到上一个版本（自动先做安全备份，绝不删视频/音乐素材）。</div>
+          <div id="toolVersionsList" class="ver-list"></div>
+        </div>
+        <div class="ver-col">
+          <div class="ver-col-hd">
+            <span>本剧内容快照（草稿+剧本+分镜）</span>
+            <button id="saveContentSnapBtn" class="btn btn-xs btn-accent">＋ 存内容快照</button>
+          </div>
+          <div class="muted-note">每次导出或直接改文本都会自动留快照，改偏了随时一键退回。</div>
+          <div id="contentSnapshotsList" class="ver-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="moyuwanBoardsModal" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hd">
+        <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-image"/></svg> 选择墨鱼丸已生成的分镜图（自动切镜）</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div id="moyuwanBoardsList" class="board-pool-grid modal-scroll"></div>
+    </div>
+  </div>
+
+  <div id="recentFilesModal" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hd">
+        <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-folder"/></svg> 最近文件快选（下载 / 桌面）</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div id="recentModalList" class="media-scroll-list modal-scroll"></div>
+    </div>
+  </div>
+
+  <div id="uploadDocModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-hd">
+        <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-doc"/></svg> 上传剧本 / 分镜文档 (.md)</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="doc-upload-grid">
+        <label class="doc-drop-box">
+          <div class="doc-drop-title">上传剧本 (.md)</div>
+          <div class="muted-xs">自动存入 <code>02_拆段大纲/</code></div>
+          <input id="uploadScriptFileInput" type="file" accept=".md,.txt" hidden />
+        </label>
+        <label class="doc-drop-box">
+          <div class="doc-drop-title">上传分镜 (.md)</div>
+          <div class="muted-xs">自动存入 <code>03_分镜成品/</code></div>
+          <input id="uploadStoryboardFileInput" type="file" accept=".md,.txt" hidden />
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <div id="tasteModal" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hd">
+        <span>跨窗口双轨品味库</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="taste-cols">
+        <div class="taste-col">
+          <h4>剧本品味库 (taste_script.md)</h4>
+          <pre id="tasteScriptPre" class="taste-pre"></pre>
+        </div>
+        <div class="taste-col">
+          <h4>分镜品味库 (taste_storyboard.md)</h4>
+          <pre id="tasteStoryboardPre" class="taste-pre"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="exportModal" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hd">
+        <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-send"/></svg> 审片任务已打包提交（实时进度监听已开启）</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="export-body">
+        <div class="export-tip">
+          指令已复制到剪贴板！切回 Antigravity 对话窗口 <strong>Cmd+V</strong> 发送给我，我开始处理后顶部会自动显示实时进度，处理完会自动点亮对应改进点的「右按钮」。
+        </div>
+        <div class="copy-box">
+          <input id="exportPromptInput" readonly />
+          <button id="copyPromptBtn" class="btn btn-sm btn-primary">复制指令</button>
+        </div>
+        <pre id="exportMdPreview" class="export-pre"></pre>
+      </div>
+    </div>
+  </div>
+
+  <div id="assetLightbox" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-hd">
+        <span id="lightboxTitle">资产底图</span>
+        <div class="hd-actions">
+          <button id="lightboxMarkAssetBtn" class="btn btn-xs btn-warn-ghost">标资产底图问题</button>
+          <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+        </div>
+      </div>
+      <img id="lightboxImg" class="lightbox-img" alt="资产预览" />
+    </div>
+  </div>
+
+  <div id="dialogueEditModal" class="modal hidden">
+    <div class="modal-card" style="width:540px;">
+      <div class="modal-hd">
+        <span id="dlgEditTitle">修改台词</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="dlg-edit-body">
+        <div class="dlg-edit-grid">
+          <label class="dlg-field">
+            <span>说话人 / 音轨</span>
+            <input id="dlgSpeakerInput" placeholder="如：夜长晴 / 影视城老门卫 / 系统信息音轨" />
+          </label>
+          <label class="dlg-field">
+            <span>情绪 / 语气提示（括号内）</span>
+            <input id="dlgToneInput" placeholder="如：低声自语，狐疑（可留空）" />
+          </label>
+        </div>
+        <label class="dlg-field">
+          <span>台词正文（留空则设为无对白）</span>
+          <textarea id="dlgBodyInput" rows="3" placeholder="直接修改这句话，保存后自动同步屏内字幕、配音试听、分镜 .md 与剧本 .md"></textarea>
+        </label>
+        <div class="dlg-edit-meta">
+          <span id="dlgSpeedPreview" class="muted-xs">语速测算：0.0 字/秒</span>
+          <span id="dlgSyncHint" class="muted-xs">保存将同步写回分镜与剧本文档</span>
+        </div>
+      </div>
+      <div class="cmp-modal-ft">
+        <button id="dlgClearSilentBtn" class="btn btn-xs btn-ghost">设为无对白</button>
+        <div class="cmp-ft-right">
+          <button id="dlgTestTtsBtn" class="btn btn-xs btn-ghost"><svg class="ic ic-xs"><use href="#ic-volume"/></svg> 试听语速</button>
+          <button id="dlgSaveBtn" class="btn btn-sm btn-primary"><svg class="ic ic-xs"><use href="#ic-check"/></svg> 保存并同步 (Enter)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="voiceCastModal" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hd">
+        <div class="modal-title-row">
+          <span class="hd-title"><svg class="ic ic-sm"><use href="#ic-sliders"/></svg> 多角色拟真配音选角台</span>
+          <span id="ttsEngineBadge" class="badge">检测中…</span>
+        </div>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="muted-note" style="padding:10px 14px 4px;">
+        内置 14 种原生中文神经音色 + 音高与语速实时调节；修改立即生效，点「试听」当场听真实声音。
+      </div>
+      <div id="voiceCastList" class="voice-cast-list modal-scroll"></div>
+      <div class="cmp-modal-ft">
+        <span id="ttsPrefetchStatus" class="muted-xs">勾选底部「配音」播放动态分镜稿时自动按角色发声</span>
+        <div class="cmp-ft-right">
+          <button id="prefetchSegTtsBtn" class="btn btn-sm btn-accent">预生成本段全部配音</button>
+          <button class="btn btn-sm btn-primary modal-close">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 多项目工作区管理弹窗（单服务浏览器多标签/分屏双开，互不打扰） -->
+  <div id="wsModal" class="modal hidden">
+    <div class="modal-card modal-md">
+      <div class="modal-hd">
+        <span class="hd-title">多项目工作区管理（单服务多标签分屏 · 物理隔离防串剧）</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="modal-scroll" style="padding:12px 14px;display:flex;flex-direction:column;gap:12px;">
+        <div class="muted-note" style="margin:0;">
+          所有项目共享同一套本地服务（<code>127.0.0.1:3890</code>）与全局参考片/BGM/品味库；每个项目的剧本、分镜、切片与 <code>active_marks.json</code> 物理分目录存储，点「新标签双开」即可左右分屏同时跑项目 A 与项目 B。
+        </div>
+        <div id="wsListWrap" class="ws-list-wrap"></div>
+        <div class="ws-create-box">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px;">＋ 新建 / 挂载独立项目仓</div>
+          <div class="ws-form-grid">
+            <input id="wsNewNameInput" class="cr-inline-input" placeholder="项目名称（例：项目B_暗黑童话）" />
+            <select id="wsNewDramaSelect" class="select select-xs" title="绑定对应的墨鱼丸剧目（写入 drama.meta.json 锁死防写串）">
+              <option value="">不绑定墨鱼丸剧目（可稍后绑定）</option>
+            </select>
+            <input id="wsNewRootInput" class="cr-inline-input" placeholder="可选：自定义本机文件夹路径（留空则自动建在同级目录）" style="grid-column:1 / -1;" />
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;gap:8px;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="muted-xs">识别色标：</span>
+              <input id="wsNewColorInput" type="color" value="#a855f7" style="width:28px;height:22px;border:none;background:none;cursor:pointer;" />
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button id="wsCreateOpenBtn" class="btn btn-xs btn-primary">创建并在新标签双开</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 创作专房：快捷键速查弹窗（按 ? 呼出 / Esc 关闭） -->
+  <div id="crShortcutModal" class="modal hidden">
+    <div class="modal-card modal-md">
+      <div class="modal-hd">
+        <span class="hd-title">⌨️ 达芬奇粗剪快捷键速查表</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="modal-scroll cr-shortcut-grid">
+        <div class="cr-sc-group">
+          <div class="cr-sc-title">① 扫片播放</div>
+          <div class="cr-sc-row"><kbd>L</kbd><span>正向播放 / 连按加速 (1x→2x→4x→8x)</span></div>
+          <div class="cr-sc-row"><kbd>K</kbd><span>立刻暂停</span></div>
+          <div class="cr-sc-row"><kbd>J</kbd><span>倒放 / 连按加速倒放 (-1x→-2x→-4x)</span></div>
+          <div class="cr-sc-row"><kbd>空格</kbd><span>播放 / 暂停</span></div>
+          <div class="cr-sc-row"><kbd>← / →</kbd><span>退/进 1 帧（配 Shift 跳 1 秒）</span></div>
+        </div>
+        <div class="cr-sc-group">
+          <div class="cr-sc-title">② 划段、删除与撤回</div>
+          <div class="cr-sc-row"><kbd>I</kbd><span>打起点（入点）</span></div>
+          <div class="cr-sc-row"><kbd>P / O</kbd><span>打终点并立刻切入粗剪轨</span></div>
+          <div class="cr-sc-row"><kbd>X</kbd><span>取消刚打的起点 I</span></div>
+          <div class="cr-sc-row"><kbd>Delete / ⌫</kbd><span>删除当前选中的粗剪段</span></div>
+          <div class="cr-sc-row"><kbd>⌘Z / Ctrl+Z</kbd><span>多步撤回粗剪操作</span></div>
+          <div class="cr-sc-row"><kbd>⌘⇧Z</kbd><span>重做（恢复刚才撤回）</span></div>
+        </div>
+        <div class="cr-sc-group">
+          <div class="cr-sc-title">③ 精修与排顺序</div>
+          <div class="cr-sc-row"><kbd>Q</kbd><span>选中段起点吸附到当前播放头</span></div>
+          <div class="cr-sc-row"><kbd>W</kbd><span>选中段终点吸附到当前播放头</span></div>
+          <div class="cr-sc-row"><kbd>[ / ]</kbd><span>选中段向左 / 向右移动一位（右屏同步换序）</span></div>
+          <div class="cr-sc-row"><kbd>↑ / ↓</kbd><span>切换选中上一块 / 下一块粗剪段</span></div>
+        </div>
+        <div class="cr-sc-group">
+          <div class="cr-sc-title">④ 预演与防误触</div>
+          <div class="cr-sc-row"><kbd>Shift + 空格</kbd><span>一键连播整条粗剪轨 / 停止</span></div>
+          <div class="cr-sc-row"><kbd>M</kbd><span>静音 / 恢复原参考片声音</span></div>
+          <div class="cr-sc-row"><kbd>Esc</kbd><span>打完备注立刻退出文字框回剪辑模式</span></div>
+          <div class="cr-sc-row"><kbd>?</kbd><span>打开 / 关闭本速查表</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 创作专房：最近文件一键导入弹窗 -->
+  <div id="crRecentModal" class="modal hidden">
+    <div class="modal-card modal-md">
+      <div class="modal-hd">
+        <span id="crRecentModalTitle" class="hd-title">从最近文件一键导入</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div id="crRecentList" class="modal-scroll" style="max-height:55vh;"></div>
+    </div>
+  </div>
+
+  <!-- 创作专房：一键导入下游工作台确认弹窗 -->
+  <div id="crExportModal" class="modal hidden">
+    <div class="modal-card modal-md">
+      <div class="modal-hd">
+        <span class="hd-title">➡️ 一键导入下游工作台（剧本 / 分镜 / 资产 / 参考片）</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="modal-scroll" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
+        <div id="crExpSummary" style="font-size:12px;line-height:1.7;background:var(--bg-surface);padding:9px 11px;border-radius:6px;border:1px solid var(--border);"></div>
+        <div id="crExpFormWrap" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:grid;grid-template-columns:90px 1fr;gap:8px;">
+            <div>
+              <label class="muted-xs">集数</label>
+              <input id="crExpEpNo" type="number" min="1" class="cr-inline-input" style="width:100%;" value="1" />
+            </div>
+            <div>
+              <label class="muted-xs">导出文件名标识</label>
+              <input id="crExpSlug" class="cr-inline-input" style="width:100%;" placeholder="例：电梯对峙" />
+            </div>
+          </div>
+          <div>
+            <label class="muted-xs">顺手将左侧参考片挂入下游哪个剧目的「🎯 对标」抽屉？</label>
+            <select id="crExpDramaSelect" class="select" style="width:100%;margin-top:4px;"></select>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--border);">
+            <label class="micro-chk" style="font-size:12px;">
+              <input id="crExpPushMoyuwanChk" type="checkbox" checked />
+              <strong>同时静默推入墨鱼丸候选轨</strong>（免重启，不打断其他剧出片，已出片自动保护省积分）
+            </label>
+            <label class="micro-chk" style="font-size:12px;">
+              <input id="crExpUpdateEpMapChk" type="checkbox" checked />
+              <strong>同步记入全剧水位对账表</strong>（自动防后续集数错位与伏笔穿帮）
+            </label>
+          </div>
+        </div>
+        <div id="crExpDoneBox" class="cr-export-done-box hidden">
+          <div id="crExpDoneText" style="font-size:12px;font-weight:600;color:var(--green);"></div>
+          <div class="cr-export-jump-row">
+            <button id="crJumpEditBtn" class="btn btn-sm btn-success">🎬 立即去「精审」看图/生图</button>
+            <button id="crJumpScriptBoardBtn" class="btn btn-sm btn-primary">📜 去「剧本分镜」细读</button>
+            <button id="crOpenExportFinderBtn" class="btn btn-sm btn-accent">📂 在访达打开文件（拖进墨鱼丸）</button>
+            <button id="crJumpCompareBtn" class="btn btn-sm btn-ghost">去「二审双台对照」</button>
+            <button class="btn btn-sm btn-ghost modal-close">留在本页</button>
+          </div>
+        </div>
+      </div>
+      <div id="crExpFooter" class="cmp-modal-ft">
+        <span class="muted-xs">导出后自动刷新顶部剧集文档下拉框，并可直接一键跳去下游专房</span>
+        <div class="cmp-ft-right">
+          <button class="btn btn-sm btn-ghost modal-close">取消</button>
+          <button id="crConfirmExportBtn" class="btn btn-sm btn-success">确认导入下游</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 创作专房：📚 方法论调用库 & 外部参考源管理弹窗 -->
+  <div id="crMethodModal" class="modal hidden">
+    <div class="modal-card modal-xl" style="max-width:980px;">
+      <div class="modal-hd">
+        <span class="hd-title">📚 审片台方法论调用库 &amp; 外部参考源（双层调用架构）</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="cr-method-layout">
+        <div class="cr-method-left">
+          <div class="cr-method-sec-hd">
+            <span>一、本地结构化规则库（派发 AI 时自动注入）</span>
+            <button id="crNewMethodDocBtn" class="btn btn-xs btn-accent">＋ 新增规则</button>
+          </div>
+          <div id="crMethodDocList" class="cr-method-list"></div>
+
+          <div class="cr-method-sec-hd" style="margin-top:10px;">
+            <span>二、外部参考源（按需联网查案例与原片拆解）</span>
+            <label class="micro-chk"><input id="crAllowWebSearchChk" type="checkbox" checked /> 允许联网检索</label>
+          </div>
+          <div id="crMethodWebList" class="cr-method-web-list"></div>
+        </div>
+        <div class="cr-method-right">
+          <div class="cr-method-sec-hd">
+            <span id="crMethodPreviewTitle">规则详情预览</span>
+            <div style="display:flex;gap:5px;">
+              <button id="crDeleteMethodDocBtn" class="btn btn-xs btn-warn-ghost hidden">删除</button>
+              <button id="crSaveMethodDocBtn" class="btn btn-xs btn-success hidden">保存自定义库</button>
+            </div>
+          </div>
+          <div id="crMethodEditorMeta" class="cr-method-editor-meta hidden">
+            <input id="crMethodTitleInput" class="cr-inline-input" placeholder="自定义方法论标题（例：短剧前3秒钩子铁律）" style="flex:1;" />
+            <input id="crMethodCatInput" class="cr-inline-input" placeholder="分类（例：喜剧节奏）" style="width:120px;" />
+          </div>
+          <textarea id="crMethodContentArea" class="cr-method-textarea" readonly placeholder="点击左侧任意规则查看完整内容，或点「＋ 新增规则」创建你自己的审片调用库…"></textarea>
+        </div>
+      </div>
+      <div class="cmp-modal-ft">
+        <span class="muted-xs">勾选后立即对当前项目生效：剧本共创、分镜拆解、审片诊断与联网对标都会按此标准执行</span>
+        <div class="cmp-ft-right">
+          <button class="btn btn-sm btn-primary modal-close">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 创作专房：🌐 联网片名对标拆解弹窗（免传视频开局） -->
+  <div id="crWebBenchModal" class="modal hidden">
+    <div class="modal-card modal-md">
+      <div class="modal-hd">
+        <span class="hd-title">🌐 联网片名对标拆解（免视频也能开局）</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="modal-scroll" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
+        <div class="muted-note">
+          输入你想对标的电影或剧集，审片台会直连 Antigravity 联网检索 <strong>Save the Cat! / StudioBinder / ScriptShadow / 幕后访谈</strong>，自动把节拍骨架、基因替换卡与调度心法填回工作台。
+        </div>
+        <div>
+          <label class="muted-xs">对标片名 / 集数</label>
+          <input id="crWbWorkTitle" class="cr-inline-input" style="width:100%;margin-top:4px;padding:6px 8px;" placeholder="例：《片厂风云 / The Studio》第1集 The Promotion" />
+        </div>
+        <div>
+          <label class="muted-xs">本土化改编定位（你想改成什么身份/语境？）</label>
+          <input id="crWbAdaptGoal" class="cr-inline-input" style="width:100%;margin-top:4px;padding:6px 8px;" placeholder="例：主角从好莱坞片厂掌门改成中国影视圈制片人，职场讽刺喜剧" />
+        </div>
+        <div>
+          <label class="muted-xs">重点拆解需求（选填）</label>
+          <textarea id="crWbNotes" rows="3" class="cr-seg-textarea" style="min-height:66px;margin-top:4px;" placeholder="例：重点拆开场钩子、15节拍转折、长镜头跟拍与纵深喜剧调度如何实现"></textarea>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="muted-xs">快速填入示例：</span>
+          <button id="crWbExampleBtn" type="button" class="btn btn-xs btn-ghost">🎬 《片厂风云》→ 中国制片人</button>
+        </div>
+      </div>
+      <div class="cmp-modal-ft">
+        <span class="muted-xs">检索完成后自动回写左侧节拍卡 + 右侧基因卡，后续也可随时补充视频精拉</span>
+        <div class="cmp-ft-right">
+          <button class="btn btn-sm btn-ghost modal-close">取消</button>
+          <button id="crConfirmWebBenchBtn" class="btn btn-sm btn-primary">🚀 开始联网对标拆解</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 划词局部精修悬浮条（选中剧本任意一句自动弹出） -->
+  <div id="crPolishPopover" class="cr-polish-popover hidden">
+    <span id="crPolishQuote" class="cr-polish-quote"></span>
+    <button class="btn btn-xs btn-ghost cr-polish-act" data-goal="将这句台词压短1秒，保留信息量但更利落口语">✂️ 压短1秒</button>
+    <button class="btn btn-xs btn-ghost cr-polish-act" data-goal="保留原意，但把这句改得更有锋芒与压迫感、潜台词更狠">🔥 更具压迫感</button>
+    <button class="btn btn-xs btn-ghost cr-polish-act" data-goal="保留原意，改得更克制冷淡高级，像韩剧高定冷脸台词，不端着">🧊 更克制冷淡</button>
+    <button id="crPolishCustomBtn" class="btn btn-xs btn-accent">💬 提具体要求</button>
+  </div>
+
+  <!-- Gemini 图片 API 本地额度监控弹窗（仅图片模型，严禁视频） -->
+  <div id="geminiQuotaModal" class="modal hidden">
+    <div class="modal-backdrop modal-close"></div>
+    <div class="cmp-modal-panel" style="max-width:560px;width:92vw;">
+      <div class="cmp-modal-hd">
+        <strong>🍌 Gemini 图片 API 额度监控（1K · 禁视频）</strong>
+        <button class="btn btn-xs btn-ghost modal-close">×</button>
+      </div>
+      <div class="cmp-modal-bd" style="display:flex;flex-direction:column;gap:12px;">
+        <div id="gqSummaryBox" style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;font-size:13px;margin-bottom:6px;">
+            <span id="gqMonthLabel" style="font-weight:600;">本月消耗（估算）</span>
+            <span id="gqSpentText" style="font-variant-numeric:tabular-nums;font-weight:700;color:#fde047;">$0.0000 / $100.00</span>
+          </div>
+          <div style="width:100%;height:8px;border-radius:99px;background:rgba(255,255,255,0.1);overflow:hidden;">
+            <div id="gqProgressBar" style="height:100%;width:0%;background:#22c55e;transition:width .25s ease;"></div>
+          </div>
+          <div id="gqMetaLine" class="muted-xs" style="margin-top:6px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"></div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <label class="muted-xs">默认图片模型（统一 1K）
+            <select id="gqModelSelect" class="select select-xs" style="width:100%;margin-top:4px;">
+              <option value="gemini-nano-banana-2.1">Nano Banana 2.1（推荐·锁角色）</option>
+              <option value="gemini-3.1-flash-lite-image">Nano Banana 2 Lite（最快最省）</option>
+              <option value="gemini-nano-banana-3">Nano Banana 3（画质旗舰）</option>
+            </select>
+          </label>
+          <label class="muted-xs">月度预算 ($)
+            <input id="gqBudgetInput" type="number" step="1" min="1" class="cr-inline-input" style="width:100%;margin-top:4px;padding:4px 8px;" value="100" />
+          </label>
+          <label class="muted-xs">本地硬上限 ($·达限停发)
+            <input id="gqCapInput" type="number" step="1" min="1" class="cr-inline-input" style="width:100%;margin-top:4px;padding:4px 8px;" value="95" />
+          </label>
+          <label class="muted-xs">对账校准：填真实已用 ($)
+            <input id="gqAdjustInput" type="number" step="0.01" min="0" placeholder="留空不校准" class="cr-inline-input" style="width:100%;margin-top:4px;padding:4px 8px;" />
+          </label>
+        </div>
+
+        <div>
+          <div class="muted-xs" style="margin-bottom:4px;font-weight:600;">本月模型统计 & 最近记录</div>
+          <div id="gqRecentList" style="max-height:150px;overflow:auto;font-size:12px;line-height:1.5;padding:6px 8px;border-radius:8px;background:rgba(0,0,0,0.22);border:1px solid rgba(255,255,255,0.06);"></div>
+        </div>
+
+        <div class="muted-xs" style="display:flex;gap:12px;flex-wrap:wrap;">
+          <span>官方直查：</span>
+          <a href="https://aistudio.google.com/billing" target="_blank" rel="noopener" style="color:#7dd3fc;">Billing 真实余额</a>
+          <a href="https://aistudio.google.com/usage" target="_blank" rel="noopener" style="color:#7dd3fc;">Usage 用量明细</a>
+          <a href="https://aistudio.google.com/spend" target="_blank" rel="noopener" style="color:#7dd3fc;">Spend 云端硬上限</a>
+        </div>
+      </div>
+      <div class="cmp-modal-ft">
+        <span class="muted-xs">与终端 `gemini_img.py` 共用同一份本地账本</span>
+        <div class="cmp-ft-right">
+          <button class="btn btn-sm btn-ghost modal-close">关闭</button>
+          <button id="gqSaveBtn" class="btn btn-sm btn-primary">💾 保存设置 / 校准</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <!-- 路线 3：原著底层索引弹窗 -->
+  <div id="crNovelModal" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hd">
+        <span class="hd-title">原著底层知识库（存放在 01_原著小说/ · AI 后台按章按需溯源）</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="modal-scroll" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div id="rmxNovelModalMeta" class="muted-xs">正在读取原著索引…</div>
+          <div style="display:flex;gap:6px;">
+            <label class="btn btn-xs btn-primary upload-label">
+              上传原著 .txt / .md（自动兼容 GBK/UTF-8）
+              <input id="rmxUploadNovelInput" type="file" accept=".txt,.md,.markdown" hidden />
+            </label>
+            <button id="rmxReindexNovelBtn" class="btn btn-xs btn-ghost">重新分章索引</button>
+          </div>
+        </div>
+        <div id="rmxNovelChapterList" style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 路线 3：全剧水位对账表 & 溢出 3 选 1 消解弹窗 -->
+  <div id="crEpisodeMapModal" class="modal hidden">
+    <div class="modal-card modal-xl" style="max-width:900px;">
+      <div class="modal-hd">
+        <span class="hd-title">全剧水位对账表（原著章节 ↔ 原短剧 ↔ 新版集数 · 滚雪球自动记账）</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div class="modal-scroll" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
+        <div id="rmxEpMapOverview" style="font-size:12px;padding:8px 10px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--border);"></div>
+        <div id="rmxOverflowAlertBox" class="hidden" style="padding:10px 12px;border-radius:6px;border:1px solid var(--amber);background:rgba(245,158,11,0.08);display:flex;flex-direction:column;gap:8px;"></div>
+        <div id="rmxEpMapTable" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:6px;">
+          <div style="font-size:12px;font-weight:600;">快速登记 / 标记当前集映射与溢出（支持倒叙不推主水位）</div>
+          <div style="display:grid;grid-template-columns:70px 70px 95px 115px 1fr auto;gap:6px;align-items:center;">
+            <input id="rmxMapNewEp" type="number" min="1" class="cr-inline-input" placeholder="新集" value="1" title="新版集数" />
+            <input id="rmxMapOrigEp" type="number" min="1" class="cr-inline-input" placeholder="原集" value="1" title="原短剧集数" />
+            <input id="rmxMapChNo" type="number" min="0" class="cr-inline-input" placeholder="原著章号" value="1" title="对应原著章号" />
+            <select id="rmxMapScope" class="select select-xs" title="倒叙片段不会错误推进主线水位">
+              <option value="full">正叙·整章</option>
+              <option value="part">正叙·部分</option>
+              <option value="flashback">倒叙片段(不推水位)</option>
+              <option value="original">原剧原创戏</option>
+            </select>
+            <input id="rmxMapOverflowInput" class="cr-inline-input" placeholder="若有扩写溢出，写一句挤出了啥（留空=无溢出）" />
+            <button id="rmxMapSaveBtn" class="btn btn-xs btn-primary">记入对账表</button>
+          </div>
+        </div>
+        <div style="border-top:1px solid var(--border);padding-top:10px;">
+          <div style="font-size:12px;font-weight:600;margin-bottom:4px;">跨集改编变动账本（05_审片复盘/adaptation_ledger.md）</div>
+          <pre id="rmxLedgerPre" style="font-size:11px;max-height:140px;overflow:auto;padding:8px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--border);white-space:pre-wrap;margin:0;"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=2.2.1"></script>
+  <script src="/creation.js?v=2.2.1"></script>
+  <script src="/remix_v22.js?v=2.2.1"></script>
+  <script src="/dual_deck_v22.js?v=2.2.1"></script>
+</body>
+</html>

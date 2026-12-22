@@ -16,6 +16,14 @@ import sys
 from pathlib import Path
 from typing import Optional, Set, Tuple
 
+from info_audio_utils import (
+    INFO_AUDIO_MAX_CHARS,
+    NON_PHYSICAL_INFO_VOICES,
+    find_forbidden_silent_screen,
+    parse_info_audio_meta,
+    validate_info_audio_meta,
+)
+
 FORBIDDEN_REL_WORDS = ["向前冲", "向后退", "面朝前方", "面朝后方", "面对面冲去"]
 FORBIDDEN_SAFETY_WORDS = [
     "自杀",
@@ -33,7 +41,6 @@ FORBIDDEN_SAFETY_WORDS = [
     "血液",
     "血迹",
     "炸药",
-    "旁白",
 ]
 VOICE_ANCHOR_POS_WORDS = ["【画面前景】", "【画面深处】", "【画面左侧】", "【画面右侧】"]
 FORBIDDEN_DRAFT_LEFTOVERS = ["改为", "不对，", "让我们", "总长不变"]
@@ -215,7 +222,7 @@ def validate_file(md_path: Path) -> int:
             state_val = m_state_line.group(1) if m_state_line else ""
             for vline in voice_sec.splitlines():
                 m_vc = re.match(r"^-\s*([^（(：:]+)[（(：:]", vline.strip())
-                if m_vc and any(k in vline for k in ("闪回", "无实体", "不在现场")) and "系统男音" not in vline:
+                if m_vc and any(k in vline for k in ("闪回", "无实体", "不在现场")) and not any(v in vline for v in NON_PHYSICAL_INFO_VOICES):
                     cname = m_vc.group(1).strip()
                     if cname in outer_header and not any(k in state_val for k in ("闪回", "不在", "非在场")):
                         print(
@@ -315,9 +322,21 @@ def validate_file(md_path: Path) -> int:
                                 f"❌ [{title} 镜{s_no}] 镜内时钟 `{st_clk[2]}` 与段首锚点 `{single_anchor_clk[2]}` 不一致，请同步修正"
                             )
                             errors += 1
+            m_info = re.search(r"【信息音频】：([^\n]+)", s_body)
+            info_meta = None
+            if m_info:
+                info_payload = m_info.group(1).strip()
+                for err in validate_info_audio_meta(info_payload, f"{title} 镜{s_no}"):
+                    print(err)
+                    errors += 1
+                info_meta = parse_info_audio_meta(info_payload)
+
             m_d = re.search(r"【台词】：([^\n]+)", s_body)
             dia_val = m_d.group(1).strip() if m_d else ""
             is_silent = (not dia_val) or (dia_val in SILENT_TOKENS)
+            if info_meta is not None and is_silent:
+                print(f"❌ [{title} 镜{s_no}] 含 `【信息音频】` 的镜头禁止标注为无对白")
+                errors += 1
             if is_silent:
                 flush_streak()
                 if s_dur > 4.5:
@@ -326,14 +345,22 @@ def validate_file(md_path: Path) -> int:
                     )
                     warnings += 1
             else:
-                if s_dur > 4.8:
+                if info_meta is None and s_dur > 4.8:
                     print(
                         f"⚠️ [{title} 镜{s_no}] 含对白单镜时长 {s_dur}s > 4.8s（防即梦单镜脸部漂移，建议按自然气口拆成 2 镜）"
                     )
                     warnings += 1
                 m_spk = re.match(r"^([^：“\":]+)[：:]", dia_val)
                 spk = m_spk.group(1).strip() if m_spk else "__unknown__"
-                if spk == streak_speaker:
+                if info_meta is not None:
+                    exp_spk = info_meta.get("speaker", "")
+                    if exp_spk and spk != exp_spk:
+                        print(
+                            f"❌ [{title} 镜{s_no}] `【信息音频】` 发声主体为 `{exp_spk}`，但 `【台词】` 说话人为 `{spk}`"
+                        )
+                        errors += 1
+                    flush_streak()
+                elif spk == streak_speaker:
                     streak_cnt += 1
                     streak_dur += s_dur
                 else:
@@ -344,17 +371,29 @@ def validate_file(md_path: Path) -> int:
 
                 spoken_part = re.split(r"[（(]语速[：:]", dia_val, maxsplit=1)[0]
                 quotes = re.findall(r"“([^”]+)”", spoken_part)
-                if quotes and s_dur > 0.6:
+                if quotes:
                     cjk_cnt = sum(
                         len(re.findall(r"[\u4e00-\u9fff0-9A-Za-z]", q)) for q in quotes
                     )
-                    rate = cjk_cnt / (s_dur - 0.6)
-                    if rate > 6.0:
-                        print(
-                            f"⚠️ [{title} 镜{s_no}] 净语速 {rate:.1f}字/秒（{cjk_cnt}字/{s_dur}s）偏快（>6.0字/秒），请拉长镜长或按气口拆镜防吞字"
-                        )
-                        warnings += 1
-                if quotes:
+                    if info_meta is not None:
+                        if cjk_cnt > INFO_AUDIO_MAX_CHARS:
+                            print(
+                                f"❌ [{title} 镜{s_no}] `【信息音频】` 字数 {cjk_cnt} 字 > {INFO_AUDIO_MAX_CHARS} 字硬上限，请按信息项/标点拆分"
+                            )
+                            errors += 1
+                        info_rate = cjk_cnt / max(s_dur, 0.5)
+                        if info_rate > 5.0:
+                            print(
+                                f"⚠️ [{title} 镜{s_no}] `【信息音频】` 语速 {info_rate:.1f}字/秒（{cjk_cnt}字/{s_dur}s）偏快（建议 3.5~4.5 字/秒保证清晰可听）"
+                            )
+                            warnings += 1
+                    elif s_dur > 0.6:
+                        rate = cjk_cnt / (s_dur - 0.6)
+                        if rate > 6.0:
+                            print(
+                                f"⚠️ [{title} 镜{s_no}] 净语速 {rate:.1f}字/秒（{cjk_cnt}字/{s_dur}s）偏快（>6.0字/秒），请拉长镜长或按气口拆镜防吞字"
+                            )
+                            warnings += 1
                     spoken_joined = "".join(quotes)
                     for pat, reason in VAGUE_DIALOGUE_CHECKS:
                         if pat.search(spoken_joined):
@@ -431,6 +470,10 @@ def validate_file(md_path: Path) -> int:
             if sw in prompt_block or sw in outer_header:
                 print(f"❌ [{title}] 触发双端内容安全红线词 `{sw}`，请按安全转译法则替换")
                 errors += 1
+
+        for bad_silent in find_forbidden_silent_screen(prompt_block):
+            print(f"❌ [{title}] 命中禁用无声屏幕标记 `{bad_silent}`，剧情承载型屏幕信息必须配置 `【信息音频】`")
+            errors += 1
 
         prompt_no_quotes = re.sub(r"“[^”]*”", "", prompt_block)
         for dw in FORBIDDEN_DRAFT_LEFTOVERS:

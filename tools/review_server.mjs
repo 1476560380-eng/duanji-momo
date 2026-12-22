@@ -1,0 +1,3159 @@
+#!/usr/bin/env node
+/**
+ * 导演对标审片台 V1 本地服务（零外部依赖）
+ * - 只读接入 墨鱼丸工作台.app 剧目/视频/资产图
+ * - 读写仅限 duanji-momo/05_审片复盘/（实时草稿、上传视频、分镜图、参考片切片、涂鸦截帧、审片包）
+ */
+
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import {
+  REPO_ROOT,
+  SCRIPT_DIR,
+  STORYBOARD_DIR,
+  REVIEW_DIR,
+  listDramas,
+  loadDramaData,
+  loadTasteFiles,
+  resolveMoyuwanMediaPath,
+} from "./moyuwan_adapter.mjs";
+import {
+  getCurrentToolVersion,
+  loadToolManifest,
+  createToolSnapshot,
+  rollbackToolVersion,
+} from "./version_manager.mjs";
+import {
+  resolveAntigravityConfig,
+  getAntigravityEngineInfo,
+  probeAntigravityEngineInfo,
+  updateAntigravityConfig,
+  createDefaultProject,
+  listCreationProjects,
+  loadCreationProject,
+  getProjectFileMeta,
+  saveCreationProject,
+  deleteCreationProject,
+  analyzeClipCuts,
+  trimMarkClip,
+  extractClipWaveform,
+  listAvailableSourceScripts,
+  readAvailableSourceScript,
+  dispatchCreationToAntigravity,
+  pollAntigravityStatus,
+  applyCreationAiPushback,
+  exportCreationDownstream,
+  extractDramaCastForCreation,
+  resolveReviewMediaAbs,
+} from "./creation_studio.mjs";
+import {
+  getNovelStatus,
+  indexNovelDirectory,
+  saveUploadedNovelFile,
+  readNovelChapterText,
+  loadEpisodeMap,
+  upsertEpisodeMapping,
+  resolveEpisodeOverflow,
+  loadAdaptationLedger,
+  appendAdaptationLedgerEntry,
+  getClipTranscript,
+  saveClipTranscript,
+  importSrtTranscript,
+  extractClipAudioForAi,
+  runLocalGeminiCliAnalyze,
+  listTechniqueLibrary,
+  saveTechniqueLibraryItem,
+  deleteTechniqueLibraryItem,
+  getCliEngineStatus,
+  loadEpisodeHandoff,
+  saveEpisodeHandoffNote,
+  getDualDeckContext,
+} from "./adaptation_engine.mjs";
+import {
+  saveCustomMode,
+  deleteCustomMode,
+  listMethodologyDocs,
+  readMethodologyDoc,
+  saveCustomMethodologyDoc,
+  deleteCustomMethodologyDoc,
+} from "./methodology_library.mjs";
+import {
+  TOOL_ROOT,
+  listWorkspaces,
+  createOrRegisterWorkspace,
+  removeWorkspaceRegistration,
+  runWithWorkspace,
+  getWs,
+  resolveReviewMediaFile,
+  listSharedPowerBinMedia,
+} from "./workspace_context.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const UI_DIR = path.join(__dirname, "review_ui");
+const PORT = Number(process.env.REVIEW_PORT || 3890);
+const HOST = "127.0.0.1";
+
+// Dynamic workspace-scoped SUBDIRS proxy (100% concurrency-safe via AsyncLocalStorage)
+const SUBDIRS = new Proxy(
+  {},
+  {
+    get(_target, prop) {
+      const ws = getWs();
+      return ws.subdirs[String(prop)];
+    },
+  }
+);
+
+// Ensure default workspace directories exist at boot
+runWithWorkspace("default", () => {});
+
+// === Gemini 图片 API 本地额度账本（严格仅允许图片模型，严禁视频模型） ===
+const GEMINI_API_BIN = "/Users/zhishu/.local/bin/gemini-api";
+const GEMINI_LEDGER_PATH = path.join(__dirname, ".gemini_image_ledger.json");
+const GEMINI_IMAGE_MODELS = {
+  "gemini-nano-banana-2.1": {
+    label: "Nano Banana 2.1（推荐·1K锁角色）",
+    standard: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113 },
+    inputPerM: 1.5,
+    textOutPerM: 7.5,
+    estTextOutTok: 50,
+  },
+  "gemini-3.1-flash-lite-image": {
+    label: "Nano Banana 2 Lite（最快最省·仅1K）",
+    standard: { "1K": 0.0336 },
+    inputPerM: 0.25,
+    textOutPerM: 1.5,
+    estTextOutTok: 40,
+  },
+  "gemini-nano-banana-3": {
+    label: "Nano Banana 3（画质旗舰）",
+    standard: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113 },
+    inputPerM: 1.5,
+    textOutPerM: 7.5,
+    estTextOutTok: 150,
+  },
+};
+const GEMINI_VIDEO_BLOCK_RE = /omni|veo|genie|video|lyria/i;
+
+function getCurrentMonthStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function loadGeminiLedger() {
+  const defaults = {
+    config: {
+      monthly_budget_usd: 100.0,
+      hard_cap_usd: 95.0,
+      warn_pct: 80.0,
+      default_model: "gemini-nano-banana-2.1",
+      default_size: "1K",
+    },
+    entries: [],
+  };
+  try {
+    if (!fs.existsSync(GEMINI_LEDGER_PATH)) return defaults;
+    const raw = JSON.parse(fs.readFileSync(GEMINI_LEDGER_PATH, "utf8"));
+    return {
+      config: { ...defaults.config, ...(raw?.config || {}) },
+      entries: Array.isArray(raw?.entries) ? raw.entries : [],
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveGeminiLedger(ledger) {
+  const tmp = `${GEMINI_LEDGER_PATH}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2), "utf8");
+  fs.renameSync(tmp, GEMINI_LEDGER_PATH);
+}
+
+function estimateGeminiImageCost(model, size, prompt, numInputs) {
+  if (GEMINI_VIDEO_BLOCK_RE.test(String(model || ""))) {
+    throw new Error(`已拦截非图片模型: ${model}`);
+  }
+  const info = GEMINI_IMAGE_MODELS[model] || GEMINI_IMAGE_MODELS["gemini-nano-banana-2.1"];
+  const sizeKey = String(size || "1K").toUpperCase();
+  const imgOut = info.standard[sizeKey] ?? info.standard["1K"];
+  const estPromptTok = Math.max(16, Math.floor(String(prompt || "").length / 2));
+  const estRefTok = Number(numInputs || 0) * 560;
+  const inputUsd = ((estPromptTok + estRefTok) / 1_000_000) * info.inputPerM;
+  const textOutUsd = (info.estTextOutTok / 1_000_000) * info.textOutPerM;
+  return Number((imgOut + inputUsd + textOutUsd).toFixed(6));
+}
+
+function getGeminiQuotaSummary(monthStr = getCurrentMonthStr()) {
+  const ledger = loadGeminiLedger();
+  const cfg = ledger.config;
+  const entries = ledger.entries.filter((e) => e && e.month === monthStr);
+  const spent = Number(entries.reduce((acc, e) => acc + Number(e.cost_usd || 0), 0).toFixed(6));
+  const imageCount = entries.filter((e) => (e.kind || "image") === "image").length;
+  const byModel = {};
+  for (const e of entries) {
+    if ((e.kind || "image") !== "image") continue;
+    const m = e.model || "unknown";
+    if (!byModel[m]) byModel[m] = { count: 0, usd: 0 };
+    byModel[m].count += 1;
+    byModel[m].usd = Number((byModel[m].usd + Number(e.cost_usd || 0)).toFixed(6));
+  }
+  const budget = Number(cfg.monthly_budget_usd || 100);
+  const hardCap = Number(cfg.hard_cap_usd || 95);
+  const warnPct = Number(cfg.warn_pct || 80);
+  const pct = budget > 0 ? Number(((spent / budget) * 100).toFixed(2)) : 0;
+  return {
+    month: monthStr,
+    spentUsd: spent,
+    budgetUsd: budget,
+    hardCapUsd: hardCap,
+    warnPct,
+    pct,
+    remainingUsd: Number(Math.max(0, budget - spent).toFixed(4)),
+    remainingCapUsd: Number(Math.max(0, hardCap - spent).toFixed(4)),
+    imageCount,
+    defaultModel: GEMINI_IMAGE_MODELS[cfg.default_model] ? cfg.default_model : "gemini-nano-banana-2.1",
+    defaultSize: "1K",
+    cliAvailable: fs.existsSync(GEMINI_API_BIN),
+    byModel,
+    models: Object.entries(GEMINI_IMAGE_MODELS).map(([id, m]) => ({ id, label: m.label, price1K: m.standard["1K"] })),
+    recent: entries.slice(-8).reverse(),
+  };
+}
+
+function appendGeminiLedgerEntry(entry) {
+  const ledger = loadGeminiLedger();
+  ledger.entries.push(entry);
+  saveGeminiLedger(ledger);
+}
+
+function runGeminiImageCli({ model, size, prompt, refImages, outPath }) {
+  if (GEMINI_VIDEO_BLOCK_RE.test(String(model || ""))) {
+    return Promise.reject(new Error(`已拦截非图片模型: ${model}`));
+  }
+  const args = ["image", prompt, "-m", model, "--image-size", size, "--aspect-ratio", "16:9", "--out", outPath, "-o", "json"];
+  for (const ref of refImages || []) {
+    if (ref && fs.existsSync(ref)) args.push("-i", ref);
+  }
+  return new Promise((resolve, reject) => {
+    execFile(GEMINI_API_BIN, args, { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        reject(new Error(String(stderr || stdout || err.message || "gemini-api 调用失败").trim().slice(0, 320)));
+        return;
+      }
+      try {
+        resolve(JSON.parse(String(stdout || "{}").trim()));
+      } catch {
+        resolve({ path: String(stdout || "").trim() });
+      }
+    });
+  });
+}
+
+// === 全局 Gemini 图片 FIFO 后台排队队列（跨镜/跨段/跨剧自由提交，绝不覆盖、绝不撞限流） ===
+const geminiQueue = [];
+const geminiActiveKeys = new Set(); // 已入队或正在生成中的 `${wsId}::${dramaId}::${videoId}::${shotNo}`
+const geminiActiveShotKeys = new Set(); // 供前端判断某单镜是否在队列中 `${videoId}::${shotNo}`
+let geminiWorkersRunning = 0;
+let geminiQueueState = {
+  id: "",
+  state: "idle", // idle | running | done | cancelled
+  engine: "gemini_queue",
+  totalCount: 0,
+  completedCount: 0,
+  failedCount: 0,
+  failedShots: [],
+  currentSegTitle: "",
+  cancelled: false,
+  updatedAt: "",
+  completedAt: "",
+};
+
+function getGeminiQueueSnapshot() {
+  return {
+    id: geminiQueueState.id,
+    state: geminiQueueState.state,
+    engine: geminiQueueState.engine,
+    totalCount: geminiQueueState.totalCount,
+    completedCount: geminiQueueState.completedCount,
+    failedCount: geminiQueueState.failedCount,
+    pendingCount: geminiQueue.length + geminiWorkersRunning,
+    queuedCount: geminiQueue.length,
+    runningWorkers: geminiWorkersRunning,
+    currentSegTitle: geminiQueueState.currentSegTitle,
+    failedShots: geminiQueueState.failedShots.slice(-15),
+    activeShotKeys: Array.from(geminiActiveShotKeys),
+    cancelled: geminiQueueState.cancelled,
+    updatedAt: geminiQueueState.updatedAt,
+    completedAt: geminiQueueState.completedAt,
+  };
+}
+
+function saveGeminiShotToDraft(item, actualFileName, chosenModel) {
+  try {
+    runWithWorkspace(item.workspaceId, () => {
+      const draft = loadDraft(item.dramaId);
+      if (!draft.segmentState) draft.segmentState = {};
+      const segSt = draft.segmentState[item.videoId] || {};
+      segSt.shotImages = {
+        ...(segSt.shotImages || {}),
+        [String(item.shotNo)]: {
+          url: `/api/review-media/frames/${encodeURIComponent(actualFileName)}`,
+          engine: chosenModel,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+      if (item.shotHash) {
+        segSt.shotImageHashes = { ...(segSt.shotImageHashes || {}), [String(item.shotNo)]: item.shotHash };
+      }
+      draft.segmentState[item.videoId] = segSt;
+      saveDraft(item.dramaId, draft);
+    });
+  } catch {}
+}
+
+function syncGeminiStatusToFile(frameReqFile) {
+  if (!frameReqFile) return;
+  try {
+    const snap = getGeminiQueueSnapshot();
+    const cur = fs.existsSync(frameReqFile) ? JSON.parse(fs.readFileSync(frameReqFile, "utf8")) : {};
+    Object.assign(cur, {
+      id: snap.id || cur.id,
+      state: snap.state,
+      engine: snap.engine,
+      dispatched: true,
+      totalCount: snap.totalCount,
+      completedCount: snap.completedCount,
+      shotCount: snap.completedCount,
+      failedCount: snap.failedCount,
+      failedShots: snap.failedShots,
+      currentSegTitle: snap.currentSegTitle,
+      cancelled: snap.cancelled,
+      completedAt: snap.completedAt || undefined,
+    });
+    fs.writeFileSync(frameReqFile, JSON.stringify(cur, null, 2), "utf8");
+  } catch {}
+}
+
+function startGeminiQueueWorkers() {
+  const MAX_CONCURRENCY = 2;
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  while (geminiWorkersRunning < MAX_CONCURRENCY && geminiQueue.length > 0 && !geminiQueueState.cancelled) {
+    geminiWorkersRunning++;
+    (async () => {
+      try {
+        while (geminiQueue.length > 0 && !geminiQueueState.cancelled) {
+          const item = geminiQueue.shift();
+          if (!item) break;
+          const remainAfter = geminiQueue.length;
+          geminiQueueState.currentSegTitle = `${item.segTitle} · 镜${item.shotNo}${remainAfter > 0 ? `（排队 ${remainAfter}）` : ""}`;
+          geminiQueueState.updatedAt = new Date().toISOString();
+          syncGeminiStatusToFile(item.frameReqFile);
+
+          const estCost = estimateGeminiImageCost(item.model, item.size, item.prompt, item.useRefs.length);
+          const qCheck = getGeminiQuotaSummary();
+          if (qCheck.spentUsd + estCost > qCheck.hardCapUsd) {
+            geminiQueueState.failedShots.push({ segTitle: item.segTitle, shotNo: item.shotNo, error: `达到本地硬上限 $${qCheck.hardCapUsd.toFixed(2)}，已停止` });
+            geminiQueueState.failedCount = geminiQueueState.failedShots.length;
+            geminiQueueState.cancelled = true;
+            geminiQueue.length = 0;
+            geminiActiveKeys.delete(item.key);
+            geminiActiveShotKeys.delete(item.shotKey);
+            syncGeminiStatusToFile(item.frameReqFile);
+            break;
+          }
+
+          let ok = false;
+          let lastErr = "";
+          try {
+            fs.mkdirSync(item.framesDir, { recursive: true });
+            const outTarget = path.join(item.framesDir, `${item.reqId}_${item.safeSegTag}_shot_${item.padNo}.png`);
+            for (let attempt = 0; attempt < 3; attempt++) {
+              if (geminiQueueState.cancelled) break;
+              try {
+                const meta = await runGeminiImageCli({
+                  model: item.model,
+                  size: item.size,
+                  prompt: item.prompt,
+                  refImages: item.useRefs,
+                  outPath: outTarget,
+                });
+                const actualPath = meta?.path && fs.existsSync(meta.path) ? meta.path : outTarget;
+                if (!fs.existsSync(actualPath)) throw new Error("未找到输出图片文件");
+                const actualFileName = path.basename(actualPath);
+                appendGeminiLedgerEntry({
+                  timestamp: new Date().toISOString(),
+                  month: getCurrentMonthStr(),
+                  kind: "image",
+                  mode: "standard",
+                  model: item.model,
+                  size: item.size,
+                  aspect_ratio: "16:9",
+                  num_inputs: item.useRefs.length,
+                  cost_usd: estCost,
+                  output_path: actualPath,
+                  response_id: meta?.response_id || "",
+                  prompt_preview: `${item.segTitle} 镜${item.shotNo}: ${String(item.shotTitle || item.prompt || "").slice(0, 60)}`,
+                });
+                saveGeminiShotToDraft(item, actualFileName, item.model);
+                geminiQueueState.completedCount++;
+                ok = true;
+                break;
+              } catch (err) {
+                lastErr = err?.message || String(err);
+                if (/429|RESOURCE_EXHAUSTED|503|UNAVAILABLE|quota/i.test(lastErr) && attempt < 2) {
+                  await sleepMs(3000 * (attempt + 1));
+                  continue;
+                }
+                if (attempt < 1) await sleepMs(1500);
+              }
+            }
+          } finally {
+            geminiActiveKeys.delete(item.key);
+            geminiActiveShotKeys.delete(item.shotKey);
+          }
+
+          if (!ok && !geminiQueueState.cancelled) {
+            geminiQueueState.failedShots.push({ segTitle: item.segTitle, shotNo: item.shotNo, error: lastErr });
+            geminiQueueState.failedCount = geminiQueueState.failedShots.length;
+          }
+          geminiQueueState.updatedAt = new Date().toISOString();
+          syncGeminiStatusToFile(item.frameReqFile);
+          if (geminiQueue.length > 0 && !geminiQueueState.cancelled) await sleepMs(350);
+        }
+      } finally {
+        geminiWorkersRunning--;
+        if (geminiWorkersRunning === 0 && (geminiQueue.length === 0 || geminiQueueState.cancelled)) {
+          geminiQueueState.state = geminiQueueState.cancelled ? "cancelled" : "done";
+          geminiQueueState.completedAt = new Date().toISOString();
+          geminiQueueState.updatedAt = geminiQueueState.completedAt;
+          if (geminiQueueState.cancelled) {
+            geminiQueue.length = 0;
+            geminiActiveKeys.clear();
+            geminiActiveShotKeys.clear();
+          }
+        }
+      }
+    })();
+  }
+}
+
+const FFMPEG_BIN = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "ffmpeg"].find((p) => {
+  if (p === "ffmpeg") return true;
+  return fs.existsSync(p);
+});
+
+const EDGE_TTS_CANDIDATES = [
+  path.join(os.homedir(), ".local/bin/edge-tts"),
+  "/opt/homebrew/bin/edge-tts",
+  "/usr/local/bin/edge-tts",
+];
+function getEdgeTtsBin() {
+  for (const p of EDGE_TTS_CANDIDATES) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+const NEURAL_VOICES = [
+  { id: "zh-CN-XiaoyiNeural", label: "晓伊 · 清冷知性女声（女主推荐）", gender: "female" },
+  { id: "zh-CN-XiaoxiaoNeural", label: "晓晓 · 温柔清澈女声（女配/通用）", gender: "female" },
+  { id: "zh-TW-HsiaoChenNeural", label: "晓臻 · 温柔偶像剧女声（韩剧/台剧风）", gender: "female" },
+  { id: "zh-TW-HsiaoYuNeural", label: "晓雨 · 清甜灵动女声（助理/甜系）", gender: "female" },
+  { id: "zh-CN-YunxiNeural", label: "云希 · 清朗年轻男声（顶流/少年）", gender: "male" },
+  { id: "zh-TW-YunJheNeural", label: "云哲 · 温柔暖男声线（韩剧男二风）", gender: "male" },
+  { id: "zh-CN-YunjianNeural", label: "云健 · 沉稳醇厚男声（门卫/大叔/反派）", gender: "male" },
+  { id: "zh-CN-YunyangNeural", label: "云扬 · 干练精英男声（职场/旁白）", gender: "male" },
+  { id: "zh-CN-YunxiaNeural", label: "云夏 · 清脆童声/系统音（系统音轨推荐）", gender: "child" },
+  { id: "zh-CN-liaoning-XiaobeiNeural", label: "晓北 · 爽朗带感女声（东北喜剧腔）", gender: "female" },
+  { id: "zh-CN-shaanxi-XiaoniNeural", label: "晓妮 · 自然特色女声（方言配角）", gender: "female" },
+  { id: "zh-HK-HiuGaaiNeural", label: "晓佳 · 港风温柔女声（粤语）", gender: "female" },
+  { id: "zh-HK-HiuMaanNeural", label: "晓曼 · 港风干练女声（粤语）", gender: "female" },
+  { id: "zh-HK-WanLungNeural", label: "云龙 · 港风沉稳男声（粤语）", gender: "male" },
+];
+
+function resolveNeuralVoice(speaker = "", tone = "", voiceOverride = "", rateOverride = "", pitchOverride = "") {
+  const sp = String(speaker || "").trim();
+  const tn = String(tone || "").trim();
+  let voice = voiceOverride || "";
+  let rate = rateOverride || "";
+  let pitch = pitchOverride || "";
+
+  if (!voice) {
+    if (/系统|音轨|电子|童声|AI|提示/.test(`${sp} ${tn}`)) {
+      voice = "zh-CN-YunxiaNeural";
+      if (!pitch) pitch = "+10Hz";
+      if (!rate) rate = "+4%";
+    } else if (/老|门卫|叔|爷|爸|金主|老板|保安|大叔|反派|经理/.test(sp)) {
+      voice = "zh-CN-YunjianNeural";
+      if (!pitch) pitch = "-4Hz";
+      if (!rate) rate = "+4%";
+    } else if (/胡浩|男|哥|弟|少|警|医|导/.test(sp)) {
+      voice = "zh-CN-YunxiNeural";
+      if (!rate) rate = "+4%";
+    } else if (/夜长晴/.test(sp)) {
+      voice = "zh-CN-XiaoyiNeural";
+      if (!pitch) pitch = "-2Hz";
+      if (!rate) rate = "+2%";
+    } else if (/宋|戴|姐|妈|助理|女|妹|闺/.test(sp)) {
+      voice = "zh-CN-XiaoxiaoNeural";
+      if (!rate) rate = "+4%";
+    } else {
+      voice = "zh-CN-XiaoyiNeural";
+      if (!rate) rate = "+2%";
+    }
+  }
+
+  // Subtle tone adaptation when user didn't force rate/pitch
+  if (!rate) {
+    if (/急|气急败坏|快|连珠/.test(tn)) rate = "+12%";
+    else if (/慢|低缓|沉静|轻缓/.test(tn)) rate = "-4%";
+    else rate = "+4%";
+  }
+  if (!pitch) {
+    if (/冷|反讽|压低|低声|阴沉/.test(tn)) pitch = "-3Hz";
+    else if (/清脆|稚嫩|童/.test(tn)) pitch = "+10Hz";
+    else pitch = "+0Hz";
+  }
+
+  return { voice, rate, pitch };
+}
+
+function synthesizeEdgeTts({ text, voice, rate = "+0%", pitch = "+0Hz" }) {
+  return new Promise((resolve, reject) => {
+    const bin = getEdgeTtsBin();
+    if (!bin) return reject(new Error("未检测到 edge-tts，请稍后重试"));
+    const cleanText = String(text || "").trim();
+    if (!cleanText) return reject(new Error("空台词"));
+
+    const hash = crypto
+      .createHash("sha1")
+      .update(`${voice}|${rate}|${pitch}|${cleanText}`)
+      .digest("hex")
+      .slice(0, 20);
+    const fileName = `tts_${hash}.mp3`;
+    const outPath = path.join(SUBDIRS.tts, fileName);
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 256) {
+      return resolve({
+        url: `/api/review-media/tts/${fileName}`,
+        fileName,
+        voice,
+        rate,
+        pitch,
+        cached: true,
+      });
+    }
+
+    const args = [
+      "--voice",
+      voice,
+      `--rate=${rate}`,
+      `--pitch=${pitch}`,
+      "--text",
+      cleanText,
+      "--write-media",
+      outPath,
+    ];
+    execFile(bin, args, { timeout: 25000 }, (err, _stdout, stderr) => {
+      if (err || !fs.existsSync(outPath) || fs.statSync(outPath).size < 128) {
+        try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
+        return reject(new Error(stderr || err?.message || "edge-tts 合成失败"));
+      }
+      resolve({
+        url: `/api/review-media/tts/${fileName}`,
+        fileName,
+        voice,
+        rate,
+        pitch,
+        cached: false,
+      });
+    });
+  });
+}
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".m4v": "video/x-m4v",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".ogg": "audio/ogg",
+  ".flac": "audio/flac",
+  ".svg": "image/svg+xml",
+};
+
+function safeId(str) {
+  return String(str || "default")
+    .replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]/g, "_")
+    .slice(0, 80);
+}
+
+function sendJson(res, status, obj) {
+  const buf = Buffer.from(JSON.stringify(obj), "utf8");
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": buf.length,
+    "Cache-Control": "no-store",
+  });
+  res.end(buf);
+}
+
+function readJsonBody(req, maxBytes = 25 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (c) => {
+      total += c.length;
+      if (total > maxBytes) {
+        reject(new Error("请求体过大"));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+      } catch (e) {
+        reject(new Error("无效 JSON 数据"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function saveRawUpload(req, targetPath, maxBytes = 500 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const ws = fs.createWriteStream(targetPath);
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        ws.destroy();
+        try { fs.unlinkSync(targetPath); } catch {}
+        reject(new Error("上传文件超过 500MB 限制"));
+        req.destroy();
+        return;
+      }
+      ws.write(chunk);
+    });
+    req.on("end", () => {
+      ws.end(() => resolve(total));
+    });
+    req.on("error", (err) => {
+      ws.destroy();
+      try { fs.unlinkSync(targetPath); } catch {}
+      reject(err);
+    });
+  });
+}
+
+function streamMediaFile(req, res, filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.writeHead(404);
+    res.end("Not found");
+    return;
+  }
+  const stat = fs.statSync(filePath);
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = MIME[ext] || "application/octet-stream";
+  const range = req.headers.range;
+
+  if (range) {
+    const m = range.match(/bytes=(\d+)-(\d*)/);
+    if (!m) {
+      res.writeHead(416);
+      res.end();
+      return;
+    }
+    const start = Number(m[1]);
+    const end = m[2] ? Math.min(Number(m[2]), stat.size - 1) : stat.size - 1;
+    if (start >= stat.size || end < start) {
+      res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, {
+      "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+      "Accept-Ranges": "bytes",
+      "Content-Length": end - start + 1,
+      "Content-Type": contentType,
+      "Cache-Control": "no-cache",
+    });
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+  } else {
+    res.writeHead(200, {
+      "Content-Length": stat.size,
+      "Content-Type": contentType,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "no-cache",
+    });
+    fs.createReadStream(filePath).pipe(res);
+  }
+}
+
+function getDraftPath(dramaId) {
+  return path.join(SUBDIRS.drafts, `${safeId(dramaId)}.json`);
+}
+
+function getAiStatusPath(dramaId) {
+  return path.join(SUBDIRS.drafts, `${safeId(dramaId)}__ai_status.json`);
+}
+
+function loadAiStatus(dramaId) {
+  const p = getAiStatusPath(dramaId);
+  if (fs.existsSync(p)) {
+    try {
+      return JSON.parse(fs.readFileSync(p, "utf8"));
+    } catch {}
+  }
+  return {
+    dramaId,
+    state: "idle", // idle | queued | processing | done
+    stage: "",
+    message: "",
+    targetAnnIds: [],
+    startedAt: null,
+    updatedAt: null,
+  };
+}
+
+function saveAiStatus(dramaId, statusObj) {
+  const p = getAiStatusPath(dramaId);
+  const next = {
+    ...loadAiStatus(dramaId),
+    ...statusObj,
+    dramaId,
+    updatedAt: new Date().toISOString(),
+  };
+  const tmp = `${p}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf8");
+  fs.renameSync(tmp, p);
+  return next;
+}
+
+function loadDraft(dramaId) {
+  const p = getDraftPath(dramaId);
+  if (fs.existsSync(p)) {
+    try {
+      return JSON.parse(fs.readFileSync(p, "utf8"));
+    } catch {}
+  }
+  return {
+    dramaId,
+    updatedAt: null,
+    segmentState: {},
+    referenceLibrary: [],
+    annotations: [],
+    positives: [],
+    exportCount: 0,
+  };
+}
+
+function saveDraft(dramaId, draftObj) {
+  const p = getDraftPath(dramaId);
+  draftObj.updatedAt = new Date().toISOString();
+  const tmp = `${p}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(draftObj, null, 2), "utf8");
+  fs.renameSync(tmp, p);
+  return draftObj;
+}
+
+function trimWithFfmpeg(inputPath, outputPath, startSec, endSec) {
+  return new Promise((resolve, reject) => {
+    const duration = Math.max(0.5, Number(endSec) - Number(startSec));
+    const args = [
+      "-y",
+      "-ss",
+      String(Math.max(0, Number(startSec)).toFixed(2)),
+      "-i",
+      inputPath,
+      "-t",
+      String(duration.toFixed(2)),
+      "-c:v",
+      "libx264",
+      "-preset",
+      "veryfast",
+      "-crf",
+      "23",
+      "-c:a",
+      "aac",
+      "-movflags",
+      "+faststart",
+      outputPath,
+    ];
+    execFile(FFMPEG_BIN, args, { timeout: 60000 }, (err) => {
+      if (err) reject(err);
+      else resolve(outputPath);
+    });
+  });
+}
+
+function formatSec(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const mins = Math.floor(s / 60);
+  const rem = (s % 60).toFixed(1).padStart(4, "0");
+  return `${String(mins).padStart(2, "0")}:${rem}`;
+}
+
+function buildReviewPackMarkdown({ drama, docName, draft, roundNo }) {
+  const segById = new Map();
+  for (const v of drama.videos || []) segById.set(v.id, v);
+
+  const targetVideos = docName
+    ? (drama.videos || []).filter((v) => v.docName === docName)
+    : drama.videos || [];
+  const targetIds = new Set(targetVideos.map((v) => v.id));
+
+  const anns = (draft.annotations || []).filter((a) => !docName || targetIds.has(a.videoId));
+  const posList = (draft.positives || []).filter((p) => !docName || targetIds.has(p.videoId));
+
+  const lines = [];
+  lines.push(`# 导演对标审片包 · ${drama.name}（${docName || "全剧"} · 第 ${roundNo} 轮）`);
+  lines.push("");
+  lines.push(`> 生成时间：${new Date().toLocaleString("zh-CN", { hour12: false })}`);
+  lines.push(`> **AI 强制执行协议（Echo-Check 双轨校准 + 审片台可视化回写）**：`);
+  lines.push(`> 1. 先直接读取下文中附带的**现片视频 / 参考样片切片 / 三色语义标注截帧图**（图例：🔴红笔=问题要改｜🟡黄箭头=运镜与动作方向｜🟢绿框=保留别动），并在回复首段**点名核验画面真实细节**；`);
+  lines.push(`> 2. **不要直接覆写正式剧本和分镜**，先按每条改进点的**「剧本联动红线」**（\`仅改分镜·不动剧本\` / \`允许微调剧本配合\` / \`先改剧本再改分镜\`）输出《具象视听反译与平衡对照表》；`);
+  lines.push(`> 3. 若包含 \`✂️ 锁前重后\` 或 \`🔒 锁镜保留\`，严禁改动锁定镜头及后续整集段号；\`[🎲 纯重抽]\` 条目只列重抽提醒，不改提示词；`);
+  lines.push(`> 4. **实时回写审片台右按钮**：处理期间可通过 \`POST /api/ai-status/${encodeURIComponent(drama.id)}\` 推送进度，处理完通过 \`POST /api/ai-response/${encodeURIComponent(drama.id)}\` 回写每条改进点的 \`aiResponse\`（含理解戏眼、读图核验、新旧运镜/动作/台词/秒数对照，及按需生成的单镜新分镜图路径），审片台会自动停止转动并点亮「👉 右按钮」供导演可视化验收；`);
+  lines.push(`> 5. 导演拍板确认后，按「上游优先（剧本→资产→分镜）」落盘并重跑质检，且将标有 \`★ 沉淀品味库\` 与 \`👍 黄金正例\` 的条目分别回写至 \`rules_and_guides/taste_script.md\` 与 \`rules_and_guides/taste_storyboard.md\`。`);
+  lines.push("");
+
+  // 1. P0 Summary
+  const p0s = anns.filter((a) => a.p0);
+  lines.push(`## 一、 🔥 P0 核心必改总览（共 ${p0s.length} 条）`);
+  if (!p0s.length) {
+    lines.push("- （本轮未标记特殊 P0，按常规优先级逐条处理）");
+  } else {
+    p0s.forEach((a, idx) => {
+      const v = segById.get(a.videoId);
+      const segLabel = v ? `${v.title}` : a.videoId;
+      lines.push(
+        `${idx + 1}. **[${a.track}] ${segLabel}${a.shotNo ? ` · 镜${a.shotNo}` : ""}**（${a.timeLabel || ""}）：${a.note || "（见截图）"}${a.tags?.length ? ` 〔标签：${a.tags.join(" / ")}〕` : ""}`
+      );
+    });
+  }
+  lines.push("");
+
+  // 2. Reference Reel & Director Vision per segment
+  lines.push(`## 二、 参考样片对标与导演阐述区`);
+  let hasRef = false;
+  for (const v of targetVideos) {
+    const st = (draft.segmentState || {})[v.id] || {};
+    const hasVision = Boolean((st.directorVision || "").trim());
+    const refObj = (draft.referenceLibrary || []).find((r) => r.id === st.activeRefId);
+    const hasDurOverrides = st.shotDurationOverrides && Object.keys(st.shotDurationOverrides).length > 0;
+    const hasLockedShots = Array.isArray(st.lockedShots) && st.lockedShots.length > 0;
+    if (!hasVision && !refObj && !st.patch?.enabled && !st.bgm?.url && !hasDurOverrides && !hasLockedShots) continue;
+    hasRef = true;
+    lines.push(`### ${v.title}（${v.duration}秒 · 状态：${st.status || "待审"}）`);
+    // Active rendered video path for AI direct viewing
+    const uploadedVid = st.uploadedVideos?.[0];
+    const moyuwanVid = v.moyuwanVideos?.find((m) => m.id === v.activeMoyuwanVideoId) || v.moyuwanVideos?.[0];
+    if (uploadedVid?.absPath) {
+      lines.push(`- **当前默认成片视频（本地上传接管）**：\`${uploadedVid.absPath}\``);
+    } else if (moyuwanVid?.id) {
+      const mp = resolveMoyuwanMediaPath(moyuwanVid.id);
+      if (mp) lines.push(`- **当前默认成片视频（墨鱼丸）**：\`${mp}\``);
+    }
+    if (st.storyboardImages?.length) {
+      lines.push(`- **分镜初审图**：${st.storyboardImages.map((img) => `\`${img.absPath}\``).join("、")}`);
+    }
+    if (refObj) {
+      const refPath = st.trimmedRefPath || refObj.absPath;
+      lines.push(`- **参考样片**：${refObj.name} → \`${refPath}\``);
+      if (st.refIn != null && st.refOut != null && st.refOut > st.refIn) {
+        lines.push(`- **框选精华区间**：\`${formatSec(st.refIn)} ~ ${formatSec(st.refOut)}\`${st.trimmedRefPath ? "（已自动切出精华小段）" : ""}`);
+      }
+      if (st.extractDims?.length) {
+        lines.push(`- **指定提取维度（只吸这些，绝不抄原片剧情与造型）**：${st.extractDims.join("、")}`);
+      }
+    }
+    if (hasVision) {
+      lines.push(`- **导演阐述（想要的感觉）**：${st.directorVision.trim()}`);
+    }
+    if (st.bgm?.url) {
+      lines.push(`- **🎵 BGM 音乐轨与节奏打点**：${st.bgm.name}（起播偏移 \`${formatSec(st.bgm.offsetSec || 0)}\`）`);
+      if (st.bgm.beats?.length) {
+        lines.push(`  - **关键音乐踩点（切镜/爆点请优先对齐这些秒数）**：${st.bgm.beats.map((b) => `\`${formatSec(b)}\``).join("、")}`);
+      }
+    }
+    if (st.lockedShots?.length) {
+      lines.push(`- **🔒 导演绿标锁定保留的镜头（严禁改动）**：${st.lockedShots.map((n) => `镜${n}`).join("、")}`);
+    }
+    if (st.shotDurationOverrides && Object.keys(st.shotDurationOverrides).length) {
+      const pairs = Object.entries(st.shotDurationOverrides).map(([shotNo, dur]) => {
+        const orig = (v.shots || []).find((s) => String(s.shotNo) === String(shotNo))?.duration;
+        return `镜${shotNo}（原 ${orig ?? "?"}s → 导演试调目标 **${dur}s**）`;
+      });
+      lines.push(`- **⏱️ 导演在时间线上试调后的理想镜头节奏**：${pairs.join("、")}`);
+    }
+    const editedSymbols = Object.entries(st.aiShotOverrides || {}).filter(([, ov]) => ov?.symbols?.userEdited);
+    if (editedSymbols.length) {
+      lines.push(`- **📐 导演在画面上直接拖拽微调过的分镜符号坐标（1600×900 基准）**：`);
+      for (const [sNo, ov] of editedSymbols) {
+        lines.push(`  - 镜${sNo}：\`${JSON.stringify(ov.symbols)}\``);
+      }
+    }
+    if (st.patch?.enabled) {
+      const keepSec = Number(st.patch.cutSec || 0);
+      const patchSec = Math.max(4, Math.round(Math.max(0, (v.duration || 20) - keepSec)));
+      const savedPct = v.duration ? Math.round((keepSec / v.duration) * 100) : 0;
+      lines.push(`- **✂️ 锁前重后省积分补拍指令**：`);
+      lines.push(`  - 锁定保留前半段：\`00:00.0 ~ ${formatSec(keepSec)}\`（切点前镜头保持原样不动，预计节省约 **${savedPct}%** 积分）；`);
+      lines.push(`  - 仅重做后半段补丁：约 **${patchSec} 秒**（严格不重排后续整集段号）；`);
+      lines.push(`  - 接缝模式：**${st.patch.mode === "tail" ? "🔗 垫尾帧无缝续生" : "✂️ 硬切反打独立补拍"}**；`);
+      if (st.patch.tailFramePath) {
+        lines.push(`  - 切点尾帧参考图：\`${st.patch.tailFramePath}\``);
+      }
+    }
+    lines.push("");
+  }
+  if (!hasRef) {
+    lines.push("- （本轮未附加参考样片或锁前重后补拍指令）\n");
+  }
+
+  // 3. Four-track categorized annotations
+  const tracks = [
+    { key: "剧本", title: "三、 ① 剧本层面改进点（故事 / 台词 / 人设 / 结构）" },
+    { key: "分镜", title: "四、 ② 分镜设计改进点（景别 / 运镜 / 节奏 / 光影 / 表演）" },
+    { key: "资产底图", title: "五、 ③ 资产底图改进点（角色图 / 场景图 / 道具图源头修正）" },
+    { key: "纯重抽", title: "六、 ④ 🎲 纯抽卡重摇清单（词没错，无需 AI 改稿，仅墨鱼丸重抽）" },
+  ];
+
+  for (const t of tracks) {
+    const list = anns.filter((a) => a.track === t.key);
+    lines.push(`## ${t.title}（共 ${list.length} 条）`);
+    if (!list.length) {
+      lines.push("- （无）\n");
+      continue;
+    }
+    list.forEach((a, idx) => {
+      const v = segById.get(a.videoId);
+      const segLabel = v ? v.title : a.videoId;
+      const flags = [];
+      if (a.p0) flags.push("🔥P0必改");
+      if (a.saveToTaste) flags.push("★沉淀进品味库");
+      if (a.wantPreviewImage) flags.push("🎨请求生成单镜改后分镜图");
+      if (a.mode === "storyboard") flags.push("🖼️分镜图初审");
+      const scopeMap = {
+        storyboard_only: "🟢仅改分镜·剧本一字不动",
+        allow_micro_script: "🟡分镜为主·允许微调剧本",
+        rewrite_script_first: "🔴先改剧本再重排分镜",
+      };
+      if (a.scriptScope && scopeMap[a.scriptScope]) flags.push(scopeMap[a.scriptScope]);
+      const flagStr = flags.length ? ` 【${flags.join("｜")}】` : "";
+      lines.push(
+        `${idx + 1}. **${segLabel}${a.shotNo ? ` · 镜${a.shotNo}` : ""}${a.assetName ? ` · 资产「${a.assetName}」` : ""}**${a.timeLabel ? `（${a.timeLabel}）` : ""}${flagStr} \`[annId:${a.id}]\``
+      );
+      if (a.tags?.length) lines.push(`   - 快捷问题标签：${a.tags.join("、")}`);
+      if (a.note) lines.push(`   - 导演意见：${a.note}`);
+      if (a.frameAbsPath) lines.push(`   - 三色涂鸦标注截帧图：\`${a.frameAbsPath}\``);
+      if (a.targetDialogue) lines.push(`   - 关联原台词：${a.targetDialogue}`);
+    });
+    lines.push("");
+  }
+
+  // 4. Golden Positives
+  lines.push(`## 七、 👍 黄金正例收藏（写入品味库正向配方，共 ${posList.length} 条）`);
+  if (!posList.length) {
+    lines.push("- （无）\n");
+  } else {
+    posList.forEach((p, idx) => {
+      const v = segById.get(p.videoId);
+      lines.push(`${idx + 1}. **${v ? v.title : p.videoId}${p.shotNo ? ` · 镜${p.shotNo}` : ""}**（${p.timeLabel || ""}）：${p.note || "导演点赞高光画面"}`);
+      if (p.frameAbsPath) lines.push(`   - 正例截帧：\`${p.frameAbsPath}\``);
+    });
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}
+
+const VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".m4v"]);
+const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+const AUDIO_EXTS = new Set([".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"]);
+const recentFileRegistry = new Map(); // token -> { absPath, name, kind, ext, sourceDir, mtimeMs, bytes }
+
+function scanRecentLocalMedia(limit = 36) {
+  const dirs = [
+    { label: "下载", dir: path.join(os.homedir(), "Downloads") },
+    { label: "桌面", dir: path.join(os.homedir(), "Desktop") },
+  ];
+  const items = [];
+  for (const entry of dirs) {
+    if (!fs.existsSync(entry.dir)) continue;
+    let names = [];
+    try {
+      names = fs.readdirSync(entry.dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (name.startsWith(".")) continue;
+      const ext = path.extname(name).toLowerCase();
+      const isVid = VIDEO_EXTS.has(ext);
+      const isImg = IMAGE_EXTS.has(ext);
+      const isAud = AUDIO_EXTS.has(ext);
+      if (!isVid && !isImg && !isAud) continue;
+      const absPath = path.join(entry.dir, name);
+      try {
+        const st = fs.statSync(absPath);
+        if (!st.isFile()) continue;
+        const token = crypto.createHash("sha1").update(absPath).digest("hex").slice(0, 16);
+        const rec = {
+          token,
+          name,
+          kind: isVid ? "video" : isImg ? "image" : "audio",
+          ext,
+          sourceDir: entry.label,
+          absPath,
+          mtimeMs: st.mtimeMs,
+          bytes: st.size,
+          previewUrl: `/api/recent-media/${token}`,
+        };
+        recentFileRegistry.set(token, rec);
+        items.push(rec);
+      } catch {
+        // ignore unreadable entries
+      }
+    }
+  }
+  items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return items.slice(0, limit).map(({ absPath, ...pub }) => pub);
+}
+
+function listContentSnapshots(dramaId) {
+  const dir = path.join(SUBDIRS.snapshots, safeId(dramaId));
+  if (!fs.existsSync(dir)) return [];
+  const files = fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .sort((a, b) => b.localeCompare(a));
+  const out = [];
+  for (const f of files) {
+    try {
+      const obj = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+      out.push({
+        id: obj.id,
+        label: obj.label,
+        note: obj.note || "",
+        createdAt: obj.createdAt,
+        docName: obj.docName || "",
+        scriptFileName: obj.scriptFileName || "",
+        annotationCount: (obj.draft?.annotations || []).length,
+      });
+    } catch {}
+  }
+  return out;
+}
+
+async function createContentSnapshot(dramaId, docName, note = "") {
+  const drama = await loadDramaData(dramaId);
+  const draft = loadDraft(dramaId);
+  const dir = path.join(SUBDIRS.snapshots, safeId(dramaId));
+  fs.mkdirSync(dir, { recursive: true });
+
+  const id = `snap_${Date.now()}`;
+  const existing = listContentSnapshots(dramaId);
+  const label = `内容 v${existing.length + 1}`;
+  let storyboardText = null;
+  let scriptFileName = null;
+  let scriptText = null;
+
+  if (docName) {
+    const sbPath = path.join(getWs().storyboardDir, path.basename(docName));
+    if (fs.existsSync(sbPath)) storyboardText = fs.readFileSync(sbPath, "utf8");
+    const firstVid = (drama.videos || []).find((v) => v.docName === docName);
+    if (firstVid?.scriptFileName) {
+      scriptFileName = firstVid.scriptFileName;
+      const scPath = path.join(getWs().scriptDir, path.basename(scriptFileName));
+      if (fs.existsSync(scPath)) scriptText = fs.readFileSync(scPath, "utf8");
+    }
+  }
+
+  const record = {
+    id,
+    label,
+    note: note || "手动保存剧目内容快照",
+    createdAt: new Date().toISOString(),
+    dramaId,
+    docName: docName || "",
+    scriptFileName: scriptFileName || "",
+    draft,
+    storyboardText,
+    scriptText,
+  };
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(record, null, 2), "utf8");
+  return record;
+}
+
+async function rollbackContentSnapshot(dramaId, snapId) {
+  const dir = path.join(SUBDIRS.snapshots, safeId(dramaId));
+  const snapFile = path.join(dir, `${path.basename(snapId)}.json`);
+  if (!fs.existsSync(snapFile)) throw new Error(`找不到内容快照: ${snapId}`);
+  const snap = JSON.parse(fs.readFileSync(snapFile, "utf8"));
+
+  // Safety backup before restoring
+  await createContentSnapshot(dramaId, snap.docName, `回滚至 ${snap.label} 前的自动安全备份`);
+
+  if (snap.draft) saveDraft(dramaId, snap.draft);
+  if (snap.docName && typeof snap.storyboardText === "string") {
+    fs.writeFileSync(path.join(getWs().storyboardDir, path.basename(snap.docName)), snap.storyboardText, "utf8");
+  }
+  if (snap.scriptFileName && typeof snap.scriptText === "string") {
+    fs.writeFileSync(path.join(getWs().scriptDir, path.basename(snap.scriptFileName)), snap.scriptText, "utf8");
+  }
+  return snap;
+}
+
+const server = http.createServer((req, res) => {
+  const urlObj = new URL(req.url, `http://${HOST}:${PORT}`);
+  let refererWs = "";
+  if (req.headers.referer) {
+    try {
+      refererWs = new URL(req.headers.referer).searchParams.get("ws") || "";
+    } catch {}
+  }
+  const wsParam = String(req.headers["x-workspace"] || urlObj.searchParams.get("ws") || refererWs || "default").trim();
+  runWithWorkspace(wsParam, async () => {
+    try {
+      const pathname = decodeURIComponent(urlObj.pathname);
+      const ws = getWs();
+
+      // -1. Multi-Workspace & Global Power Bin API
+      if (pathname === "/api/workspaces" && req.method === "GET") {
+        sendJson(res, 200, {
+          ok: true,
+          port: PORT,
+          current: {
+            id: ws.id,
+            name: ws.name,
+            root: ws.root,
+            color: ws.color,
+            moyuwanDramaId: ws.moyuwanDramaId,
+            moyuwanDramaName: ws.moyuwanDramaName,
+            activeMarksFile: ws.activeMarksFile,
+            stylePreset: ws.stylePreset || "",
+            styleName: ws.styleName || "",
+            styleHint: ws.styleHint || "",
+            quickTags: ws.quickTags || null,
+            isDefault: Boolean(ws.isDefault),
+          },
+          workspaces: listWorkspaces(),
+        });
+        return;
+      }
+
+      if (pathname === "/api/workspaces" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const created = createOrRegisterWorkspace(body || {});
+        sendJson(res, 200, { ok: true, workspace: created, workspaces: listWorkspaces() });
+        return;
+      }
+
+      if (pathname.startsWith("/api/workspaces/") && req.method === "DELETE") {
+        const targetId = pathname.slice("/api/workspaces/".length);
+        const out = removeWorkspaceRegistration(targetId);
+        sendJson(res, 200, { ok: true, ...out, workspaces: listWorkspaces() });
+        return;
+      }
+
+      if (pathname === "/api/shared-media" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, files: listSharedPowerBinMedia() });
+        return;
+      }
+
+      // -0.5 Moyuwan Live Bridge Proxy (server-side token auth — never leaks token into URL; works in both Electron & Chrome)
+      if ((pathname === "/api/moyuwan/push-staging" || pathname === "/api/moyuwan/open-popout") && req.method === "POST") {
+        const body = (await readJsonBody(req)) || {};
+        const bridgePath = "/Users/zhishu/Desktop/墨鱼丸工作台.app/Contents/Resources/app/data/.runtime-bridge.json";
+        let bridge = null;
+        try {
+          if (fs.existsSync(bridgePath)) {
+            const raw = JSON.parse(fs.readFileSync(bridgePath, "utf8"));
+            if (raw?.port && raw?.token && raw?.pid) {
+              process.kill(Number(raw.pid), 0);
+              bridge = raw;
+            }
+          }
+        } catch {
+          bridge = null;
+        }
+        if (pathname === "/api/moyuwan/open-popout") {
+          if (!bridge) {
+            sendJson(res, 503, { ok: false, error: "墨鱼丸工作台未运行或事务桥未就绪" });
+            return;
+          }
+          const resp = await fetch(`http://127.0.0.1:${bridge.port}/window/popout`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Bridge-Token": bridge.token },
+            body: JSON.stringify(body),
+          });
+          sendJson(res, resp.status, await resp.json());
+          return;
+        }
+        const targetDramaId = body.dramaId || ws.moyuwanDramaId || "";
+        if (!targetDramaId) {
+          sendJson(res, 400, { ok: false, error: "当前工作区尚未绑定墨鱼丸剧目，请先选择或绑定目标剧目" });
+          return;
+        }
+        if (bridge) {
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 1500);
+            const resp = await fetch(`http://127.0.0.1:${bridge.port}/staging/push`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Bridge-Token": bridge.token },
+              body: JSON.stringify({
+                dramaId: targetDramaId,
+                workspaceDir: ws.root,
+                storyboards: body.storyboards || [],
+                assetFiles: body.assetFiles || [],
+                sourceLabel: body.sourceLabel || `审片台推送 (${ws.name || ws.id})`,
+              }),
+              signal: ctrl.signal,
+            });
+            clearTimeout(timer);
+            sendJson(res, resp.status, await resp.json());
+            return;
+          } catch {}
+        }
+        // Offline / busy fallback: drop pending_staging.json so Moyuwan absorbs it automatically on startup
+        const revDir = path.join(
+          "/Users/zhishu/Desktop/墨鱼丸工作台.app/Contents/Resources/app/data/dramas",
+          targetDramaId,
+          "revisions"
+        );
+        fs.mkdirSync(revDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(revDir, "pending_staging.json"),
+          JSON.stringify(
+            {
+              dramaId: targetDramaId,
+              workspaceDir: ws.root,
+              storyboards: body.storyboards || [],
+              assetFiles: body.assetFiles || [],
+              sourceLabel: `审片台离线暂存 (${ws.name || ws.id})`,
+              createdAt: new Date().toISOString(),
+            },
+            null,
+            2
+          ),
+          "utf8"
+        );
+        sendJson(res, 200, {
+          ok: true,
+          offlineQueued: true,
+          message: "墨鱼丸当前未运行，已暂存至离线候选队列，下次打开墨鱼丸时自动入轨。",
+        });
+        return;
+      }
+
+    // 0. Versioning & Rollback API
+    if (pathname === "/api/versions" && req.method === "GET") {
+      const dramaId = urlObj.searchParams.get("dramaId") || "";
+      const toolManifest = loadToolManifest();
+      sendJson(res, 200, {
+        ok: true,
+        toolVersion: getCurrentToolVersion(),
+        toolVersions: toolManifest.versions || [],
+        contentSnapshots: dramaId ? listContentSnapshots(dramaId) : [],
+      });
+      return;
+    }
+
+    if (pathname === "/api/versions/tool-snapshot" && req.method === "POST") {
+      const { version, note } = await readJsonBody(req);
+      const entry = createToolSnapshot(version, note);
+      sendJson(res, 200, { ok: true, entry });
+      return;
+    }
+
+    if (pathname === "/api/versions/tool-rollback" && req.method === "POST") {
+      const { version } = await readJsonBody(req);
+      const result = rollbackToolVersion(version);
+      sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
+    if (pathname === "/api/versions/content-snapshot" && req.method === "POST") {
+      const { dramaId, docName, note } = await readJsonBody(req);
+      const rec = await createContentSnapshot(dramaId, docName, note);
+      sendJson(res, 200, { ok: true, snapshot: { id: rec.id, label: rec.label, createdAt: rec.createdAt } });
+      return;
+    }
+
+    if (pathname === "/api/versions/content-rollback" && req.method === "POST") {
+      const { dramaId, snapId } = await readJsonBody(req);
+      const rec = await rollbackContentSnapshot(dramaId, snapId);
+      sendJson(res, 200, { ok: true, restoredLabel: rec.label });
+      return;
+    }
+
+    // 1. API Routes
+    if (pathname === "/api/recent-files" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, items: scanRecentLocalMedia(30) });
+      return;
+    }
+
+    if (pathname.startsWith("/api/recent-media/") && req.method === "GET") {
+      const token = pathname.slice("/api/recent-media/".length);
+      const rec = recentFileRegistry.get(token);
+      if (!rec) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      streamMediaFile(req, res, rec.absPath);
+      return;
+    }
+
+    if (pathname === "/api/import-recent" && req.method === "POST") {
+      const { token, target, dramaId = "default", videoId = "seg" } = await readJsonBody(req);
+      const rec = recentFileRegistry.get(token);
+      if (!rec || !fs.existsSync(rec.absPath)) {
+        sendJson(res, 404, { ok: false, error: "文件不存在或已移动，请刷新最近文件列表" });
+        return;
+      }
+      if (target === "video") {
+        const savedName = `${safeId(dramaId)}__${safeId(videoId)}__${Date.now()}${rec.ext}`;
+        const absPath = path.join(SUBDIRS.media, savedName);
+        fs.copyFileSync(rec.absPath, absPath);
+        sendJson(res, 200, {
+          ok: true,
+          file: {
+            id: savedName,
+            name: rec.name,
+            url: `/api/review-media/media/${encodeURIComponent(savedName)}`,
+            absPath,
+            bytes: rec.bytes,
+            uploadedAt: new Date().toISOString(),
+            source: "local-upload",
+          },
+        });
+        return;
+      }
+      if (target === "storyboard") {
+        const savedName = `${safeId(dramaId)}__${safeId(videoId)}__sb_${Date.now()}_${crypto.randomBytes(2).toString("hex")}${rec.ext}`;
+        const absPath = path.join(SUBDIRS.storyboards, savedName);
+        fs.copyFileSync(rec.absPath, absPath);
+        sendJson(res, 200, {
+          ok: true,
+          file: {
+            id: savedName,
+            name: rec.name,
+            url: `/api/review-media/storyboards/${encodeURIComponent(savedName)}`,
+            absPath,
+            bytes: rec.bytes,
+            uploadedAt: new Date().toISOString(),
+          },
+        });
+        return;
+      }
+      if (target === "reference") {
+        const savedName = `ref_${Date.now()}_${crypto.randomBytes(2).toString("hex")}${rec.ext}`;
+        const absPath = path.join(SUBDIRS.refs, savedName);
+        fs.copyFileSync(rec.absPath, absPath);
+        sendJson(res, 200, {
+          ok: true,
+          ref: {
+            id: savedName,
+            name: rec.name,
+            kind: rec.kind,
+            url: `/api/review-media/refs/${encodeURIComponent(savedName)}`,
+            absPath,
+            bytes: rec.bytes,
+            uploadedAt: new Date().toISOString(),
+          },
+        });
+        return;
+      }
+      if (target === "audio") {
+        const savedName = `bgm_${Date.now()}_${crypto.randomBytes(2).toString("hex")}${rec.ext}`;
+        const absPath = path.join(SUBDIRS.audio, savedName);
+        fs.copyFileSync(rec.absPath, absPath);
+        sendJson(res, 200, {
+          ok: true,
+          audio: {
+            id: savedName,
+            name: rec.name,
+            url: `/api/review-media/audio/${encodeURIComponent(savedName)}`,
+            absPath,
+            bytes: rec.bytes,
+          },
+        });
+        return;
+      }
+      sendJson(res, 400, { ok: false, error: "未知导入目标" });
+      return;
+    }
+
+    if (pathname === "/api/upload/audio" && req.method === "POST") {
+      const origName = urlObj.searchParams.get("filename") || "bgm.mp3";
+      const ext = path.extname(origName).toLowerCase() || ".mp3";
+      const savedName = `bgm_${Date.now()}_${crypto.randomBytes(2).toString("hex")}${ext}`;
+      const absPath = path.join(SUBDIRS.audio, savedName);
+      const bytes = await saveRawUpload(req, absPath, 100 * 1024 * 1024);
+      sendJson(res, 200, {
+        ok: true,
+        audio: {
+          id: savedName,
+          name: origName,
+          url: `/api/review-media/audio/${encodeURIComponent(savedName)}`,
+          absPath,
+          bytes,
+        },
+      });
+      return;
+    }
+
+    if (pathname === "/api/upload/doc" && req.method === "POST") {
+      const kind = urlObj.searchParams.get("kind") || "storyboard";
+      const origName = path.basename(urlObj.searchParams.get("filename") || "uploaded.md");
+      if (!/\.(md|txt)$/i.test(origName)) {
+        sendJson(res, 400, { ok: false, error: "仅支持 .md 或 .txt 剧本/分镜文件" });
+        return;
+      }
+      const targetDir = kind === "script" ? getWs().scriptDir : getWs().storyboardDir;
+      fs.mkdirSync(targetDir, { recursive: true });
+      const absPath = path.join(targetDir, origName);
+      const bytes = await saveRawUpload(req, absPath, 20 * 1024 * 1024);
+      sendJson(res, 200, { ok: true, kind, filename: origName, absPath, bytes });
+      return;
+    }
+
+    if (pathname === "/api/dramas" && req.method === "GET") {
+      const data = listDramas();
+      const wsCur = getWs();
+      sendJson(res, 200, {
+        ...data,
+        ffmpegAvailable: Boolean(FFMPEG_BIN),
+        repoRoot: wsCur.root,
+        workspace: {
+          id: wsCur.id,
+          name: wsCur.name,
+          root: wsCur.root,
+          color: wsCur.color,
+          moyuwanDramaId: wsCur.moyuwanDramaId,
+          activeMarksFile: wsCur.activeMarksFile,
+        },
+      });
+      return;
+    }
+
+    if (pathname.startsWith("/api/drama/") && req.method === "GET") {
+      const dramaId = pathname.slice("/api/drama/".length);
+      const drama = await loadDramaData(dramaId);
+      const draft = loadDraft(dramaId);
+      sendJson(res, 200, { drama, draft });
+      return;
+    }
+
+    if (pathname === "/api/taste" && req.method === "GET") {
+      sendJson(res, 200, loadTasteFiles());
+      return;
+    }
+
+    if (pathname.startsWith("/api/draft/") && req.method === "POST") {
+      const dramaId = pathname.slice("/api/draft/".length);
+      const body = await readJsonBody(req);
+      const saved = saveDraft(dramaId, body);
+      sendJson(res, 200, { ok: true, updatedAt: saved.updatedAt });
+      return;
+    }
+
+    if (pathname.startsWith("/api/moyuwan-media/") && req.method === "GET") {
+      const mediaId = pathname.slice("/api/moyuwan-media/".length);
+      const full = resolveMoyuwanMediaPath(mediaId);
+      streamMediaFile(req, res, full);
+      return;
+    }
+
+    if (pathname.startsWith("/api/review-media/") && req.method === "GET") {
+      const rest = pathname.slice("/api/review-media/".length);
+      const [folder, ...fileParts] = rest.split("/");
+      const relParts = fileParts.filter(Boolean).map((p) => decodeURIComponent(p));
+      if (!folder || !relParts.length || relParts.some((p) => p === ".." || p.includes(".."))) {
+        res.writeHead(400);
+        res.end("Invalid path");
+        return;
+      }
+      const targetPath = resolveReviewMediaFile(folder, relParts.join("/"));
+      if (!targetPath) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      streamMediaFile(req, res, targetPath);
+      return;
+    }
+
+    if (pathname === "/api/upload/video" && req.method === "POST") {
+      const dramaId = urlObj.searchParams.get("dramaId") || "default";
+      const videoId = urlObj.searchParams.get("videoId") || "seg";
+      const origName = urlObj.searchParams.get("filename") || "upload.mp4";
+      const ext = path.extname(origName).toLowerCase() || ".mp4";
+      const savedName = `${safeId(dramaId)}__${safeId(videoId)}__${Date.now()}${ext}`;
+      const absPath = path.join(SUBDIRS.media, savedName);
+      const bytes = await saveRawUpload(req, absPath);
+      sendJson(res, 200, {
+        ok: true,
+        file: {
+          id: savedName,
+          name: origName,
+          url: `/api/review-media/media/${encodeURIComponent(savedName)}`,
+          absPath,
+          bytes,
+          uploadedAt: new Date().toISOString(),
+          source: "local-upload",
+        },
+      });
+      return;
+    }
+
+    if (pathname === "/api/upload/storyboard" && req.method === "POST") {
+      const dramaId = urlObj.searchParams.get("dramaId") || "default";
+      const videoId = urlObj.searchParams.get("videoId") || "seg";
+      const origName = urlObj.searchParams.get("filename") || "board.png";
+      const ext = path.extname(origName).toLowerCase() || ".png";
+      const savedName = `${safeId(dramaId)}__${safeId(videoId)}__sb_${Date.now()}_${crypto.randomBytes(2).toString("hex")}${ext}`;
+      const absPath = path.join(SUBDIRS.storyboards, savedName);
+      const bytes = await saveRawUpload(req, absPath);
+      sendJson(res, 200, {
+        ok: true,
+        file: {
+          id: savedName,
+          name: origName,
+          url: `/api/review-media/storyboards/${encodeURIComponent(savedName)}`,
+          absPath,
+          bytes,
+          uploadedAt: new Date().toISOString(),
+        },
+      });
+      return;
+    }
+
+    if (pathname === "/api/upload/reference" && req.method === "POST") {
+      const origName = urlObj.searchParams.get("filename") || "ref.mp4";
+      const ext = path.extname(origName).toLowerCase() || ".mp4";
+      const isImage = [".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(ext);
+      const savedName = `ref_${Date.now()}_${crypto.randomBytes(2).toString("hex")}${ext}`;
+      const absPath = path.join(SUBDIRS.refs, savedName);
+      const bytes = await saveRawUpload(req, absPath);
+      sendJson(res, 200, {
+        ok: true,
+        ref: {
+          id: savedName,
+          name: origName,
+          kind: isImage ? "image" : "video",
+          url: `/api/review-media/refs/${encodeURIComponent(savedName)}`,
+          absPath,
+          bytes,
+          uploadedAt: new Date().toISOString(),
+        },
+      });
+      return;
+    }
+
+    if (pathname === "/api/save-frame" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const { dramaId, videoId, dataUrl, kind = "mark" } = body;
+      const m = String(dataUrl || "").match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/);
+      if (!m) {
+        sendJson(res, 400, { ok: false, error: "无效图像 dataUrl" });
+        return;
+      }
+      const ext = m[1] === "jpeg" ? "jpg" : m[1];
+      const fileName = `${safeId(dramaId)}__${safeId(videoId)}__${safeId(kind)}_${Date.now()}.${ext}`;
+      const absPath = path.join(SUBDIRS.frames, fileName);
+      fs.writeFileSync(absPath, Buffer.from(m[2], "base64"));
+      sendJson(res, 200, {
+        ok: true,
+        frame: {
+          id: fileName,
+          url: `/api/review-media/frames/${encodeURIComponent(fileName)}`,
+          absPath,
+        },
+      });
+      return;
+    }
+
+    if (pathname === "/api/trim-reference" && req.method === "POST") {
+      const { refId, startSec, endSec } = await readJsonBody(req);
+      const inPath = path.join(SUBDIRS.refs, path.basename(refId || ""));
+      if (!fs.existsSync(inPath)) {
+        sendJson(res, 404, { ok: false, error: "找不到参考视频文件" });
+        return;
+      }
+      const outName = `clip_${safeId(refId.replace(/\.[^.]+$/, ""))}_${Math.round(startSec * 10)}_${Math.round(endSec * 10)}.mp4`;
+      const outPath = path.join(SUBDIRS.refs, outName);
+      try {
+        await trimWithFfmpeg(inPath, outPath, startSec, endSec);
+        sendJson(res, 200, {
+          ok: true,
+          clip: {
+            id: outName,
+            url: `/api/review-media/refs/${encodeURIComponent(outName)}`,
+            absPath: outPath,
+          },
+        });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: `ffmpeg 裁剪失败: ${err.message}` });
+      }
+      return;
+    }
+
+    // CapCut-style live two-way dialogue edit -> sync directly back to storyboard .md & script .md!
+    if (pathname === "/api/update-shot-dialogue" && req.method === "POST") {
+      const { dramaId, docName, segNum, shotNo, oldDialogue = "", newDialogue = "" } = await readJsonBody(req);
+      const cleanNew = String(newDialogue || "").trim() || "无对白";
+      let storyboardUpdated = false;
+      let scriptUpdated = false;
+      let scriptNote = "";
+
+      // Auto-snapshot once per session safety check? Create lightweight content snapshot before first edit if none recent
+      const existingSnaps = listContentSnapshots(dramaId);
+      const lastSnapTime = existingSnaps[0]?.createdAt ? new Date(existingSnaps[0].createdAt).getTime() : 0;
+      if (Date.now() - lastSnapTime > 10 * 60 * 1000) {
+        try {
+          await createContentSnapshot(dramaId, docName, `时间线直接改台词前自动备份（第${segNum}段·镜${shotNo}）`);
+        } catch {}
+      }
+
+      // 1. Update 03_分镜成品/<docName> exact [镜头X] -> 【台词】：line
+      if (docName) {
+        const sbPath = path.join(getWs().storyboardDir, path.basename(docName));
+        if (fs.existsSync(sbPath)) {
+          const sbText = fs.readFileSync(sbPath, "utf8");
+          const blocks = sbText.split(/(?=\n##\s+第\d+集)/);
+          const segRe = new RegExp(`^\\n?##\\s+第\\d+集\\s*·\\s*第0*${Number(segNum)}段`);
+          const nextBlocks = blocks.map((blk) => {
+            if (!segRe.test(blk)) return blk;
+            const shotRe = new RegExp(`(\\[镜头${Number(shotNo)}\\][\\s\\S]*?【台词】：)([^\\n]*)`);
+            if (shotRe.test(blk)) {
+              storyboardUpdated = true;
+              return blk.replace(shotRe, `$1${cleanNew}`);
+            }
+            return blk;
+          });
+          if (storyboardUpdated) {
+            fs.writeFileSync(sbPath, nextBlocks.join(""), "utf8");
+          }
+        }
+      }
+
+      // 2. Sync spoken quote into 02_拆段大纲/<matching script>.md (safe exact quote replacement only)
+      const extractCoreQuote = (txt) => {
+        const m = String(txt || "").match(/[「“"]([^」”"]+)[」”"]/);
+        return m ? m[1].trim() : "";
+      };
+      const oldQuote = extractCoreQuote(oldDialogue);
+      const newQuote = extractCoreQuote(cleanNew);
+      if (oldQuote && newQuote && oldQuote !== newQuote && fs.existsSync(getWs().scriptDir)) {
+        const drama = await loadDramaData(dramaId);
+        const segObj = (drama.videos || []).find((v) => v.docName === docName && Number(v.segNum) === Number(segNum));
+        const scFile = segObj?.scriptFileName;
+        if (scFile) {
+          const scPath = path.join(getWs().scriptDir, path.basename(scFile));
+          if (fs.existsSync(scPath)) {
+            const scText = fs.readFileSync(scPath, "utf8");
+            if (scText.includes(oldQuote)) {
+              fs.writeFileSync(scPath, scText.replace(oldQuote, newQuote), "utf8");
+              scriptUpdated = true;
+            } else {
+              scriptNote = "分镜已同步；原剧本未找到完全一致原句（未强行覆盖）";
+            }
+          }
+        }
+      } else if (!oldQuote && newQuote) {
+        scriptNote = "分镜已新增台词（原镜无对白，剧本未自动插入）";
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        storyboardUpdated,
+        scriptUpdated,
+        scriptNote,
+        dialogue: cleanNew,
+      });
+      return;
+    }
+
+    // Direct in-place editing of a segment's script text -> writes back to 02_拆段大纲/*.md (+ syncs changed quotes to 03_分镜成品/*.md)
+    if (pathname === "/api/update-segment-script" && req.method === "POST") {
+      const { dramaId, scriptFileName, docName, segNum, oldText = "", newText = "" } = await readJsonBody(req);
+      if (!scriptFileName) {
+        sendJson(res, 400, { ok: false, error: "当前段落未绑定本地剧本文件（02_拆段大纲/*.md）" });
+        return;
+      }
+      const scPath = path.join(getWs().scriptDir, path.basename(scriptFileName));
+      if (!fs.existsSync(scPath)) {
+        sendJson(res, 404, { ok: false, error: `找不到剧本文件: ${scriptFileName}` });
+        return;
+      }
+
+      const existingSnaps = listContentSnapshots(dramaId);
+      const lastSnapTime = existingSnaps[0]?.createdAt ? new Date(existingSnaps[0].createdAt).getTime() : 0;
+      if (Date.now() - lastSnapTime > 10 * 60 * 1000) {
+        try {
+          await createContentSnapshot(dramaId, docName, `直接编辑第${segNum}段剧本前自动备份`);
+        } catch {}
+      }
+
+      const raw = fs.readFileSync(scPath, "utf8");
+      const segHeaderRe = new RegExp(`(^###\\s+第\\s*0*${Number(segNum)}\\s*段[^\\n]*\\n)([\\s\\S]*?)(?=\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`, "m");
+      if (!segHeaderRe.test(raw)) {
+        sendJson(res, 404, { ok: false, error: `剧本文件中未找到「### 第 ${segNum} 段」区块` });
+        return;
+      }
+      const cleanBody = String(newText || "").trim();
+      const updatedRaw = raw.replace(segHeaderRe, (_, hdr, prevBody) => {
+        const hasRule = /\n---\s*$/.test(prevBody);
+        return `${hdr}\n${cleanBody}\n${hasRule ? "\n---\n" : "\n"}`;
+      });
+      fs.writeFileSync(scPath, updatedRaw, "utf8");
+
+      // Also sync any changed quoted dialogue lines into matching segment in 03_分镜成品/<docName>
+      let syncedQuotes = 0;
+      if (docName && oldText) {
+        const sbPath = path.join(getWs().storyboardDir, path.basename(docName));
+        if (fs.existsSync(sbPath)) {
+          const getQuotes = (t) => [...String(t).matchAll(/[「“"]([^」”"\n]{2,120})[」”"]/g)].map((m) => m[1].trim());
+          const oldQ = getQuotes(oldText);
+          const newQ = getQuotes(cleanBody);
+          if (oldQ.length && oldQ.length === newQ.length) {
+            let sbText = fs.readFileSync(sbPath, "utf8");
+            const blocks = sbText.split(/(?=\n##\s+第\d+集)/);
+            const segRe = new RegExp(`^\\n?##\\s+第\\d+集\\s*·\\s*第0*${Number(segNum)}段`);
+            const nextBlocks = blocks.map((blk) => {
+              if (!segRe.test(blk)) return blk;
+              let b = blk;
+              for (let i = 0; i < oldQ.length; i++) {
+                if (oldQ[i] !== newQ[i] && b.includes(oldQ[i])) {
+                  b = b.replace(oldQ[i], newQ[i]);
+                  syncedQuotes++;
+                }
+              }
+              return b;
+            });
+            if (syncedQuotes > 0) fs.writeFileSync(sbPath, nextBlocks.join(""), "utf8");
+          }
+        }
+      }
+
+      sendJson(res, 200, { ok: true, scriptFileName, syncedQuotes, newText: cleanBody });
+      return;
+    }
+
+    // Direct in-place editing of a single shot's camera/action/sfx/dialogue -> writes back to 03_分镜成品/*.md
+    if (pathname === "/api/update-shot-fields" && req.method === "POST") {
+      const { dramaId, docName, segNum, shotNo, camera, action, sfx, dialogue } = await readJsonBody(req);
+      if (!docName) {
+        sendJson(res, 400, { ok: false, error: "未指定分镜文档" });
+        return;
+      }
+      const sbPath = path.join(getWs().storyboardDir, path.basename(docName));
+      if (!fs.existsSync(sbPath)) {
+        sendJson(res, 404, { ok: false, error: `找不到分镜文件: ${docName}` });
+        return;
+      }
+
+      const existingSnaps = listContentSnapshots(dramaId);
+      const lastSnapTime = existingSnaps[0]?.createdAt ? new Date(existingSnaps[0].createdAt).getTime() : 0;
+      if (Date.now() - lastSnapTime > 10 * 60 * 1000) {
+        try {
+          await createContentSnapshot(dramaId, docName, `直接编辑第${segNum}段镜${shotNo}分镜前自动备份`);
+        } catch {}
+      }
+
+      const sbText = fs.readFileSync(sbPath, "utf8");
+      const blocks = sbText.split(/(?=\n##\s+第\d+集)/);
+      const segRe = new RegExp(`^\\n?##\\s+第\\d+集\\s*·\\s*第0*${Number(segNum)}段`);
+      let updated = false;
+      const nextBlocks = blocks.map((blk) => {
+        if (!segRe.test(blk)) return blk;
+        const shotBlockRe = new RegExp(`(\\[镜头${Number(shotNo)}\\][^\\n]*\\n[\\s\\S]*?)(?=\\n\\[镜头\\d+\\]|\\n\`\`\`|$)`);
+        return blk.replace(shotBlockRe, (chunk) => {
+          updated = true;
+          let out = chunk;
+          if (typeof camera === "string") {
+            out = out.replace(/^(\[镜头\d+\]\s*[^|\n]+\|\s*[^|\n]+\|\s*)([^\n]*)/, `$1${camera.trim()}`);
+          }
+          if (typeof action === "string") {
+            out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:])([^\n]*)/, `$1${action.trim()}`);
+          }
+          if (typeof sfx === "string") {
+            out = out.replace(/(【音效】[：:])([^\n]*)/, `$1${sfx.trim()}`);
+          }
+          if (typeof dialogue === "string") {
+            out = out.replace(/(【台词】[：:])([^\n]*)/, `$1${dialogue.trim() || "无对白"}`);
+          }
+          return out;
+        });
+      });
+
+      if (updated) fs.writeFileSync(sbPath, nextBlocks.join(""), "utf8");
+      sendJson(res, 200, { ok: updated, error: updated ? null : "未找到对应镜头区块" });
+      return;
+    }
+
+    // Neural Multi-Character TTS API (edge-tts with disk caching)
+    if (pathname === "/api/tts/voices" && req.method === "GET") {
+      sendJson(res, 200, {
+        ok: true,
+        available: Boolean(getEdgeTtsBin()),
+        voices: NEURAL_VOICES,
+      });
+      return;
+    }
+
+    if (pathname === "/api/tts/synthesize" && req.method === "POST") {
+      const { text = "", speaker = "", tone = "", voiceOverride = "", rateOverride = "", pitchOverride = "" } = await readJsonBody(req);
+      const spec = resolveNeuralVoice(speaker, tone, voiceOverride, rateOverride, pitchOverride);
+      try {
+        const result = await synthesizeEdgeTts({ text, ...spec });
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || "合成失败" });
+      }
+      return;
+    }
+
+    if (pathname === "/api/tts/prefetch-segment" && req.method === "POST") {
+      const { lines = [] } = await readJsonBody(req);
+      const results = {};
+      const queue = [...lines];
+      const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
+        while (queue.length) {
+          const item = queue.shift();
+          if (!item?.text) continue;
+          const spec = resolveNeuralVoice(item.speaker, item.tone, item.voiceOverride, item.rateOverride, item.pitchOverride);
+          try {
+            const r = await synthesizeEdgeTts({ text: item.text, ...spec });
+            results[String(item.shotNo)] = r;
+          } catch (err) {
+            results[String(item.shotNo)] = { error: err?.message || "failed" };
+          }
+        }
+      });
+      await Promise.all(workers);
+      sendJson(res, 200, { ok: true, count: Object.keys(results).length, results });
+      return;
+    }
+
+    // AI Live Processing Status & Structured Response Pushback
+    if (pathname.startsWith("/api/ai-status/") && req.method === "GET") {
+      const dramaId = pathname.slice("/api/ai-status/".length);
+      sendJson(res, 200, { ok: true, status: loadAiStatus(dramaId) });
+      return;
+    }
+
+    if (pathname.startsWith("/api/ai-status/") && req.method === "POST") {
+      const dramaId = pathname.slice("/api/ai-status/".length);
+      const body = await readJsonBody(req);
+      const saved = saveAiStatus(dramaId, body);
+      sendJson(res, 200, { ok: true, status: saved });
+      return;
+    }
+
+    if (pathname.startsWith("/api/ai-response/") && req.method === "POST") {
+      const dramaId = pathname.slice("/api/ai-response/".length);
+      const body = await readJsonBody(req);
+      const draft = loadDraft(dramaId);
+      const responses = body.responses || {}; // { [annId]: aiResponseObj }
+      const normalizeAiResp = (raw, ann) => {
+        const orig = ann?.origSnapshot || {};
+        const pc = raw.proposedChanges || {};
+        const rawBa = raw.beforeAfter || {};
+        const fmtDur = (d) => (d == null || d === "" ? "" : String(d).endsWith("s") ? String(d) : `${d}s`);
+        const ba = {
+          duration: rawBa.duration || (pc.duration != null ? [fmtDur(orig.duration ?? "?"), fmtDur(pc.duration)] : undefined),
+          camera: rawBa.camera || (pc.camera ? [orig.camera || "—", pc.camera] : undefined),
+          action: rawBa.action || (pc.action ? [orig.action || "—", pc.action] : undefined),
+          dialogue: rawBa.dialogue || (pc.dialogue ? [orig.dialogue || "无", pc.dialogue] : undefined),
+        };
+        const scriptImpact =
+          raw.scriptImpact ||
+          (pc.scriptDiff || pc.dialogue
+            ? ann?.scriptScope === "rewrite_script_first"
+              ? "full"
+              : "micro"
+            : ann?.scriptScope === "storyboard_only"
+            ? "none"
+            : "micro");
+        return {
+          status: "proposed",
+          updatedAt: new Date().toISOString(),
+          ...raw,
+          understoodIntent: raw.understoodIntent || raw.echoUnderstanding || raw.summary || "",
+          visualDiagnosis: raw.visualDiagnosis || raw.imageCheck || "",
+          howToRealize: raw.howToRealize || [raw.rootCause, pc.scriptDiff].filter(Boolean).join("；") || "",
+          avoided: raw.avoided || raw.preserved || "",
+          scriptImpact,
+          beforeAfter: ba,
+        };
+      };
+      for (const a of draft.annotations || []) {
+        if (responses[a.id]) {
+          a.aiResponse = normalizeAiResp(responses[a.id], a);
+          a.aiStatus = "done";
+        }
+      }
+      // Optional AI-generated per-shot storyboard previews dropped straight into timeline slots
+      if (body.shotOverrides && typeof body.shotOverrides === "object") {
+        if (!draft.segmentState) draft.segmentState = {};
+        for (const [videoId, shotMap] of Object.entries(body.shotOverrides)) {
+          if (!draft.segmentState[videoId]) draft.segmentState[videoId] = {};
+          draft.segmentState[videoId].aiShotOverrides = {
+            ...(draft.segmentState[videoId].aiShotOverrides || {}),
+            ...shotMap,
+          };
+        }
+      }
+      saveDraft(dramaId, draft);
+      const status = saveAiStatus(dramaId, {
+        state: body.statusState || "done",
+        stage: body.stage || "AI 处理完成，可点开右按钮可视化对比",
+        message: body.message || "已回写理解与改稿方案",
+      });
+      sendJson(res, 200, { ok: true, draft, status });
+      return;
+    }
+
+    if (pathname === "/api/export-pack" && req.method === "POST") {
+      const { dramaId, docName, markProcessing = false, annIds = null } = await readJsonBody(req);
+      const drama = await loadDramaData(dramaId);
+      const draft = loadDraft(dramaId);
+      draft.exportCount = (draft.exportCount || 0) + 1;
+      const roundNo = draft.exportCount;
+      const targetIds = new Set(Array.isArray(annIds) && annIds.length ? annIds : (draft.annotations || []).filter((a) => !a.aiResponse || a.aiResponse.status === "rejected").map((a) => a.id));
+      if (markProcessing) {
+        for (const a of draft.annotations || []) {
+          if (targetIds.has(a.id)) a.aiStatus = "processing";
+        }
+      }
+      saveDraft(dramaId, draft);
+      // Automatically snapshot draft + script + storyboard before AI edits
+      await createContentSnapshot(dramaId, docName, `导出第 ${roundNo} 轮审片包前自动存档`);
+
+      const stem = `${safeId(drama.name)}_${safeId((docName || "all").replace(/\.md$/i, ""))}_r${roundNo}`;
+      const wsCur = getWs();
+      const mdPath = path.join(wsCur.reviewDir, `${stem}_review_pack.md`);
+      const jsonPath = path.join(wsCur.reviewDir, `${stem}_review_pack.json`);
+      const mdText = buildReviewPackMarkdown({ drama, docName, draft, roundNo });
+
+      fs.writeFileSync(mdPath, mdText, "utf8");
+      fs.writeFileSync(
+        jsonPath,
+        JSON.stringify({ dramaId, dramaName: drama.name, docName, roundNo, exportedAt: new Date().toISOString(), draft }, null, 2),
+        "utf8"
+      );
+
+      let aiStatus = loadAiStatus(dramaId);
+      if (markProcessing) {
+        aiStatus = saveAiStatus(dramaId, {
+          state: "queued",
+          stage: "已打包提交，等待 Antigravity 接手分析（切回对话发送指令即可实时回传进度）",
+          message: `第 ${roundNo} 轮审片包已就绪`,
+          targetAnnIds: [...targetIds],
+          startedAt: new Date().toISOString(),
+        });
+      }
+
+      const relMd = path.relative(wsCur.root, mdPath);
+      const triggerPrompt = `请读取 ${relMd}（含附带的现片视频、参考样片切片与三色语义涂鸦图），先按每条改进点的剧本联动权限做具象视听反译并回写到审片台右按钮（/api/ai-response/${dramaId}），等我可视化对比拍板后再落盘改稿。`;
+
+      sendJson(res, 200, {
+        ok: true,
+        mdPath,
+        relMd,
+        roundNo,
+        triggerPrompt,
+        markdownPreview: mdText,
+        aiStatus,
+      });
+      return;
+    }
+
+    // =========================================================================
+    // 1.5 ✨ 创作专房 API（拉片原创：左参考片 → 右剧本共创 → 锁剧本拆分镜 → 导出下游）
+    // =========================================================================
+    if (pathname === "/api/create/engine" && req.method === "GET") {
+      const engine = await probeAntigravityEngineInfo();
+      sendJson(res, 200, { ok: true, engine });
+      return;
+    }
+
+    if (pathname === "/api/create/agy-sync" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const engine = await updateAntigravityConfig(body || {});
+      sendJson(res, 200, { ok: true, engine });
+      return;
+    }
+
+    if (pathname === "/api/create/projects" && req.method === "GET") {
+      const engine = await probeAntigravityEngineInfo();
+      sendJson(res, 200, { ok: true, projects: listCreationProjects(), engine });
+      return;
+    }
+
+    if (pathname === "/api/create/projects" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const proj = createDefaultProject(body.title, body.episodeNo);
+      saveCreationProject(proj);
+      sendJson(res, 200, { ok: true, project: proj, projects: listCreationProjects() });
+      return;
+    }
+
+    if (pathname.startsWith("/api/create/project-meta/") && req.method === "GET") {
+      const projectId = pathname.slice("/api/create/project-meta/".length);
+      sendJson(res, 200, { ok: true, ...getProjectFileMeta(projectId) });
+      return;
+    }
+
+    if (pathname.startsWith("/api/create/project/") && req.method === "GET") {
+      const projectId = pathname.slice("/api/create/project/".length);
+      const proj = loadCreationProject(projectId);
+      if (!proj) {
+        sendJson(res, 404, { ok: false, error: "创作项目不存在" });
+        return;
+      }
+      const engine = await probeAntigravityEngineInfo();
+      sendJson(res, 200, { ok: true, project: proj, engine });
+      return;
+    }
+
+    if (pathname.startsWith("/api/create/project/") && req.method === "POST") {
+      const projectId = pathname.slice("/api/create/project/".length);
+      const body = await readJsonBody(req);
+      const existing = loadCreationProject(projectId) || createDefaultProject(body.title, body.episodeNo);
+      const merged = { ...existing, ...body, id: existing.id };
+      saveCreationProject(merged);
+      sendJson(res, 200, { ok: true, project: merged });
+      return;
+    }
+
+    if (pathname.startsWith("/api/create/project/") && req.method === "DELETE") {
+      const projectId = pathname.slice("/api/create/project/".length);
+      const out = deleteCreationProject(projectId);
+      sendJson(res, 200, { ok: true, ...out, projects: listCreationProjects() });
+      return;
+    }
+
+    if (pathname === "/api/create/analyze-cuts" && req.method === "POST") {
+      const { projectId, clipId, threshold, sourceKind } = await readJsonBody(req);
+      const out = await analyzeClipCuts(projectId, clipId, threshold, { sourceKind });
+      sendJson(res, 200, { ok: true, ...out });
+      return;
+    }
+
+    if (pathname === "/api/create/trim-mark" && req.method === "POST") {
+      const { projectId, markId } = await readJsonBody(req);
+      const out = await trimMarkClip(projectId, markId);
+      sendJson(res, 200, { ok: true, ...out });
+      return;
+    }
+
+    if (pathname === "/api/create/clip-waveform" && req.method === "GET") {
+      const projectId = urlObj.searchParams.get("projectId") || "";
+      const clipId = urlObj.searchParams.get("clipId") || "";
+      const out = await extractClipWaveform(projectId, clipId, 240);
+      sendJson(res, 200, { ok: true, ...out });
+      return;
+    }
+
+    if (pathname === "/api/create/source-scripts" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, files: listAvailableSourceScripts() });
+      return;
+    }
+
+    if (pathname === "/api/create/source-script" && req.method === "GET") {
+      const rel = urlObj.searchParams.get("rel") || "";
+      const out = readAvailableSourceScript(rel);
+      sendJson(res, 200, { ok: true, ...out });
+      return;
+    }
+
+    if (pathname === "/api/create/dispatch-ai" && req.method === "POST") {
+      const { projectId, action, instruction, selection, webBenchmarkReq, targetStage, model } = await readJsonBody(req);
+      const out = await dispatchCreationToAntigravity(projectId, {
+        action,
+        instruction,
+        selection,
+        webBenchmarkReq,
+        targetStage,
+        model,
+        port: PORT,
+      });
+      sendJson(res, 200, out);
+      return;
+    }
+
+    // =========================================================================
+    // 1.6 📚 方法论调用库 API（本地结构化规则库 + 外部参考网站目录 + 自定义规则持久化）
+    // =========================================================================
+    if (pathname === "/api/methodology/list" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, ...listMethodologyDocs() });
+      return;
+    }
+
+    if (pathname.startsWith("/api/methodology/doc/") && req.method === "GET") {
+      const docId = pathname.slice("/api/methodology/doc/".length);
+      const doc = readMethodologyDoc(docId);
+      if (!doc) {
+        sendJson(res, 404, { ok: false, error: "方法论文档不存在" });
+        return;
+      }
+      sendJson(res, 200, { ok: true, doc });
+      return;
+    }
+
+    if (pathname === "/api/methodology/doc" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const doc = saveCustomMethodologyDoc(body || {});
+      sendJson(res, 200, { ok: true, doc, ...listMethodologyDocs() });
+      return;
+    }
+
+    if (pathname.startsWith("/api/methodology/doc/") && req.method === "DELETE") {
+      const docId = pathname.slice("/api/methodology/doc/".length);
+      const out = deleteCustomMethodologyDoc(docId);
+      sendJson(res, 200, { ok: true, ...out, ...listMethodologyDocs() });
+      return;
+    }
+
+    if (pathname === "/api/methodology/mode" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const mode = saveCustomMode(body || {});
+      sendJson(res, 200, { ok: true, mode, ...listMethodologyDocs() });
+      return;
+    }
+
+    if (pathname.startsWith("/api/methodology/mode/") && req.method === "DELETE") {
+      const modeId = pathname.slice("/api/methodology/mode/".length);
+      const out = deleteCustomMode(modeId);
+      sendJson(res, 200, { ok: true, ...out, ...listMethodologyDocs() });
+      return;
+    }
+
+    if (pathname.startsWith("/api/create/drama-cast/") && req.method === "GET") {
+      const dramaId = pathname.slice("/api/create/drama-cast/".length);
+      const out = await extractDramaCastForCreation(dramaId);
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if (pathname.startsWith("/api/create/ai-poll/") && req.method === "GET") {
+      const projectId = pathname.slice("/api/create/ai-poll/".length);
+      const out = await pollAntigravityStatus(projectId);
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if (pathname.startsWith("/api/create/ai-status/") && req.method === "POST") {
+      const projectId = pathname.slice("/api/create/ai-status/".length);
+      const body = await readJsonBody(req);
+      const proj = loadCreationProject(projectId);
+      if (!proj) {
+        sendJson(res, 404, { ok: false, error: "创作项目不存在" });
+        return;
+      }
+      proj.aiStatus = { ...(proj.aiStatus || {}), ...body, updatedAt: new Date().toISOString() };
+      saveCreationProject(proj);
+      sendJson(res, 200, { ok: true, aiStatus: proj.aiStatus });
+      return;
+    }
+
+    if (pathname.startsWith("/api/create/ai-pushback/") && req.method === "POST") {
+      const projectId = pathname.slice("/api/create/ai-pushback/".length);
+      const body = await readJsonBody(req);
+      const proj = applyCreationAiPushback(projectId, body);
+      sendJson(res, 200, { ok: true, project: proj });
+      return;
+    }
+
+    if (pathname === "/api/create/export-downstream" && req.method === "POST") {
+      const { projectId, epNo, slug, attachDramaId } = await readJsonBody(req);
+      const out = exportCreationDownstream(projectId, {
+        epNo,
+        slug,
+        attachDramaId,
+        loadDraftFn: loadDraft,
+        saveDraftFn: saveDraft,
+      });
+      sendJson(res, 200, out);
+      return;
+    }
+
+    // 1.85 路线 3（漫剧/短剧精改）底盘 API：原著轻量索引、全剧水位与溢出消解、本机 CLI 看片听词、跨项目技法库
+    if (pathname === "/api/adaptation/cli-status" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, ...getCliEngineStatus() });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/novel" && req.method === "GET") {
+      const status = getNovelStatus({ autoIndex: true });
+      sendJson(res, 200, { ok: true, novel: status });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/novel/reindex" && req.method === "POST") {
+      const idx = indexNovelDirectory();
+      sendJson(res, 200, { ok: true, novel: { mounted: idx.files.length > 0, ...idx } });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/novel/upload" && req.method === "POST") {
+      const { filename, contentBase64, contentText } = await readJsonBody(req);
+      const buf = contentBase64
+        ? Buffer.from(String(contentBase64), "base64")
+        : Buffer.from(String(contentText || ""), "utf8");
+      if (!buf.length) {
+        sendJson(res, 400, { ok: false, error: "原著文件内容为空" });
+        return;
+      }
+      const out = saveUploadedNovelFile(filename || "原著小说.txt", buf);
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if (pathname === "/api/adaptation/novel/chapter" && req.method === "GET") {
+      const no = Number(urlObj.searchParams.get("no") || 1);
+      const ch = readNovelChapterText(no);
+      if (!ch) {
+        sendJson(res, 404, { ok: false, error: `未找到第 ${no} 章` });
+        return;
+      }
+      sendJson(res, 200, { ok: true, chapter: ch });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/episode-map" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, episodeMap: loadEpisodeMap(), ledger: loadAdaptationLedger() });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/episode-map/upsert" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const episodeMap = upsertEpisodeMapping(body || {});
+      sendJson(res, 200, { ok: true, episodeMap });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/episode-map/resolve-overflow" && req.method === "POST") {
+      const { overflowId, sourceNewEp, strategy } = await readJsonBody(req);
+      const episodeMap = resolveEpisodeOverflow({ overflowId, sourceNewEp, strategy });
+      sendJson(res, 200, { ok: true, episodeMap });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/ledger/append" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const out = appendAdaptationLedgerEntry(body || {});
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if (pathname === "/api/adaptation/transcript" && req.method === "GET") {
+      const clipId = urlObj.searchParams.get("clipId") || "";
+      sendJson(res, 200, { ok: true, transcript: getClipTranscript(clipId) });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/transcript/import-srt" && req.method === "POST") {
+      const { clipId, text } = await readJsonBody(req);
+      if (!clipId) {
+        sendJson(res, 400, { ok: false, error: "缺少 clipId" });
+        return;
+      }
+      const transcript = importSrtTranscript(clipId, text || "");
+      sendJson(res, 200, { ok: true, transcript });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/transcript/save" && req.method === "POST") {
+      const { clipId, data } = await readJsonBody(req);
+      if (!clipId) {
+        sendJson(res, 400, { ok: false, error: "缺少 clipId" });
+        return;
+      }
+      const transcript = saveClipTranscript(clipId, data || {});
+      sendJson(res, 200, { ok: true, transcript });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/transcript/analyze-cli" && req.method === "POST") {
+      const { projectId, clipId, directorNote, sourceKind, extractOnly } = await readJsonBody(req);
+      const proj = projectId ? loadCreationProject(projectId) : null;
+      const clip = (proj?.clips || []).find((c) => c.id === clipId);
+      if (!clip) {
+        sendJson(res, 404, { ok: false, error: "未找到指定参考视频" });
+        return;
+      }
+      const absVideo = resolveReviewMediaAbs(clip.url || clip.relPath);
+      if (!absVideo) {
+        sendJson(res, 404, { ok: false, error: "视频本地路径不存在" });
+        return;
+      }
+      if (extractOnly) {
+        const audio = await extractClipAudioForAi(absVideo, clipId);
+        sendJson(res, 200, { ok: true, ...audio });
+        return;
+      }
+      const out = await runLocalGeminiCliAnalyze({
+        clipId,
+        absVideoPath: absVideo,
+        cuts: clip.cuts || [],
+        directorNote: directorNote || proj?.remixConfig?.directorDictation || "",
+        sourceKind: sourceKind || proj?.remixConfig?.sourceKind || "live",
+      });
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if (pathname === "/api/adaptation/techniques" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, ...listTechniqueLibrary() });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/techniques/save" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const item = saveTechniqueLibraryItem(body || {});
+      sendJson(res, 200, { ok: true, item, ...listTechniqueLibrary() });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/techniques/delete" && req.method === "POST") {
+      const { id } = await readJsonBody(req);
+      const out = deleteTechniqueLibraryItem(id);
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if (pathname === "/api/adaptation/dual-deck-context" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, context: getDualDeckContext() });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/handoff" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, handoff: loadEpisodeHandoff() });
+      return;
+    }
+
+    if (pathname === "/api/adaptation/handoff/save" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const handoff = saveEpisodeHandoffNote(body || {});
+      sendJson(res, 200, { ok: true, handoff });
+      return;
+    }
+
+    // 1.9 Visual Storyboard Frame Generation Request & Pushback (精审页一键生图：单镜高清 + 多格整图 + Antigravity 自动唤醒 + 幂等防重)
+    const FRAME_REQ_FILE = getWs().activeFrameReqFile;
+    if (pathname === "/api/gemini-quota" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, quota: getGeminiQuotaSummary() });
+      return;
+    }
+
+    if (pathname === "/api/gemini-quota" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const ledger = loadGeminiLedger();
+      const cfg = ledger.config;
+      if (body.monthlyBudgetUsd !== undefined && Number.isFinite(Number(body.monthlyBudgetUsd)) && Number(body.monthlyBudgetUsd) > 0) {
+        cfg.monthly_budget_usd = Number(Number(body.monthlyBudgetUsd).toFixed(2));
+      }
+      if (body.hardCapUsd !== undefined && Number.isFinite(Number(body.hardCapUsd)) && Number(body.hardCapUsd) > 0) {
+        cfg.hard_cap_usd = Number(Number(body.hardCapUsd).toFixed(2));
+      }
+      if (body.warnPct !== undefined && Number.isFinite(Number(body.warnPct)) && Number(body.warnPct) > 0) {
+        cfg.warn_pct = Number(Number(body.warnPct).toFixed(1));
+      }
+      if (body.defaultModel && !GEMINI_VIDEO_BLOCK_RE.test(String(body.defaultModel)) && GEMINI_IMAGE_MODELS[body.defaultModel]) {
+        cfg.default_model = String(body.defaultModel);
+      }
+      cfg.default_size = "1K";
+      if (body.adjustSpentUsd !== undefined && Number.isFinite(Number(body.adjustSpentUsd))) {
+        const cur = getGeminiQuotaSummary();
+        const delta = Number((Number(body.adjustSpentUsd) - cur.spentUsd).toFixed(6));
+        ledger.entries.push({
+          timestamp: new Date().toISOString(),
+          month: getCurrentMonthStr(),
+          kind: "adjust",
+          cost_usd: delta,
+          note: String(body.note || "审片台手动对账校准").slice(0, 120),
+        });
+      }
+      saveGeminiLedger(ledger);
+      sendJson(res, 200, { ok: true, quota: getGeminiQuotaSummary() });
+      return;
+    }
+
+    if (pathname === "/api/request-visual-frames" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const ws = getWs();
+      const incomingMode = String(body.mode || "hd_per_shot_plus_grid");
+      const isIncomingGemini = incomingMode.startsWith("gemini_");
+      // 幂等防重锁：仅拦截非 Gemini 的整段重发；Gemini 通道走全局 FIFO 队列支持自由切段连续排队！
+      if (!isIncomingGemini && !body.force && fs.existsSync(FRAME_REQ_FILE)) {
+        try {
+          const prev = JSON.parse(fs.readFileSync(FRAME_REQ_FILE, "utf8"));
+          const ageMs = Date.now() - Date.parse(prev.requestedAt || 0);
+          if (
+            prev &&
+            (prev.state === "running" || prev.state === "requested") &&
+            prev.videoId === (body.videoId || "") &&
+            prev.mode === (body.mode || "hd_per_shot_plus_grid") &&
+            ageMs >= 0 &&
+            ageMs < 90_000
+          ) {
+            sendJson(res, 200, {
+              ok: true,
+              deduped: true,
+              dispatched: Boolean(prev.dispatched),
+              message: "该段画面正在后台生成中，请稍候（防重复触发）",
+              request: prev,
+            });
+            return;
+          }
+        } catch {}
+      }
+
+      const resolvedStyleHint =
+        String(body.styleHint || "").trim() ||
+        String(ws.styleHint || "").trim() ||
+        "电影级 16:9 宽银幕高质量分镜画面";
+
+      const reqPayload = {
+        id: `freq_${Date.now().toString(36)}`,
+        state: "requested",
+        dispatched: false,
+        conversationId: "",
+        requestedAt: new Date().toISOString(),
+        workspaceId: ws.id,
+        dramaId: body.dramaId || "",
+        docName: body.docName || "",
+        videoId: body.videoId || "",
+        segTitle: body.segTitle || "",
+        mode: body.mode || "hd_per_shot_plus_grid",
+        targetShotNo: body.targetShotNo || null,
+        shots: Array.isArray(body.shots) ? body.shots : [],
+        shotHashes: body.shotHashes && typeof body.shotHashes === "object" ? body.shotHashes : {},
+        stylePreset: ws.stylePreset || "",
+        styleHint: resolvedStyleHint,
+      };
+      fs.mkdirSync(ws.reviewDir, { recursive: true });
+      fs.writeFileSync(FRAME_REQ_FILE, JSON.stringify(reqPayload, null, 2), "utf8");
+
+      // 🍌 Gemini 1K 图片 API 全局 FIFO 后台排队通道（可切镜/切段/切剧连续提交，不覆盖、不撞限流、严禁视频）
+      const isGeminiMode =
+        reqPayload.mode === "gemini_fast" ||
+        reqPayload.mode === "gemini_stale" ||
+        reqPayload.mode === "gemini_single" ||
+        reqPayload.mode === "gemini_episode";
+      if (isGeminiMode) {
+        if (!fs.existsSync(GEMINI_API_BIN)) {
+          sendJson(res, 400, { ok: false, error: `未找到 gemini-api CLI（${GEMINI_API_BIN}）` });
+          return;
+        }
+        const quotaNow = getGeminiQuotaSummary();
+        const chosenModel =
+          body.geminiModel && GEMINI_IMAGE_MODELS[body.geminiModel] && !GEMINI_VIDEO_BLOCK_RE.test(String(body.geminiModel))
+            ? String(body.geminiModel)
+            : quotaNow.defaultModel;
+        const chosenSize = "1K";
+        if (quotaNow.spentUsd >= quotaNow.hardCapUsd) {
+          sendJson(res, 400, {
+            ok: false,
+            error: `已达到本月本地硬上限（$${quotaNow.spentUsd.toFixed(4)} / $${quotaNow.hardCapUsd.toFixed(2)}），已拦截生成！请先核对 AI Studio 账单或调整上限。`,
+          });
+          return;
+        }
+
+        const rawTasks = Array.isArray(body.tasks) && body.tasks.length
+          ? body.tasks
+          : [{ videoId: reqPayload.videoId, segTitle: reqPayload.segTitle, shotHashes: reqPayload.shotHashes, shots: reqPayload.shots }];
+
+        // 自动扫描角色参考图（Lite 档为了最省最快默认不传参考图）
+        const refImages = [];
+        try {
+          const walkRefs = (dir, depth = 0) => {
+            if (depth > 2 || !fs.existsSync(dir)) return;
+            for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, ent.name);
+              if (ent.isDirectory()) walkRefs(full, depth + 1);
+              else if (/\.(jpg|jpeg|png|webp)$/i.test(ent.name) && refImages.length < 2) refImages.push(full);
+            }
+          };
+          walkRefs(ws.assetsDir);
+        } catch {}
+        const useRefs = chosenModel === "gemini-3.1-flash-lite-image" ? [] : refImages;
+
+        // 若上一轮队列已经结束，开启全新计数轮次；若仍在运行中，直接追加到队列尾部！
+        if (geminiQueueState.state !== "running") {
+          geminiQueueState = {
+            id: reqPayload.id,
+            state: "running",
+            engine: `gemini_${chosenModel}`,
+            totalCount: 0,
+            completedCount: 0,
+            failedCount: 0,
+            failedShots: [],
+            currentSegTitle: "",
+            cancelled: false,
+            updatedAt: new Date().toISOString(),
+            completedAt: "",
+          };
+        } else {
+          geminiQueueState.cancelled = false;
+          geminiQueueState.engine = `gemini_${chosenModel}`;
+        }
+
+        let addedCount = 0;
+        let skippedDup = 0;
+        for (const t of rawTasks) {
+          const tVid = t.videoId || reqPayload.videoId;
+          const tSegTitle = t.segTitle || reqPayload.segTitle || "seg";
+          const safeSegTag = String(tSegTitle).replace(/[^a-zA-Z0-9\u4e00-\u9fff]+/g, "");
+          for (const s of t.shots || []) {
+            const shotNo = Number(s.shotNo || 1);
+            const dedupeKey = `${ws.id}::${reqPayload.dramaId}::${tVid}::${shotNo}`;
+            if (geminiActiveKeys.has(dedupeKey)) {
+              skippedDup++;
+              continue;
+            }
+            const shotKey = `${tVid}::${shotNo}`;
+            const prompt = [
+              resolvedStyleHint,
+              `16:9电影宽银幕单幅画面（严禁拼格、严禁分格、严禁文字水印、严禁编号）`,
+              useRefs.length ? `请严格保持参考图中主角的外貌、发型与服装一致性` : "",
+              s.camera ? `景别运镜：${s.camera}` : "",
+              s.action ? `画面内容：${String(s.action).slice(0, 320)}` : s.title || "",
+            ]
+              .filter(Boolean)
+              .join("，");
+            geminiActiveKeys.add(dedupeKey);
+            geminiActiveShotKeys.add(shotKey);
+            geminiQueue.push({
+              key: dedupeKey,
+              shotKey,
+              reqId: reqPayload.id,
+              workspaceId: ws.id,
+              dramaId: reqPayload.dramaId,
+              videoId: tVid,
+              segTitle: tSegTitle,
+              safeSegTag,
+              shotNo,
+              padNo: String(shotNo).padStart(2, "0"),
+              shotHash: t.shotHashes?.[String(shotNo)] || reqPayload.shotHashes?.[String(shotNo)] || "",
+              shotTitle: s.title || "",
+              prompt,
+              model: chosenModel,
+              size: chosenSize,
+              useRefs,
+              framesDir: ws.subdirs.frames,
+              frameReqFile: FRAME_REQ_FILE,
+            });
+            addedCount++;
+          }
+        }
+
+        if (addedCount > 0) {
+          geminiQueueState.totalCount += addedCount;
+          if (!geminiQueueState.currentSegTitle) {
+            const first = geminiQueue[0];
+            geminiQueueState.currentSegTitle = first ? `${first.segTitle} · 镜${first.shotNo}` : reqPayload.segTitle;
+          }
+        }
+        syncGeminiStatusToFile(FRAME_REQ_FILE);
+        startGeminiQueueWorkers();
+
+        const snap = getGeminiQueueSnapshot();
+        reqPayload.id = snap.id;
+        reqPayload.state = snap.state;
+        reqPayload.dispatched = true;
+        reqPayload.engine = snap.engine;
+        reqPayload.totalCount = snap.totalCount;
+        reqPayload.completedCount = snap.completedCount;
+        reqPayload.failedCount = snap.failedCount;
+        reqPayload.currentSegTitle = snap.currentSegTitle;
+        reqPayload.cancelled = false;
+
+        sendJson(res, 200, {
+          ok: true,
+          dispatched: true,
+          queued: addedCount > 0 && snap.pendingCount > addedCount,
+          addedCount,
+          skippedDup,
+          deduped: addedCount === 0 && skippedDup > 0,
+          message: addedCount === 0 && skippedDup > 0 ? "所选镜头已在排队生成中，未重复提交" : undefined,
+          engine: snap.engine,
+          quota: getGeminiQuotaSummary(),
+          geminiQueue: snap,
+          request: reqPayload,
+        });
+        return;
+      }
+
+      // 🚀 智谱 cogview-3-flash 极速直连通道（支持单段/补绘/单镜/整集；2路稳健并发 + 429自动退避重试 + 实时取消）
+      const isZhipuMode =
+        reqPayload.mode === "zhipu_fast" ||
+        reqPayload.mode === "zhipu_stale" ||
+        reqPayload.mode === "zhipu_single" ||
+        reqPayload.mode === "zhipu_episode";
+      if (isZhipuMode) {
+        const zhipuCfgPath = path.join(path.dirname(fileURLToPath(import.meta.url)), ".zhipu_config.json");
+        let zhipuCfg = null;
+        try {
+          if (fs.existsSync(zhipuCfgPath)) zhipuCfg = JSON.parse(fs.readFileSync(zhipuCfgPath, "utf8"));
+        } catch {}
+        const apiKey = String(zhipuCfg?.apiKey || process.env.ZHIPU_API_KEY || "").trim();
+        if (!apiKey) {
+          sendJson(res, 400, { ok: false, error: "未配置智谱 API Key（tools/.zhipu_config.json）" });
+          return;
+        }
+        // 支持整集批量任务队列：tasks = [{ videoId, segTitle, shotHashes, shots: [...] }, ...]
+        const rawTasks = Array.isArray(body.tasks) && body.tasks.length
+          ? body.tasks
+          : [{ videoId: reqPayload.videoId, segTitle: reqPayload.segTitle, shotHashes: reqPayload.shotHashes, shots: reqPayload.shots }];
+        const flatQueue = [];
+        for (const t of rawTasks) {
+          for (const s of t.shots || []) {
+            flatQueue.push({
+              videoId: t.videoId || reqPayload.videoId,
+              segTitle: t.segTitle || reqPayload.segTitle,
+              shotHash: t.shotHashes?.[String(s.shotNo)] || reqPayload.shotHashes?.[String(s.shotNo)] || "",
+              shot: s,
+            });
+          }
+        }
+
+        reqPayload.state = "running";
+        reqPayload.dispatched = true;
+        reqPayload.engine = "zhipu_cogview3_flash";
+        reqPayload.totalCount = flatQueue.length;
+        reqPayload.completedCount = 0;
+        reqPayload.failedCount = 0;
+        reqPayload.currentSegTitle = flatQueue[0]?.segTitle || reqPayload.segTitle;
+        reqPayload.cancelled = false;
+        fs.writeFileSync(FRAME_REQ_FILE, JSON.stringify(reqPayload, null, 2), "utf8");
+
+        const wsSnapshot = { ...ws };
+        const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+        const isCancelled = () => {
+          try {
+            if (!fs.existsSync(FRAME_REQ_FILE)) return false;
+            const cur = JSON.parse(fs.readFileSync(FRAME_REQ_FILE, "utf8"));
+            return cur.id === reqPayload.id && (cur.cancelled === true || cur.state === "cancelled");
+          } catch {
+            return false;
+          }
+        };
+
+        (async () => {
+          const model = zhipuCfg?.model || "cogview-3-flash";
+          const size = zhipuCfg?.size || "1344x768";
+          fs.mkdirSync(wsSnapshot.subdirs.frames, { recursive: true });
+          const failedShots = [];
+          const CONCURRENCY = 2; // 智谱免费模型限流安全并发 = 2
+          let cursor = 0;
+          let completedCount = 0;
+
+          const persistProgress = (extra = {}) => {
+            try {
+              const cur = fs.existsSync(FRAME_REQ_FILE) ? JSON.parse(fs.readFileSync(FRAME_REQ_FILE, "utf8")) : reqPayload;
+              if (cur.id !== reqPayload.id) return;
+              Object.assign(cur, {
+                completedCount,
+                shotCount: completedCount,
+                totalCount: flatQueue.length,
+                failedCount: failedShots.length,
+                failedShots: failedShots.slice(-20),
+                ...extra,
+              });
+              fs.writeFileSync(FRAME_REQ_FILE, JSON.stringify(cur, null, 2), "utf8");
+            } catch {}
+          };
+
+          const saveSingleShotToDraft = (videoId, shotNo, fileName, shotHash) => {
+            try {
+              runWithWorkspace(wsSnapshot.id, () => {
+                const draft = loadDraft(reqPayload.dramaId);
+                if (!draft.segmentState) draft.segmentState = {};
+                const segSt = draft.segmentState[videoId] || {};
+                segSt.shotImages = {
+                  ...(segSt.shotImages || {}),
+                  [String(shotNo)]: {
+                    url: `/api/review-media/frames/${encodeURIComponent(fileName)}`,
+                    engine: model,
+                    updatedAt: new Date().toISOString(),
+                  },
+                };
+                if (shotHash) {
+                  segSt.shotImageHashes = { ...(segSt.shotImageHashes || {}), [String(shotNo)]: shotHash };
+                }
+                draft.segmentState[videoId] = segSt;
+                saveDraft(reqPayload.dramaId, draft);
+              });
+            } catch {}
+          };
+
+          const worker = async () => {
+            while (cursor < flatQueue.length) {
+              if (isCancelled()) return;
+              const item = flatQueue[cursor++];
+              const s = item.shot;
+              const shotNo = Number(s.shotNo || 1);
+              const padNo = String(shotNo).padStart(2, "0");
+              const safeSegTag = String(item.segTitle || "seg").replace(/[^a-zA-Z0-9\u4e00-\u9fff]+/g, "");
+              persistProgress({ currentSegTitle: item.segTitle || reqPayload.segTitle });
+
+              const prompt = [
+                resolvedStyleHint,
+                `16:9电影宽银幕单幅画面（严禁拼格、严禁分格、严禁文字水印）`,
+                s.camera ? `景别运镜：${s.camera}` : "",
+                s.action ? `画面内容：${String(s.action).slice(0, 260)}` : s.title || "",
+              ]
+                .filter(Boolean)
+                .join("，");
+
+              let ok = false;
+              let lastErr = "";
+              for (let attempt = 0; attempt < 4; attempt++) {
+                if (isCancelled()) return;
+                try {
+                  const r = await fetch("https://open.bigmodel.cn/api/paas/v4/images/generations", {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      Authorization: `Bearer ${apiKey}`,
+                    },
+                    body: JSON.stringify({ model, prompt, size }),
+                  });
+                  const j = await r.json().catch(() => ({}));
+                  const imgUrl = j?.data?.[0]?.url;
+                  if (r.status === 429 || String(j?.error?.message || "").includes("速率限制")) {
+                    lastErr = j?.error?.message || "速率限制 (429)";
+                    await sleepMs(2500 * (attempt + 1));
+                    continue;
+                  }
+                  if (!r.ok || !imgUrl) throw new Error(j?.error?.message || `HTTP ${r.status}`);
+                  const imgResp = await fetch(imgUrl);
+                  if (!imgResp.ok) throw new Error(`下载图片失败 HTTP ${imgResp.status}`);
+                  const buf = Buffer.from(await imgResp.arrayBuffer());
+                  const fileName = `${reqPayload.id}_${safeSegTag}_shot_${padNo}.png`;
+                  fs.writeFileSync(path.join(wsSnapshot.subdirs.frames, fileName), buf);
+                  saveSingleShotToDraft(item.videoId, shotNo, fileName, item.shotHash);
+                  completedCount++;
+                  ok = true;
+                  persistProgress({ currentSegTitle: item.segTitle || reqPayload.segTitle });
+                  break;
+                } catch (err) {
+                  lastErr = err?.message || String(err);
+                  if (attempt < 2) await sleepMs(1500);
+                }
+              }
+              if (!ok && !isCancelled()) {
+                failedShots.push({ segTitle: item.segTitle, shotNo, error: lastErr });
+                persistProgress();
+              }
+              // 轻微错峰防止背靠背撞限流
+              await sleepMs(400);
+            }
+          };
+
+          await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(1, flatQueue.length)) }, () => worker()));
+
+          persistProgress({
+            state: isCancelled() ? "cancelled" : "done",
+            completedAt: new Date().toISOString(),
+          });
+        })();
+
+        sendJson(res, 200, { ok: true, dispatched: true, engine: "zhipu_cogview3_flash", request: reqPayload });
+        return;
+      }
+
+      // 自动唤醒本机 Antigravity 后台执行生图并回写
+      try {
+        const cfg = resolveAntigravityConfig();
+        if (cfg.lsAddress && cfg.csrfToken) {
+          const modeLabels = {
+            hd_per_shot: "逐镜高清（1镜1张独立大图，不拼格）",
+            hd_per_shot_plus_grid: "逐镜高清 + 多格整图",
+            fast_grid_only: "快速多格整图",
+            fast_grid: "快速多格整图",
+            single_shot: `单镜高清（镜 ${reqPayload.targetShotNo || 1}）`,
+            stale_only: "仅补绘过期/缺失镜",
+          };
+          const modeLabel = modeLabels[reqPayload.mode] || reqPayload.mode;
+          const wsQuery = `?ws=${encodeURIComponent(ws.id)}`;
+          const isGridOnly = reqPayload.mode === "fast_grid" || reqPayload.mode === "fast_grid_only";
+          const needGrid = isGridOnly || reqPayload.mode === "hd_per_shot_plus_grid";
+          // 预扫描本地角色基准图路径直接内联给生图助手，省去冷启动翻目录步数
+          const refImages = [];
+          try {
+            const walkRefs = (dir, depth = 0) => {
+              if (depth > 2 || !fs.existsSync(dir)) return;
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) walkRefs(full, depth + 1);
+                else if (/\.(jpg|jpeg|png|webp)$/i.test(ent.name) && refImages.length < 4) refImages.push(full);
+              }
+            };
+            walkRefs(ws.assetsDir);
+          } catch {}
+          const shotsBrief = (reqPayload.shots || [])
+            .map((s) => `- 镜${s.shotNo}（${s.title || ""}｜${s.camera || ""}）：${String(s.action || "").slice(0, 140)}`)
+            .join("\n");
+          const outputRule = isGridOnly
+            ? `- 输出规则：仅生成 1 张多格分镜整图，存为 \`${ws.subdirs.storyboards}/${reqPayload.id}_grid.png\`，回写 \`gridImage\`。`
+            : needGrid
+            ? `- 输出规则：调用 \`image-generator\` 为每镜生成 1 张独立 16:9 高清大图存 \`${ws.subdirs.frames}/${reqPayload.id}_shot_XX.png\`，并生成 1 张多格整图存 \`${ws.subdirs.storyboards}/${reqPayload.id}_grid.png\`。`
+            : `- 输出规则（**最高优先级极速并发铁律**）：不要分批排队！请在**同一轮工具调用里一次性全并发调用所有 ${(reqPayload.shots || []).length} 个 \`image-generator\`**（1镜1张独立 16:9 高清横屏大图，严禁拼格、严禁编号水印），全部保存到 \`${ws.subdirs.frames}/${reqPayload.id}_shot_XX.png\`（如 \`shot_01.png\`）。`;
+          const dispatchPrompt = [
+            `你是导演审片台的「🎨 AI生画面」极速全并发执行助手（禁止废话、禁止先翻目录、第一轮直接全并发出图）。`,
+            `- 剧目：${ws.name} ｜ 文档：${reqPayload.docName} ｜ 段落：${reqPayload.segTitle} ｜ 模式：${modeLabel} ｜ 请求ID：\`${reqPayload.id}\``,
+            `- 画风铁律：\`${resolvedStyleHint}\`（严禁串成其他剧目画风）`,
+            refImages.length ? `- 角色/场景参考图（已定位，如首轮需参考可与生图同步或直接按描述画）：${refImages.map((p) => `\`${p}\``).join("、")}` : `- 参考图目录：\`${ws.assetsDir}\``,
+            `- 待生成镜头清单（共 ${(reqPayload.shots || []).length} 镜；无需再读 JSON，直接按下方清单单轮全并发出图）：`,
+            shotsBrief || "（请从请求 JSON 读取）",
+            outputRule,
+            `- 全部图片落盘后，立刻单次 curl POST 回写到 \`http://127.0.0.1:${PORT}/api/apply-visual-frames${wsQuery}\`：`,
+            `  JSON 包含 \`dramaId: "${reqPayload.dramaId}"\`、\`videoId: "${reqPayload.videoId}"\`${needGrid ? `、\`gridImage: {"url":"/api/review-media/storyboards/${reqPayload.id}_grid.png","name":"AI 多格分镜整图"}\`` : ""}、\`shotImages\`（如 \`{"1":{"url":"/api/review-media/frames/${reqPayload.id}_shot_01.png"}}\`）、\`shotHashes\`（可直接照抄 \`${FRAME_REQ_FILE}\` 中的 shotHashes）、\`clearRequest: true\`，返回 \`"ok": true\` 即结束。`,
+          ].join("\n");
+
+          const lsUrl = `http://${cfg.lsAddress}/product.v1.ConversationService/CreateConversation`;
+          const payload = {
+            title: `🎨生画面 · ${ws.name} · ${reqPayload.segTitle} (${modeLabel})`,
+            model: "flash",
+            tags: ["review-visual-frames", reqPayload.mode],
+            prompt: [{ text: dispatchPrompt }],
+          };
+          if (cfg.projectId) payload.projectId = cfg.projectId;
+          const resp = await fetch(lsUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Connect-Protocol-Version": "1",
+              "x-antigravity-csrf-token": cfg.csrfToken,
+            },
+            body: JSON.stringify(payload),
+          });
+          const json = await resp.json().catch(() => ({}));
+          if (resp.ok) {
+            reqPayload.state = "running";
+            reqPayload.dispatched = true;
+            reqPayload.conversationId = json?.conversation?.id || "";
+            fs.writeFileSync(FRAME_REQ_FILE, JSON.stringify(reqPayload, null, 2), "utf8");
+          }
+        }
+      } catch {}
+
+      sendJson(res, 200, { ok: true, dispatched: reqPayload.dispatched, request: reqPayload });
+      return;
+    }
+
+    if (pathname === "/api/segment-status" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const { dramaId, videoId, reviewStatus = "editing", locked = false, nextVideoId = "", markNextRipple = false } = body || {};
+      if (!dramaId || !videoId) {
+        sendJson(res, 400, { ok: false, error: "缺少 dramaId 或 videoId" });
+        return;
+      }
+      const draft = loadDraft(dramaId);
+      if (!draft.segmentState) draft.segmentState = {};
+      const segSt = draft.segmentState[videoId] || {};
+      segSt.reviewStatus = reviewStatus;
+      segSt.locked = Boolean(locked);
+      segSt.upstreamChanged = false;
+      segSt.statusUpdatedAt = new Date().toISOString();
+      draft.segmentState[videoId] = segSt;
+      // 1 层跨段连带：当本段标记通过且曾被修改时，仅给紧邻下一段标黄灯（绝不自动递归重写）
+      if (reviewStatus === "approved" && markNextRipple && nextVideoId) {
+        const nextSt = draft.segmentState[nextVideoId] || {};
+        nextSt.upstreamChanged = true;
+        nextSt.upstreamSourceTitle = body.segTitle || "";
+        draft.segmentState[nextVideoId] = nextSt;
+      }
+      saveDraft(dramaId, draft);
+      sendJson(res, 200, { ok: true, segmentState: segSt });
+      return;
+    }
+
+    if (pathname === "/api/cancel-visual-frames" && req.method === "POST") {
+      geminiQueueState.cancelled = true;
+      geminiQueue.length = 0;
+      if (geminiWorkersRunning === 0) {
+        geminiQueueState.state = "cancelled";
+        geminiActiveKeys.clear();
+        geminiActiveShotKeys.clear();
+      }
+      try {
+        if (fs.existsSync(FRAME_REQ_FILE)) {
+          const cur = JSON.parse(fs.readFileSync(FRAME_REQ_FILE, "utf8"));
+          cur.cancelled = true;
+          cur.state = "cancelled";
+          cur.completedAt = new Date().toISOString();
+          fs.writeFileSync(FRAME_REQ_FILE, JSON.stringify(cur, null, 2), "utf8");
+        }
+      } catch {}
+      sendJson(res, 200, { ok: true, geminiQueue: getGeminiQueueSnapshot() });
+      return;
+    }
+
+    if (pathname === "/api/visual-frames-status" && req.method === "GET") {
+      let data = null;
+      try {
+        if (fs.existsSync(FRAME_REQ_FILE)) data = JSON.parse(fs.readFileSync(FRAME_REQ_FILE, "utf8"));
+      } catch {}
+      // 流式进度扫描：后台落盘 1 张图就立刻返回 partialShotImages + 精确计数
+      let progress = null;
+      if (data && data.id) {
+        const ws = getWs();
+        const partialShotImages = {};
+        let partialGridUrl = "";
+        if (data.state === "running" || data.state === "requested") {
+          try {
+            if (fs.existsSync(ws.subdirs.frames)) {
+              const prefix = `${data.id}_`;
+              for (const f of fs.readdirSync(ws.subdirs.frames)) {
+                if (f.startsWith(prefix) && /\.(png|jpg|jpeg|webp)$/i.test(f)) {
+                  const m = f.match(/_shot_0*(\d+)\./i);
+                  if (m) partialShotImages[String(Number(m[1]))] = `/api/review-media/frames/${encodeURIComponent(f)}`;
+                }
+              }
+            }
+            if (fs.existsSync(ws.subdirs.storyboards)) {
+              const gPrefix = `${data.id}_grid`;
+              const gf = fs.readdirSync(ws.subdirs.storyboards).find((f) => f.startsWith(gPrefix) && /\.(png|jpg|jpeg|webp)$/i.test(f));
+              if (gf) partialGridUrl = `/api/review-media/storyboards/${encodeURIComponent(gf)}`;
+            }
+          } catch {}
+        }
+        const completedCount =
+          typeof data.completedCount === "number" ? data.completedCount : Object.keys(partialShotImages).length;
+        const totalCount =
+          typeof data.totalCount === "number" ? data.totalCount : Array.isArray(data.shots) ? data.shots.length : 0;
+        progress = {
+          completedCount,
+          totalCount,
+          failedCount: Number(data.failedCount || 0),
+          currentSegTitle: data.currentSegTitle || data.segTitle || "",
+          partialShotImages,
+          partialGridUrl,
+        };
+      }
+      const gqSnap = getGeminiQueueSnapshot();
+      if (gqSnap.state === "running") {
+        data = {
+          ...(data || {}),
+          id: gqSnap.id,
+          state: "running",
+          engine: gqSnap.engine,
+          totalCount: gqSnap.totalCount,
+          completedCount: gqSnap.completedCount,
+          failedCount: gqSnap.failedCount,
+          currentSegTitle: gqSnap.currentSegTitle,
+        };
+        progress = {
+          completedCount: gqSnap.completedCount,
+          totalCount: gqSnap.totalCount,
+          failedCount: gqSnap.failedCount,
+          currentSegTitle: gqSnap.currentSegTitle,
+          activeShotKeys: gqSnap.activeShotKeys,
+          partialShotImages: progress?.partialShotImages || {},
+          partialGridUrl: progress?.partialGridUrl || "",
+        };
+      } else if (gqSnap.state === "done" || gqSnap.state === "cancelled") {
+        if (!data || data.id === gqSnap.id || String(data?.engine || "").startsWith("gemini_")) {
+          data = { ...(data || {}), id: gqSnap.id, state: gqSnap.state, engine: gqSnap.engine, totalCount: gqSnap.totalCount, completedCount: gqSnap.completedCount, failedCount: gqSnap.failedCount, currentSegTitle: gqSnap.currentSegTitle };
+          progress = {
+            completedCount: gqSnap.completedCount,
+            totalCount: gqSnap.totalCount,
+            failedCount: gqSnap.failedCount,
+            currentSegTitle: gqSnap.currentSegTitle,
+            activeShotKeys: [],
+            partialShotImages: {},
+            partialGridUrl: "",
+          };
+        }
+      }
+      sendJson(res, 200, { ok: true, request: data, progress, geminiQuota: getGeminiQuotaSummary(), geminiQueue: gqSnap });
+      return;
+    }
+
+    if (pathname === "/api/open-in-finder" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const rel = String(body?.relPath || "").replace(/^\/+/, "");
+      const wsRoot = getWs().root;
+      const target = path.resolve(wsRoot, rel);
+      if (!rel || !target.startsWith(wsRoot + path.sep) || !fs.existsSync(target)) {
+        sendJson(res, 400, { ok: false, error: "找不到可打开的导出文件" });
+        return;
+      }
+      execFile("open", ["-R", target], () => {});
+      sendJson(res, 200, { ok: true, path: target });
+      return;
+    }
+
+    if (pathname === "/api/apply-visual-frames" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const { dramaId, videoId, gridImage, shotImages, shotHashes, clearRequest = true } = body || {};
+      if (!dramaId || !videoId) {
+        sendJson(res, 400, { ok: false, error: "缺少 dramaId 或 videoId" });
+        return;
+      }
+      const draft = loadDraft(dramaId);
+      if (!draft.segmentState) draft.segmentState = {};
+      const segSt = draft.segmentState[videoId] || {};
+      const normalizeMediaUrl = (rawUrl, defaultFolder) => {
+        const s = String(rawUrl || "").trim();
+        if (!s) return "";
+        if (s.startsWith("/api/review-media/")) return s;
+        if (s.startsWith("/api/file/")) return s.replace(/^\/api\/file\//, "/api/review-media/");
+        const fileName = path.basename(s.split("?")[0]);
+        return `/api/review-media/${defaultFolder}/${encodeURIComponent(fileName)}`;
+      };
+      const verifyMediaExists = (url) => {
+        const m = String(url || "").match(/^\/api\/review-media\/([^/]+)\/(.+)$/);
+        if (!m) return false;
+        const folder = m[1];
+        const rel = decodeURIComponent(m[2].split("?")[0]);
+        return Boolean(resolveReviewMediaFile(folder, rel));
+      };
+      const missingFiles = [];
+      if (gridImage && gridImage.url) {
+        const cleanGridUrl = normalizeMediaUrl(gridImage.url, "storyboards");
+        if (!verifyMediaExists(cleanGridUrl)) {
+          missingFiles.push(cleanGridUrl);
+        } else {
+          const list = Array.isArray(segSt.storyboardImages) ? segSt.storyboardImages : [];
+          const entry = {
+            id: gridImage.id || `grid_${Date.now().toString(36)}`,
+            name: gridImage.name || "AI 多格分镜整图",
+            url: cleanGridUrl,
+            absPath: gridImage.absPath || "",
+            isGrid: true,
+            createdAt: new Date().toISOString(),
+          };
+          segSt.storyboardImages = [entry, ...list.filter((x) => x.url !== entry.url)];
+        }
+      }
+      if (shotImages && typeof shotImages === "object") {
+        const cleanedShots = {};
+        for (const [k, rawU] of Object.entries(shotImages)) {
+          const urlVal = typeof rawU === "string" ? rawU : rawU?.url || "";
+          const cleanU = normalizeMediaUrl(urlVal, "frames");
+          if (verifyMediaExists(cleanU)) {
+            cleanedShots[String(k)] = {
+              ...(typeof rawU === "object" && rawU ? rawU : {}),
+              url: cleanU,
+              updatedAt: new Date().toISOString(),
+            };
+          } else {
+            missingFiles.push(cleanU);
+          }
+        }
+        segSt.shotImages = { ...(segSt.shotImages || {}), ...cleanedShots };
+      }
+      if (missingFiles.length && !Object.keys(segSt.shotImages || {}).length && !(segSt.storyboardImages || []).length) {
+        sendJson(res, 400, { ok: false, error: `回写失败：磁盘上找不到图片文件 ${missingFiles.slice(0, 3).join(", ")}` });
+        return;
+      }
+      if (shotHashes && typeof shotHashes === "object") {
+        segSt.shotImageHashes = { ...(segSt.shotImageHashes || {}), ...shotHashes };
+      }
+      draft.segmentState[videoId] = segSt;
+      saveDraft(dramaId, draft);
+      if (clearRequest) {
+        try {
+          const prev = fs.existsSync(FRAME_REQ_FILE) ? JSON.parse(fs.readFileSync(FRAME_REQ_FILE, "utf8")) : {};
+          const doneObj = {
+            ...prev,
+            state: "done",
+            completedAt: new Date().toISOString(),
+            dramaId,
+            videoId,
+            hasGrid: Boolean(gridImage?.url),
+            shotCount: shotImages ? Object.keys(shotImages).length : 0,
+          };
+          fs.writeFileSync(FRAME_REQ_FILE, JSON.stringify(doneObj, null, 2), "utf8");
+        } catch {}
+      }
+      sendJson(res, 200, { ok: true, segmentState: segSt });
+      return;
+    }
+
+    // 2. Static UI files
+    let uiFile = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    if (uiFile.includes("..")) {
+      res.writeHead(400);
+      res.end("Bad path");
+      return;
+    }
+    const fullUi = path.join(UI_DIR, uiFile);
+    if (fs.existsSync(fullUi) && fs.statSync(fullUi).isFile()) {
+      const ext = path.extname(fullUi).toLowerCase();
+      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-store" });
+      fs.createReadStream(fullUi).pipe(res);
+      return;
+    }
+
+    res.writeHead(404);
+    res.end("Not found");
+    } catch (err) {
+      console.error("[review_server error]", err);
+      sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+    }
+  });
+});
+
+server.on("error", async (err) => {
+  if (err?.code === "EADDRINUSE") {
+    const lsAddress = (process.env.ANTIGRAVITY_LS_ADDRESS || "").trim();
+    const csrfToken = (process.env.ANTIGRAVITY_CSRF_TOKEN || "").trim();
+    const projectId = (process.env.ANTIGRAVITY_PROJECT_ID || "").trim();
+    if (lsAddress && csrfToken) {
+      try {
+        const resp = await fetch(`http://${HOST}:${PORT}/api/create/agy-sync`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ lsAddress, csrfToken, projectId }),
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (resp.ok && json?.ok) {
+          console.log(`✅ 端口 ${PORT} 已在运行，已自动热同步最新 Antigravity 直连凭据：${json.engine?.engineName} (${lsAddress})`);
+          process.exit(0);
+        }
+      } catch {}
+    }
+    console.error(`❌ 端口 ${PORT} 已被占用，且无法自动同步直连凭据`);
+    process.exit(1);
+  }
+  throw err;
+});
+
+server.listen(PORT, HOST, async () => {
+  const agy = await probeAntigravityEngineInfo({ force: true });
+  console.log(`🎬 导演对标审片台 ${getCurrentToolVersion()}（达芬奇工作台版）已启动：http://${HOST}:${PORT}`);
+  console.log(`   工作区根目录：${REPO_ROOT}`);
+  console.log(`   审片包落盘目录：${REVIEW_DIR}`);
+  console.log(`   ✨ 创作引擎：${agy.engineName}${agy.connected ? ` (${agy.lsAddress})` : agy.lastError ? ` [${agy.lastError}]` : ""}`);
+});
