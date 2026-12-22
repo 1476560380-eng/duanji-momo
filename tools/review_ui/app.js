@@ -880,9 +880,20 @@ function renderAll() {
   updateGlobalCounts();
 }
 
+function isAnnotationPendingForAi(a) {
+  if (!a) return false;
+  if (a.aiResponse) {
+    return a.aiResponse.status === "rejected";
+  }
+  return a.aiStatus !== "processing";
+}
+
 function updateGlobalCounts() {
-  const total = (state.draft?.annotations || []).length;
-  $("annTotalCount").textContent = String(total);
+  const docVidSet = new Set(getDocVideos().map((v) => v.id));
+  const pending = (state.draft?.annotations || []).filter(
+    (a) => (!docVidSet.size || docVidSet.has(a.videoId)) && isAnnotationPendingForAi(a)
+  ).length;
+  $("annTotalCount").textContent = String(pending);
   const poolCnt = (state.drama?.moyuwanStoryboardPool || []).length;
   $("moyuwanBoardCount").textContent = String(poolCnt);
   $("mediaBoardPoolCount").textContent = String(poolCnt);
@@ -982,6 +993,7 @@ function renderSegmentBar() {
           ? "board"
           : "";
       const anns = (state.draft.annotations || []).filter((a) => a.videoId === v.id);
+      const activeAnns = anns.filter((a) => !a.aiResponse || a.aiResponse.status !== "approved");
       const hasAi = anns.some((a) => a.aiResponse && a.aiResponse.status === "proposed");
       const hasRef = anns.some((a) => Boolean(a.attachedRef));
       const active = v.id === state.currentVideoId ? "active" : "";
@@ -1000,7 +1012,7 @@ function renderSegmentBar() {
         ${statusFlag}
         ${hasRef ? `<span title="本段已挂摄影参考图" style="margin-left:2px;">📌</span>` : ""}
         ${hasVid ? svgIc("play") : ""}
-        ${anns.length ? `<span class="seg-badge">${anns.length}</span>` : ""}
+        ${activeAnns.length ? `<span class="seg-badge" title="本段有 ${activeAnns.length} 条待发/待验收指令（已拍板的不计入）">${activeAnns.length}</span>` : ""}
         ${hasAi ? `<span class="seg-ai-dot" title="有 AI 新方案待验收"></span>` : ""}
       </button>`;
     })
@@ -3566,7 +3578,7 @@ async function submitToAiAndExport(opts = {}) {
   }
   await reviewApi.saveDraft(state.currentDramaId, state.draft);
   const res = await reviewApi.exportPack(state.currentDramaId, state.currentDocName, true, autoDispatch);
-  if (!res.ok) return showToast("提交失败");
+  if (!res.ok) return showToast(res.error || "提交失败");
   // Reload draft so processing badges show immediately
   const fresh = await reviewApi.loadDrama(state.currentDramaId);
   state.draft = fresh.draft;
@@ -5746,8 +5758,10 @@ window.switchPageTo = switchPage;
 window.__REVIEW_BRIDGE__ = {
   state,
   getCurrentVideo,
+  getDocVideos,
   getEffectiveShots,
   getSegState,
+  isAnnotationPendingForAi,
   scheduleSave,
   renderSegmentBar,
   renderTimelineShots,

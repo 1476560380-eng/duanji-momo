@@ -748,8 +748,16 @@
 
     // 2. 镜头胶囊条（支持多选 + 标出已挂参考图的镜头）
     const shotPillsEl = document.getElementById("dcShotPills");
-    const allAnns = b.state.draft.annotations || [];
+    const docVidSet = new Set((b.getDocVideos?.() || []).map((x) => x.id));
+    const allAnns = (b.state.draft.annotations || []).filter((a) => !docVidSet.size || docVidSet.has(a.videoId));
     const segAnns = v ? allAnns.filter((a) => a.videoId === v.id) : [];
+    const isPending = (a) =>
+      b.isAnnotationPendingForAi
+        ? b.isAnnotationPendingForAi(a)
+        : a.aiResponse
+        ? a.aiResponse.status === "rejected"
+        : a.aiStatus !== "processing";
+    const readyAnns = allAnns.filter(isPending);
 
     if (shotPillsEl) {
       shotPillsEl.classList.toggle("hidden", dc.scopeMode !== "shots");
@@ -793,13 +801,20 @@
       }
     }
 
-    // 4. 计数条
+    // 4. 计数条（直发 AI 只计本轮待发新指令，已改/已拍板归零不重复计数）
     const segCntEl = document.getElementById("dcSegCnt");
     const allCntEl = document.getElementById("dcAllCnt");
     const readyCntEl = document.getElementById("dcReadyCnt");
+    const sendBtnEl = document.getElementById("dcSendAiNowBtn");
     if (segCntEl) segCntEl.textContent = String(segAnns.length);
     if (allCntEl) allCntEl.textContent = String(allAnns.length);
-    if (readyCntEl) readyCntEl.textContent = String(allAnns.length);
+    if (readyCntEl) readyCntEl.textContent = String(readyAnns.length);
+    if (sendBtnEl) {
+      sendBtnEl.classList.toggle("is-zero", readyAnns.length === 0);
+      sendBtnEl.title = readyAnns.length
+        ? `仅发送这 ${readyAnns.length} 条新指令给 Antigravity 满血专窗（已改/已拍板的不会重复发送）`
+        : "当前暂无新指令待发送（之前已改/已拍板的不计入，新口述一条会从 1 开始计）";
+    }
 
     // 5. 渲染聊天消息流
     const stream = document.getElementById("dcMsgStream");
@@ -836,7 +851,8 @@
                 : "🟢 连戏通过"
               : "";
 
-            return `<div class="dc-msg" data-ann-id="${esc(a.id)}">
+            const settledCls = ai?.status === "approved" ? " dc-settled" : "";
+            return `<div class="dc-msg${settledCls}" data-ann-id="${esc(a.id)}">
               <div class="dc-msg-hd">
                 <span class="dc-msg-target" data-jump-ann="${esc(a.id)}" title="点击跳回对应段落/镜头">${esc(tLabel)}</span>
                 <span class="status-pill ${esc(st.cls)}">${st.spinning ? `<span class="spinner-dot"></span>` : ""}${esc(st.label)}</span>
@@ -871,7 +887,7 @@
                 ${
                   ref?.lockAsset
                     ? `<span class="dc-safe-badge">🛡️ 防穿帮${ref.lockTrans ? " + 查前后镜" : ""}</span>`
-                    : `<span style="color:var(--text-muted);">${ai ? (ai.status === "approved" ? "✅ 已拍板落盘" : "点击右侧对比并拍板落盘") : ref ? "新建/封面模式" : "可拖参考图到此气泡追加"}</span>`
+                    : `<span style="color:var(--text-muted);">${ai ? (ai.status === "approved" ? "✅ 已拍板落盘（不再重复发AI）" : "点击右侧对比并拍板落盘") : ref ? "新建/封面模式" : "可拖参考图到此气泡追加"}</span>`
                 }
                 <div style="display:flex;gap:5px;align-items:center;">
                   ${

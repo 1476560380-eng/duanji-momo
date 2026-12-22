@@ -890,7 +890,15 @@ function buildWorkspaceContextMap(wsCur, docName = "") {
   return { storyboardFile, scriptFile, assetsFile, ledgerFiles: ledgerFiles.slice(0, 4), novelFile };
 }
 
-function buildReviewPackMarkdown({ drama, docName, draft, roundNo }) {
+function isAnnotationPendingForAi(a) {
+  if (!a) return false;
+  if (a.aiResponse) {
+    return a.aiResponse.status === "rejected";
+  }
+  return a.aiStatus !== "processing";
+}
+
+function buildReviewPackMarkdown({ drama, docName, draft, roundNo, targetAnnIds = null }) {
   const segById = new Map();
   for (const v of drama.videos || []) segById.set(v.id, v);
 
@@ -899,7 +907,10 @@ function buildReviewPackMarkdown({ drama, docName, draft, roundNo }) {
     : drama.videos || [];
   const targetIds = new Set(targetVideos.map((v) => v.id));
 
-  const anns = (draft.annotations || []).filter((a) => !docName || targetIds.has(a.videoId));
+  const docAnns = (draft.annotations || []).filter((a) => !docName || targetIds.has(a.videoId));
+  const anns = targetAnnIds
+    ? docAnns.filter((a) => targetAnnIds.has(a.id))
+    : docAnns.filter(isAnnotationPendingForAi);
   const posList = (draft.positives || []).filter((p) => !docName || targetIds.has(p.videoId));
 
   const wsCur = getWs();
@@ -935,7 +946,7 @@ function buildReviewPackMarkdown({ drama, docName, draft, roundNo }) {
   );
   lines.push("");
 
-  const priorHistory = (draft.annotations || []).filter(
+  const priorHistory = docAnns.filter(
     (a) => a.aiResponse && (a.aiResponse.status === "approved" || a.aiResponse.status === "rejected")
   );
   if (priorHistory.length) {
@@ -2119,9 +2130,28 @@ const server = http.createServer((req, res) => {
       const { dramaId, docName, markProcessing = false, annIds = null, autoDispatch = true } = await readJsonBody(req);
       const drama = await loadDramaData(dramaId);
       const draft = loadDraft(dramaId);
+      const docVidSet = docName
+        ? new Set((drama.videos || []).filter((v) => v.docName === docName).map((v) => v.id))
+        : null;
+      const docAnns = (draft.annotations || []).filter((a) => !docVidSet || docVidSet.has(a.videoId));
+      const targetIds = new Set(
+        Array.isArray(annIds) && annIds.length
+          ? annIds
+          : docAnns.filter(isAnnotationPendingForAi).map((a) => a.id)
+      );
+      const hasActivePatch = (drama.videos || []).some(
+        (v) => (!docVidSet || docVidSet.has(v.id)) && Boolean((draft.segmentState || {})[v.id]?.patch?.enabled)
+      );
+      if (autoDispatch && markProcessing && targetIds.size === 0 && !hasActivePatch) {
+        sendJson(res, 200, {
+          ok: false,
+          empty: true,
+          error: "当前没有新的待发指令（之前已改/已拍板的不会重复发给 AI；新口述一条会从 1 开始计）",
+        });
+        return;
+      }
       draft.exportCount = (draft.exportCount || 0) + 1;
       const roundNo = draft.exportCount;
-      const targetIds = new Set(Array.isArray(annIds) && annIds.length ? annIds : (draft.annotations || []).filter((a) => !a.aiResponse || a.aiResponse.status === "rejected").map((a) => a.id));
       if (markProcessing) {
         for (const a of draft.annotations || []) {
           if (targetIds.has(a.id)) a.aiStatus = "processing";
@@ -2138,7 +2168,7 @@ const server = http.createServer((req, res) => {
       const pushbackUrl = `http://${HOST}:${PORT}/api/ai-response/${encodeURIComponent(dramaId)}?ws=${wsParamEnc}`;
       const mdPath = path.join(wsCur.reviewDir, `${stem}_review_pack.md`);
       const jsonPath = path.join(wsCur.reviewDir, `${stem}_review_pack.json`);
-      const mdText = buildReviewPackMarkdown({ drama, docName, draft, roundNo });
+      const mdText = buildReviewPackMarkdown({ drama, docName, draft, roundNo, targetAnnIds: targetIds });
 
       fs.writeFileSync(mdPath, mdText, "utf8");
       fs.writeFileSync(
