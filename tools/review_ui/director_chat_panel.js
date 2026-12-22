@@ -887,12 +887,13 @@
                 ${
                   ref?.lockAsset
                     ? `<span class="dc-safe-badge">🛡️ 防穿帮${ref.lockTrans ? " + 查前后镜" : ""}</span>`
-                    : `<span style="color:var(--text-muted);">${ai ? (ai.status === "approved" ? "✅ 已拍板落盘（不再重复发AI）" : "点击右侧对比并拍板落盘") : ref ? "新建/封面模式" : "可拖参考图到此气泡追加"}</span>`
+                    : `<span style="color:var(--text-muted);">${ai ? (ai.status === "approved" ? (ai.dismissedAsMerged ? "✓ 已合并关闭（不再重复发AI）" : "✅ 已拍板落盘（不再重复发AI）") : "点击右侧对比并拍板落盘") : ref ? "新建/封面模式" : "可拖参考图到此气泡追加"}</span>`
                 }
-                <div style="display:flex;gap:5px;align-items:center;">
+                <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
                   ${
                     ai && ai.status !== "approved"
-                      ? `<button class="btn btn-xs btn-success" data-dc-approve="${esc(a.id)}">✅ 拍板落盘</button>`
+                      ? `<button class="btn btn-xs btn-success" data-dc-approve="${esc(a.id)}">✅ 拍板落盘</button>
+                         <button class="btn btn-xs btn-ghost" data-dc-dismiss="${esc(a.id)}" title="若本条改法已被同段另一条拍板方案涵盖，点此直接归并关闭（不覆写磁盘）">✓ 已合并</button>`
                       : ""
                   }
                   ${
@@ -956,6 +957,10 @@
 
         stream.querySelectorAll("[data-dc-approve]").forEach((btn) => {
           btn.addEventListener("click", () => b.approveAnnotationAndSync?.(btn.dataset.dcApprove));
+        });
+
+        stream.querySelectorAll("[data-dc-dismiss]").forEach((btn) => {
+          btn.addEventListener("click", () => b.dismissAnnotationProposal?.(btn.dataset.dcDismiss));
         });
 
         // 悬停某条聊天/AI回填气泡时，下方 V1 时间线对应被改到的镜头立刻亮蓝框聚焦对上号！

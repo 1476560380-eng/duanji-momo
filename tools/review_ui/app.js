@@ -153,6 +153,19 @@ window.uiPrompt = function uiPrompt(title, defaultValue = "", opts = {}) {
       } else {
         showToast?.(`已免重启静默推入候选轨（更新 ${d.summary?.totalModified || 0} 段 / 新增 ${d.summary?.totalAdded || 0} 段）`);
       }
+      if (state.draft?.segmentState) {
+        let cleared = false;
+        for (const st of Object.values(state.draft.segmentState)) {
+          if (st?.needsMoyuwanSync) {
+            st.needsMoyuwanSync = false;
+            cleared = true;
+          }
+        }
+        if (cleared) {
+          scheduleSave?.();
+          renderSegmentBar?.();
+        }
+      }
     } catch (err) {
       showToast?.("推送异常：" + (err?.message || err));
     }
@@ -588,12 +601,27 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
-function showToast(msg) {
+function showToast(msg, actionOpts = null) {
   const t = $("toast");
-  t.textContent = msg;
+  t.innerHTML = "";
+  const span = document.createElement("span");
+  span.textContent = msg;
+  t.appendChild(span);
+  if (actionOpts && actionOpts.label && typeof actionOpts.onClick === "function") {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toast-act-btn";
+    btn.textContent = actionOpts.label;
+    btn.onclick = () => {
+      t.classList.add("hidden");
+      actionOpts.onClick();
+    };
+    t.appendChild(btn);
+  }
   t.classList.remove("hidden");
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.add("hidden"), 2700);
+  const ms = actionOpts?.durationMs || (actionOpts ? 9000 : 2700);
+  t._timer = setTimeout(() => t.classList.add("hidden"), ms);
 }
 
 function fmtSec(sec) {
@@ -1006,10 +1034,16 @@ function renderSegmentBar() {
           : segSt.upstreamChanged
           ? `<span title="上游${escapeHtml(segSt.upstreamSourceTitle || "段落")}已定稿修改，建议核对本段第1镜衔接" style="margin-left:2px;color:#fbbf24;">⚠️</span>`
           : "";
+      const effDur = getEffectiveTotalDuration(v);
+      const dispDur = effDur > 0 ? Number(effDur.toFixed(1)) : v.duration;
+      const syncFlag = segSt.needsMoyuwanSync
+        ? `<span title="本段分镜已在审片台拍板更新，尚未重新推入墨鱼丸候选轨" style="margin-left:2px;color:#38bdf8;">🔄</span>`
+        : "";
       return `<button class="seg-pill ${active}" data-vid="${escapeHtml(v.id)}">
         <span class="seg-dot ${dotCls}"></span>
-        <span>${escapeHtml(v.title)} (${v.duration}s)</span>
+        <span>${escapeHtml(v.title)} (${dispDur}s)</span>
         ${statusFlag}
+        ${syncFlag}
         ${hasRef ? `<span title="本段已挂摄影参考图" style="margin-left:2px;">📌</span>` : ""}
         ${hasVid ? svgIc("play") : ""}
         ${activeAnns.length ? `<span class="seg-badge" title="本段有 ${activeAnns.length} 条待发/待验收指令（已拍板的不计入）">${activeAnns.length}</span>` : ""}
@@ -1038,6 +1072,77 @@ function selectSegment(videoId) {
   renderSegmentBar();
   renderCurrentSegment();
   renderActivePageContent();
+}
+
+function countStaleModifiedShots(v) {
+  if (!v) return 0;
+  const segSt = getSegState(v.id);
+  const shots = getEffectiveShots(v);
+  let cnt = 0;
+  for (const s of shots) {
+    const k = String(s.shotNo);
+    const explicitlyInvalid = Boolean(segSt?.invalidatedShots?.[k]);
+    const hasImg = Boolean(segSt?.shotImages?.[k]);
+    const savedH = segSt?.shotImageHashes?.[k];
+    const hashMismatch = Boolean(hasImg && savedH && savedH !== computeShotHash(s));
+    if (explicitlyInvalid || hashMismatch) cnt++;
+  }
+  return cnt;
+}
+
+function updateSegmentHudBadges(v) {
+  if (!v) return;
+  const staleBtn = $("quickRegenStaleBtn");
+  if (staleBtn) {
+    const staleCnt = countStaleModifiedShots(v);
+    if (staleCnt > 0) {
+      staleBtn.textContent = `🎨 补生已改 ${staleCnt} 镜`;
+      staleBtn.classList.remove("hidden");
+      staleBtn.onclick = () => requestVisualFrames("gemini_stale");
+    } else {
+      staleBtn.classList.add("hidden");
+    }
+  }
+  const durPill = $("hudDurTrafficLight");
+  if (durPill) {
+    const total = Number(getEffectiveTotalDuration(v) || 0);
+    if (total > 0) {
+      const nearest = Math.round(total);
+      const diff = Number((nearest - total).toFixed(1));
+      const isInt = Math.abs(diff) < 0.05;
+      durPill.classList.remove("hidden", "warn", "danger");
+      if (!isInt) {
+        durPill.classList.add("warn");
+        durPill.textContent = `⚠️ 本段 ${total.toFixed(1)}s（差 ${diff > 0 ? "+" : ""}${diff.toFixed(1)}s 凑整）`;
+        durPill.title = "建议微调某个镜头时长凑成整数秒，避免上游切段或墨鱼丸对齐误差";
+      } else if (total > 35) {
+        durPill.classList.add("danger");
+        durPill.textContent = `🔴 本段 ${nearest}s（超 35s 建议拆分）`;
+        durPill.title = "超过墨鱼丸单段舒适时长（15~35s），建议精简台词或拆段";
+      } else if (total < 12) {
+        durPill.classList.add("warn");
+        durPill.textContent = `⚠️ 本段 ${nearest}s（偏短）`;
+        durPill.title = "单段时长偏短，可检查是否缺过渡或反应镜";
+      } else {
+        durPill.textContent = `✓ 本段 ${nearest}s`;
+        durPill.title = "整数秒且在墨鱼丸单段舒适区间（12~35s）内";
+      }
+    } else {
+      durPill.classList.add("hidden");
+    }
+  }
+}
+
+function dismissAnnotationProposal(annId) {
+  const ann = (state.draft?.annotations || []).find((a) => a.id === annId);
+  if (!ann) return;
+  if (!ann.aiResponse) ann.aiResponse = {};
+  ann.aiResponse.status = "approved";
+  ann.aiResponse.dismissedAsMerged = true;
+  ann.aiStatus = "done";
+  scheduleSave();
+  renderAll();
+  showToast("✓ 已归并关闭该重复提案（未覆写磁盘，角标与琥珀框已清除）");
 }
 
 function renderCurrentSegment() {
@@ -1080,6 +1185,7 @@ function renderCurrentSegment() {
     effShots.map((s) => `<option value="${s.shotNo}">镜${s.shotNo} (${s.duration}s)</option>`).join("");
 
   renderStageView(v);
+  updateSegmentHudBadges(v);
   renderLeftDrawer(v);
   renderBgmUi(v);
   renderPatchUi(v);
@@ -1309,6 +1415,7 @@ function renderReelActiveShot(v, idx, progressRatio = 0) {
       : pendingEng.includes("zhipu")
         ? "⚡ 智谱 API 后台生图中…"
         : "⏳ Antigravity 后台生图中…";
+    const staleCnt = countStaleModifiedShots(v);
     emptyCard.innerHTML = isPendingThisSeg
       ? `
       <div class="reel-empty-title" style="color:#fbbf24;">${pendingTitle}</div>
@@ -1316,9 +1423,13 @@ function renderReelActiveShot(v, idx, progressRatio = 0) {
       `
       : `
       <div class="reel-empty-title">${isInvalidated ? "🔄 " : ""}镜 ${s.shotNo} · ${escapeHtml(s.title)}${isInvalidated ? "（已按新方案改写，旧图已撤下）" : ""}</div>
-      <div class="reel-empty-sub">${isInvalidated ? "旧画面已失效清空，点下方按钮直接按新分镜重画本镜（只重画改过的镜，不浪费额度）" : "角色动作在左侧 · 镜头运动在上方 · 台词在下方"}</div>
+      <div class="reel-empty-sub">${isInvalidated ? "旧画面已失效清空，点下方按钮直接按新分镜重画改过的镜（未改过的镜保留原图、不花额度）" : "角色动作在左侧 · 镜头运动在上方 · 台词在下方"}</div>
       <div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-        <button class="btn btn-sm btn-success" id="emptyAiGenGeminiBtn" title="调用你的 Gemini 1K 图片 API 逐镜生成整段（默认最省 Lite 档，自动记账）">🍌 Gemini 1K 逐镜</button>
+        ${
+          isInvalidated && staleCnt > 0
+            ? `<button class="btn btn-sm btn-warning" id="emptyAiGenStaleBtn" title="仅重画本段刚改过的 ${staleCnt} 镜（未改的镜保留原图，最省钱）">🎨 补生已改 ${staleCnt} 镜 (Gemini 1K)</button>`
+            : `<button class="btn btn-sm btn-success" id="emptyAiGenGeminiBtn" title="调用你的 Gemini 1K 图片 API 逐镜生成整段（默认最省 Lite 档，自动记账）">🍌 Gemini 1K 逐镜</button>`
+        }
         <button class="btn btn-sm btn-accent" id="emptyAiGenGeminiOneBtn" title="用 Gemini 1K 只生成当前第 ${s.shotNo} 镜（约 $0.034）">🍌 只生当前这1镜</button>
         <button class="btn btn-sm btn-ghost" id="emptyAiGenHdBtn" title="使用 Antigravity 带角色基准图逐镜生成 16:9 高清大图">✨ 逐镜高清（带参考图）</button>
       </div>
@@ -1327,6 +1438,8 @@ function renderReelActiveShot(v, idx, progressRatio = 0) {
         <button class="btn btn-xs btn-ghost" id="emptyGoMediaBtn">🗂️ 去媒体页导入本地图</button>
       </div>
     `;
+    const staleGenBtn = $("emptyAiGenStaleBtn");
+    if (staleGenBtn) staleGenBtn.onclick = () => requestVisualFrames("gemini_stale");
     const geminiBtn = $("emptyAiGenGeminiBtn");
     if (geminiBtn) geminiBtn.onclick = () => requestVisualFrames("gemini_fast");
     const geminiOneBtn = $("emptyAiGenGeminiOneBtn");
@@ -2682,6 +2795,7 @@ function renderTimelineShots(v) {
           segSt.shotDurationOverrides[String(shotNo)] = snapped;
           const durSpan = blockEl?.querySelector(".shot-block-top span:last-child span:last-child");
           if (durSpan) durSpan.textContent = `${snapped}s`;
+          updateSegmentHudBadges(v);
         }
       };
       const onUp = () => {
@@ -2690,7 +2804,9 @@ function renderTimelineShots(v) {
         blockEl?.classList.remove("resizing");
         if (lastDur !== startDur) {
           scheduleSave();
+          renderSegmentBar();
           renderTimeline(v);
+          updateSegmentHudBadges(v);
           renderReelActiveShot(v, state.reelShotIdx, 0);
           showToast(`⏱️ 已拖动调整 镜${shotNo} 时长：${startDur}s → ${lastDur}s`);
         }
@@ -2719,7 +2835,9 @@ function nudgeShotDuration(shotNo, delta) {
   const next = Math.max(0.5, Number((Number(cur) + delta).toFixed(1)));
   segSt.shotDurationOverrides[String(shotNo)] = next;
   scheduleSave();
+  renderSegmentBar();
   renderTimeline(v);
+  updateSegmentHudBadges(v);
   renderReelActiveShot(v, state.reelShotIdx, 0);
   showToast(`⏱️ 镜${shotNo} 试调时长：${orig}s → ${next}s（导出会自动告知 AI）`);
 }
@@ -3534,7 +3652,35 @@ async function checkAiStatusOnce() {
       state.draft = fresh.draft;
       renderAll();
       if (!$("compareAnnModal").classList.contains("hidden")) renderCompareModal();
-      showToast("🤖 AI 已回填方案到右侧聊天窗！可直接点「🔀 原/新版对比」或「✅ 拍板」");
+      const targetIds = new Set(state.aiStatus?.targetAnnIds || []);
+      const allAnns = state.draft?.annotations || [];
+      const firstHit =
+        allAnns.find((a) => targetIds.has(a.id) && a.aiResponse?.status === "proposed") ||
+        [...allAnns].reverse().find((a) => a.aiResponse?.status === "proposed");
+      const hitVid = firstHit ? (state.drama?.videos || []).find((x) => x.id === firstHit.videoId) : null;
+      if (firstHit) {
+        showToast(`🤖 AI 已回填「${hitVid?.title || "本集"}」新方案！`, {
+          label: "👉 立刻跳去看方案",
+          durationMs: 11000,
+          onClick: () => {
+            if (state.activePage !== "edit") switchPage("edit");
+            if (!state.rightPanelOpen) {
+              state.rightPanelOpen = true;
+              applyPanelVisibility();
+            }
+            if (firstHit.videoId && firstHit.videoId !== state.currentVideoId) {
+              selectSegment(firstHit.videoId);
+            }
+            if (firstHit.shotNo) {
+              const curV = getCurrentVideo();
+              const idx = (getEffectiveShots(curV) || []).findIndex((x) => Number(x.shotNo) === Number(firstHit.shotNo));
+              if (idx >= 0) jumpToShotIndex(idx);
+            }
+          },
+        });
+      } else {
+        showToast("🤖 AI 已回填方案到右侧聊天窗！可直接点「🔀 原/新版对比」或「✅ 拍板」");
+      }
     }
   } catch {}
 }
@@ -3591,7 +3737,10 @@ async function submitToAiAndExport(opts = {}) {
   $("exportMdPreview").textContent = res.markdownPreview;
 
   if (res.dispatched) {
-    showToast(`🚀 已免复制直发 Antigravity 专窗「${res.conversationTitle || "精审专窗"}」（含5件套上下文），改完将自动回写到本页对比！`);
+    showToast(
+      `🚀 已内嵌切片直发专窗「${res.conversationTitle || "精审专窗"}」！你可直接切去下一段继续看，改完会弹窗一键带你回来`,
+      { durationMs: 5500 }
+    );
     return;
   }
 
@@ -4515,9 +4664,10 @@ function bindGlobalEvents() {
     } else if (mode === "stale_only" || mode === "zhipu_stale" || mode === "gemini_stale") {
       targetShots = shots.filter((s) => {
         const key = String(s.shotNo);
+        const explicitlyInvalid = Boolean(segStNow?.invalidatedShots?.[key]);
         const hasImg = Boolean(segStNow?.shotImages?.[key]);
         const savedH = segStNow?.shotImageHashes?.[key];
-        return !hasImg || (savedH && savedH !== shotHashes[key]);
+        return explicitlyInvalid || !hasImg || (savedH && savedH !== shotHashes[key]);
       });
       if (!targetShots.length) {
         showToast("✅ 本段所有镜头画面均已最新，无需补绘！");
@@ -5541,6 +5691,18 @@ function bindGlobalEvents() {
     }
 
     const diskSynced = syncedShots.length > 0;
+    if (diskSynced && v) {
+      const curSegSt = getSegState(v.id);
+      curSegSt.needsMoyuwanSync = true;
+      curSegSt.lastApprovedAt = new Date().toISOString();
+    }
+    if (neighborSynced && np?.targetSegNum) {
+      const nbVid = getDocVideos().find((x) => Number(x.segNum) === Number(np.targetSegNum));
+      if (nbVid) {
+        const nbSt = getSegState(nbVid.id);
+        nbSt.needsMoyuwanSync = true;
+      }
+    }
     let qaNote = "";
     if (diskSynced && (v?.docName || state.currentDocName)) {
       try {
@@ -5769,6 +5931,7 @@ window.__REVIEW_BRIDGE__ = {
   updateGlobalCounts,
   openCompareModal,
   approveAnnotationAndSync: (...args) => window.approveAnnotationAndSync?.(...args),
+  dismissAnnotationProposal,
   submitToAiAndExport,
   stopReelPlayback,
   compositeCurrentFrameWithStrokes,

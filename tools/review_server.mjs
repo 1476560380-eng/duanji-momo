@@ -898,6 +898,120 @@ function isAnnotationPendingForAi(a) {
   return a.aiStatus !== "processing";
 }
 
+function buildEmbeddedReviewSlices({ targetVideos, anns, ctxMap }) {
+  const touchedIds = new Set(anns.map((a) => a.videoId).filter(Boolean));
+  const touchedSegs = touchedIds.size
+    ? targetVideos.filter((v) => touchedIds.has(v.id))
+    : [];
+  if (!touchedSegs.length) return [];
+
+  const out = [];
+  out.push(`## 〇·切片、 本轮涉及段落的精准内嵌上下文（已预切好，常规修改无需重复翻文件）`);
+  out.push("");
+
+  // 1. Touched segments full shot breakdown
+  for (const v of touchedSegs.slice(0, 3)) {
+    const shots = v.shots || [];
+    const totalSec = shots.reduce((acc, s) => acc + (Number(s.duration) || 0), 0);
+    out.push(`### 📽️ ${v.title} 完整分镜原文（${shots.length} 镜 · 当前总时长 ${Number(totalSec.toFixed(1))}s）`);
+    for (const s of shots) {
+      const act = String(s.action || "").replace(/\s+/g, " ").trim();
+      const dlg = s.dialogue && s.dialogue !== "无对白" ? String(s.dialogue).replace(/\s+/g, " ").trim() : "无对白";
+      out.push(`- **镜${s.shotNo}（${s.duration}s）**｜运镜：${s.camera || "未标"}｜动作：${act}｜台词：${dlg}`);
+    }
+    out.push("");
+  }
+
+  // 2. Bound asset cards for touched segments (plus exact lines from assetsFile)
+  const assetNames = [];
+  const assetCodeSet = new Set();
+  for (const v of touchedSegs) {
+    for (const a of v.boundAssets || []) {
+      const nm = String(a?.name || "").trim();
+      if (nm && !assetNames.includes(nm)) assetNames.push(nm);
+      const m = nm.match(/^([A-Za-z]+\d+)/);
+      if (m) assetCodeSet.add(m[1].toUpperCase());
+    }
+  }
+  const assetLines = [];
+  if (ctxMap.assetsFile && fs.existsSync(ctxMap.assetsFile)) {
+    try {
+      const raw = fs.readFileSync(ctxMap.assetsFile, "utf8");
+      const allLines = raw.split(/\r?\n/);
+      for (const line of allLines) {
+        const t = line.trim();
+        if (!t) continue;
+        const hitCode = [...assetCodeSet].some((c) => t.toUpperCase().includes(c));
+        const hitName = assetNames.some((n) => {
+          const clean = n.replace(/^[A-Za-z]+\d+[·\-:\s]*/, "").trim();
+          return clean.length >= 2 && t.includes(clean);
+        });
+        if (hitCode || hitName) {
+          assetLines.push(t.slice(0, 220));
+          if (assetLines.join("\n").length > 1500) break;
+        }
+      }
+    } catch {}
+  }
+  if (assetLines.length || assetNames.length) {
+    out.push(`### 🎭 本段绑定资产锁（严禁改换脸/服装/建筑锚点）`);
+    if (assetLines.length) {
+      for (const l of assetLines.slice(0, 12)) out.push(`- ${l}`);
+    } else {
+      out.push(`- 本段绑定资产：${assetNames.join("、")}`);
+    }
+    out.push("");
+  }
+
+  // 3. Matching outline lines from 02_拆段大纲
+  if (ctxMap.scriptFile && fs.existsSync(ctxMap.scriptFile)) {
+    try {
+      const raw = fs.readFileSync(ctxMap.scriptFile, "utf8");
+      const segNums = touchedSegs.map((v) => Number(v.segNum)).filter(Boolean);
+      const segKeys = segNums.map((n) => `第${String(n).padStart(2, "0")}段`);
+      const matched = [];
+      for (const line of raw.split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t) continue;
+        if (segKeys.some((k) => t.includes(k)) || segNums.some((n) => t.includes(`第${n}段`))) {
+          matched.push(t.slice(0, 280));
+          if (matched.join("\n").length > 1200) break;
+        }
+      }
+      if (matched.length) {
+        out.push(`### 📜 本集大纲对应段落节选（\`${path.basename(ctxMap.scriptFile)}\`）`);
+        for (const m of matched.slice(0, 8)) out.push(`- ${m}`);
+        out.push("");
+      }
+    } catch {}
+  }
+
+  // 4. Compact taste red-lines (top rules from taste_*.md)
+  const tasteBullets = [];
+  for (const lf of ctxMap.ledgerFiles || []) {
+    if (!/taste_/i.test(path.basename(lf))) continue;
+    try {
+      const raw = fs.readFileSync(lf, "utf8");
+      const picked = raw
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => /^([-*]|\d+\.)\s+/.test(l) && l.length > 8)
+        .slice(0, 6)
+        .map((l) => l.slice(0, 140));
+      if (picked.length) {
+        tasteBullets.push(`- **${path.basename(lf)}**：${picked.join("；")}`);
+      }
+    } catch {}
+  }
+  if (tasteBullets.length) {
+    out.push(`### 🛡️ 导演品味库核心红线速查`);
+    for (const tb of tasteBullets) out.push(tb);
+    out.push("");
+  }
+
+  return out;
+}
+
 function buildReviewPackMarkdown({ drama, docName, draft, roundNo, targetAnnIds = null }) {
   const segById = new Map();
   for (const v of drama.videos || []) segById.set(v.id, v);
@@ -959,6 +1073,11 @@ function buildReviewPackMarkdown({ drama, docName, draft, roundNo, targetAnnIds 
       );
     });
     lines.push("");
+  }
+
+  const embeddedSliceLines = buildEmbeddedReviewSlices({ targetVideos, anns, ctxMap });
+  if (embeddedSliceLines.length) {
+    lines.push(...embeddedSliceLines);
   }
 
   // 1. P0 Summary
@@ -2180,12 +2299,12 @@ const server = http.createServer((req, res) => {
       const relMd = path.relative(wsCur.root, mdPath);
       const docShort = String(docName || "全集").replace(/\.md$/i, "");
       const triggerPrompt = [
-        `你是导演审片台的专属精审改稿导演（v2.3.0 高质量标准）。请立刻处理审片包：\`${mdPath}\``,
-        `1. 先用 \`read_file\` 完整读取 \`${mdPath}\`，并按改动级别按需查「工作区 5 件套路径地图」：L1 轻改镜头/光影只看本集分镜与资产表；L2 动台词/加过渡戏须核对本集剧本大纲；L3 改核心动机/大情节须用 \`locate_chapters.py\` 抽读对应 1~2 章原著核对伏笔（绝不整本硬塞）。`,
+        `你是导演审片台的专属精审改稿导演（v2.3.8 极速切片满血标准）。请立刻处理审片包：\`${mdPath}\``,
+        `1. 先用 \`read_file\` 完整读取 \`${mdPath}\`。**提速规则**：审片包「〇·切片」已直接内嵌本轮涉及段落的完整分镜原文、绑定资产卡、大纲节选与品味库核心红线；若属 L1/常规台词运镜微调，**读完本审片包即可直接分析并回写，不要重复 \`read_file\` 已内嵌的本地文件**；仅当涉及 L2/L3 核心动机/新增设定/原著伏笔时，才按需用 \`locate_chapters.py\` 抽读对应 1~2 章原著核对（绝不整本硬塞）。`,
         `2. **跨段自适应连戏铁律（导演创意永远第一）**：若导演未要求改地点/时间，严丝合缝接住审片包里的「入口/出口锚点」防瞬移；若导演明确要求改地点/结局（如改到悬崖），**100% 按导演新意执行，绝不借防穿帮拒绝**，并将 \`continuityCheck.status\` 标为 \`"ripple_adapt"\` 同时在 \`neighborPatch\` 给出邻段过渡补丁让导演一并拍板。`,
         `3. 如有附带的参考图 / Depth 深度图 / 涂鸦截帧，先用 \`read_file\` 真实读图核验细节；严守 \`🛡️锁我方资产\` 与 \`🔗查前后镜过渡\` 双保护锁。`,
-        `4. 开始分析前，先用 curl 向 \`${statusUrl}\` POST \`{"state":"running","stage":"正在读取审片包、前后段锚点与上下文…"}\` 推送进度。`,
-        `5. **不要直接覆写正式剧本和分镜文件**！先将每条 \`[annId:...]\` 的改前/改后方案 POST 回写到 \`${pushbackUrl}\`，JSON 格式：\`{"responses":{"<annId>":{"understoodIntent":"...","visualDiagnosis":"...","howToRealize":"...","avoided":"...","scriptImpact":"none|micro|full","continuityCheck":{"status":"ok|ripple_adapt|conflict","entryNote":"入口接上段说明","exitNote":"出口接下段说明","rippleWarning":""},"proposedChanges":{"duration":3.0,"camera":"...","action":"...","dialogue":"..."},"multiShotChanges":[{"shotNo":1,"duration":3.0,"camera":"...","action":"...","dialogue":"..."}],"neighborPatch":{"targetSegTitle":"","targetSegNum":2,"shotNo":1,"camera":"","action":"","dialogue":"","reason":""},"scriptPatch":{"needed":false,"summary":"","before":"","after":"","scriptFileName":"","segNum":1}}}}\`（涉及多镜联动必须填完整 \`multiShotChanges\`）。`,
+        `4. 开始分析前，先用 curl 向 \`${statusUrl}\` POST \`{"state":"running","stage":"正在基于内嵌切片极速分析并起草改稿方案…"}\` 推送进度。`,
+        `5. **不要直接覆写正式剧本和分镜文件**！先将每条 \`[annId:...]\` 的改前/改后方案 POST 回写到 \`${pushbackUrl}\`，JSON 格式：\`{"responses":{"<annId>":{"understoodIntent":"...","visualDiagnosis":"...","howToRealize":"...","avoided":"...","scriptImpact":"none|micro|full","continuityCheck":{"status":"ok|ripple_adapt|conflict","entryNote":"入口接上段说明","exitNote":"出口接下段说明","rippleWarning":""},"proposedChanges":{"duration":3.0,"camera":"...","action":"...","dialogue":"..."},"multiShotChanges":[{"shotNo":1,"duration":3.0,"camera":"...","action":"...","dialogue":"..."}],"neighborPatch":{"targetSegTitle":"","targetSegNum":2,"shotNo":1,"camera":"","action":"","dialogue":"","reason":""},"scriptPatch":{"needed":false,"summary":"","before":"","after":"","scriptFileName":"","segNum":1}}}}\`（涉及多镜联动必须填完整 \`multiShotChanges\`；注意整段总时长尽量保持整数秒且每镜语速 ≤4.8 字/秒）。`,
         `6. 回写成功后确认返回 \`"ok": true\` 即可结束，等导演在审片台可视化对比并点击「✅ 拍板落盘」。`,
       ].join("\n");
 

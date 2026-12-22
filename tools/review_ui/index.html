@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>导演审片台 v2.2.1 · 墨鱼丸伴生工作台</title>
-  <link rel="stylesheet" href="/styles.css?v=2.3.7" />
-  <link rel="stylesheet" href="/creation.css?v=2.3.7" />
-  <link rel="stylesheet" href="/framethrower_drawer.css?v=2.3.7" />
-  <link rel="stylesheet" href="/director_chat_panel.css?v=2.3.7" />
+  <link rel="stylesheet" href="/styles.css?v=2.3.8" />
+  <link rel="stylesheet" href="/creation.css?v=2.3.8" />
+  <link rel="stylesheet" href="/framethrower_drawer.css?v=2.3.8" />
+  <link rel="stylesheet" href="/director_chat_panel.css?v=2.3.8" />
 </head>
 <body>
   <!-- 统一线性 SVG 图标库（1.7px 精细描边，Retina 锐利清晰，深色/简白双主题自动随文字变色） -->
@@ -635,6 +635,7 @@
                 <button id="frameGenCancelBtn" type="button" title="中止后续队列（已出图全部保留）" style="background:none;border:none;color:inherit;cursor:pointer;font-size:13px;line-height:1;padding:0 2px;">×</button>
               </div>
               <div class="ai-gen-wrap" style="position:relative;display:inline-flex;align-items:center;gap:6px;">
+                <button id="quickRegenStaleBtn" type="button" class="btn btn-xs btn-warning hidden" title="仅重画本段已拍板改写/撤下旧图的镜头（未改过的镜保留原图、不花额度）">🎨 补生已改 0 镜</button>
                 <button id="geminiQuotaPill" type="button" class="btn btn-xs btn-ghost" title="点击查看 Gemini 图片 API 本月估算额度、切换模型与设置硬上限（仅图片模型，严禁视频）" style="border:1px solid rgba(250,204,21,0.38);background:rgba(250,204,21,0.1);color:#fde047;font-variant-numeric:tabular-nums;white-space:nowrap;">🍌 $0.00/$100 · 0张</button>
                 <button id="aiGenFramesMenuBtn" class="btn btn-xs btn-success" title="让 AI 自动生成 16:9 独立分镜画面">🎨 AI生画面 ▾</button>
                 <div id="aiGenFramesMenu" class="ai-gen-menu hidden">
@@ -664,6 +665,7 @@
             <div id="cameraHudBar" class="camera-hud-bar">
               <span id="hudShotBadge" class="hud-shot-badge">镜 1 / 7 · 2.0s</span>
               <span id="hudCameraText" class="hud-camera-text">镜头运动参数加载中…</span>
+              <span id="hudDurTrafficLight" class="hud-dur-pill hidden" title="本段分镜总时长红绿灯（检查整数秒与墨鱼丸舒适区间）">✓ 24s</span>
               <span id="hudAiDiffTag" class="hud-ai-tag hidden">AI 新方案</span>
             </div>
 
@@ -1647,11 +1649,11 @@
     </div>
   </div>
 
-  <script src="/app.js?v=2.3.7"></script>
-  <script src="/creation.js?v=2.3.7"></script>
-  <script src="/remix_v22.js?v=2.3.7"></script>
-  <script src="/dual_deck_v22.js?v=2.3.7"></script>
-  <script src="/framethrower_drawer.js?v=2.3.7"></script>
-  <script src="/director_chat_panel.js?v=2.3.7"></script>
+  <script src="/app.js?v=2.3.8"></script>
+  <script src="/creation.js?v=2.3.8"></script>
+  <script src="/remix_v22.js?v=2.3.8"></script>
+  <script src="/dual_deck_v22.js?v=2.3.8"></script>
+  <script src="/framethrower_drawer.js?v=2.3.8"></script>
+  <script src="/director_chat_panel.js?v=2.3.8"></script>
 </body>
 </html>
