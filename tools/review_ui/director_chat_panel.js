@@ -825,6 +825,17 @@
             const thumb = ref?.localThumbUrl ? withWs(ref.localThumbUrl) : "";
             const isEditable = !a.aiResponse && a.aiStatus !== "processing";
 
+            const ai = a.aiResponse || null;
+            const multiNos = Array.isArray(ai?.multiShotChanges) ? ai.multiShotChanges.map((m) => `镜${m.shotNo}`).filter(Boolean) : [];
+            const cc = ai?.continuityCheck || null;
+            const ccTag = cc
+              ? cc.status === "conflict"
+                ? "🔴 连戏预警"
+                : cc.status === "ripple_adapt"
+                ? "🟡 已联动邻段"
+                : "🟢 连戏通过"
+              : "";
+
             return `<div class="dc-msg" data-ann-id="${esc(a.id)}">
               <div class="dc-msg-hd">
                 <span class="dc-msg-target" data-jump-ann="${esc(a.id)}" title="点击跳回对应段落/镜头">${esc(tLabel)}</span>
@@ -844,20 +855,32 @@
                     </div>`
                   : ""
               }
+              ${
+                ai
+                  ? `<div class="dc-ai-reply">
+                      <div class="dc-ai-reply-hd">
+                        <span>🤖 AI 回填方案${multiNos.length ? `（涉及 ${esc(multiNos.join(" / "))}）` : ""}</span>
+                        ${ccTag ? `<span class="dc-safe-badge">${esc(ccTag)}</span>` : ""}
+                      </div>
+                      ${ai.understoodIntent ? `<div class="dc-ai-reply-txt"><strong>理解：</strong>${esc(ai.understoodIntent)}</div>` : ""}
+                      ${ai.howToRealize ? `<div class="dc-ai-reply-txt"><strong>改法：</strong>${esc(ai.howToRealize)}</div>` : ""}
+                    </div>`
+                  : ""
+              }
               <div class="dc-msg-ft">
                 ${
                   ref?.lockAsset
                     ? `<span class="dc-safe-badge">🛡️ 防穿帮${ref.lockTrans ? " + 查前后镜" : ""}</span>`
-                    : `<span style="color:var(--text-muted);">${ref ? "新建/封面模式" : "可拖参考图到此气泡追加"}</span>`
+                    : `<span style="color:var(--text-muted);">${ai ? (ai.status === "approved" ? "✅ 已拍板落盘" : "点击右侧对比并拍板落盘") : ref ? "新建/封面模式" : "可拖参考图到此气泡追加"}</span>`
                 }
                 <div style="display:flex;gap:5px;align-items:center;">
                   ${
-                    a.aiResponse && a.aiResponse.status !== "approved"
-                      ? `<button class="btn btn-xs btn-success" data-dc-approve="${esc(a.id)}">✅ 拍板</button>`
+                    ai && ai.status !== "approved"
+                      ? `<button class="btn btn-xs btn-success" data-dc-approve="${esc(a.id)}">✅ 拍板落盘</button>`
                       : ""
                   }
                   ${
-                    a.aiResponse
+                    ai
                       ? `<button class="btn btn-xs btn-accent" data-dc-cmp="${esc(a.id)}">🔀 原/新版对比</button>`
                       : `<button class="btn btn-xs btn-ghost" data-dc-del="${esc(a.id)}">↩ 撤回</button>`
                   }

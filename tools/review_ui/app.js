@@ -3456,18 +3456,23 @@ async function checkAiStatusOnce() {
     const res = await reviewApi.getAiStatus(state.currentDramaId);
     if (!res.ok) return;
     const prev = state.aiStatus?.state;
+    const prevUpdated = state.aiStatus?.updatedAt || "";
     state.aiStatus = res.status || { state: "idle" };
     renderAiLivePill();
-    if (state.aiStatus.state === "queued" || state.aiStatus.state === "processing") {
+    const isBusy = (s) => s === "queued" || s === "processing" || s === "running";
+    if (isBusy(state.aiStatus.state)) {
       startAiPolling();
-    } else if ((prev === "queued" || prev === "processing") && state.aiStatus.state === "done") {
+    } else if (
+      state.aiStatus.state === "done" &&
+      (isBusy(prev) || (state.aiStatus.updatedAt && state.aiStatus.updatedAt !== prevUpdated))
+    ) {
       stopAiPolling();
-      // Auto reload draft to pick up newly pushed aiResponse & shotOverrides!
+      // Auto reload draft to pick up newly pushed aiResponse & multiShotChanges!
       const fresh = await reviewApi.loadDrama(state.currentDramaId);
       state.draft = fresh.draft;
       renderAll();
       if (!$("compareAnnModal").classList.contains("hidden")) renderCompareModal();
-      showToast("🤖 AI 处理完成！改进点的「👉 右按钮」已亮起，可点击可视化对比！");
+      showToast("🤖 AI 已回填方案到右侧聊天窗！可直接点「🔀 原/新版对比」或「✅ 拍板」");
     }
   } catch {}
 }
@@ -3481,10 +3486,16 @@ function renderAiLivePill() {
   }
   pill.classList.remove("hidden");
   pill.classList.toggle("done", st === "done");
+  const convTitle = state.aiStatus?.conversationTitle || "";
+  const shortWin = convTitle ? convTitle.replace(/^✂️精审\s*·\s*/, "").slice(0, 22) : "";
+  const winTag = shortWin ? `[${shortWin}] ` : "";
+  pill.title = convTitle
+    ? `当前处理窗口：${convTitle}\nID: ${state.aiStatus?.conversationId || ""}\n点击唤起 Antigravity 查看此专窗`
+    : "点击查看当前 AI 处理状态";
   $("aiLiveText").textContent =
     st === "done"
-      ? `✅ ${state.aiStatus.stage || "AI 已回写方案，点开右按钮验货"}`
-      : state.aiStatus.stage || "AI 正在读取涂鸦与镜头节奏…";
+      ? `✅ ${winTag}AI 已回填方案（点右侧对比）`
+      : `${winTag}${state.aiStatus.stage || "AI 处理中…"}`;
 }
 
 function startAiPolling() {
@@ -5260,7 +5271,13 @@ function bindGlobalEvents() {
   $("submitAiBtn").onclick = submitToAiAndExport;
   $("aiLivePill").onclick = async () => {
     await checkAiStatusOnce();
-    showToast(state.aiStatus?.stage || "当前空闲");
+    const title = state.aiStatus?.conversationTitle || "";
+    if (title) {
+      fetch("/api/open-antigravity", { method: "POST" }).catch(() => {});
+      showToast(`🪟 正在唤起 Antigravity，请看左侧专窗「${title}」`);
+    } else {
+      showToast(state.aiStatus?.stage || "当前空闲");
+    }
   };
   $("copyPromptBtn").onclick = async () => {
     await navigator.clipboard.writeText($("exportPromptInput").value);

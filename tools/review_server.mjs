@@ -3333,6 +3333,13 @@ const server = http.createServer((req, res) => {
       return;
     }
 
+    // 一键唤起本地 Antigravity 应用窗口查看当前精审专窗
+    if (pathname === "/api/open-antigravity" && req.method === "POST") {
+      execFile("open", ["-a", "Antigravity"], () => {});
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
     if (pathname === "/api/open-in-finder" && req.method === "POST") {
       const body = await readJsonBody(req);
       const rel = String(body?.relPath || "").replace(/^\/+/, "");
