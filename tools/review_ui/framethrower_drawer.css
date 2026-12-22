@@ -1,0 +1,396 @@
+/* FrameThrower 摄影参考库折叠抽屉（自动适配影院深灰 / 墨鱼丸简白双主题） */
+
+.ft-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  position: relative;
+}
+.ft-trigger-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green, #10b981);
+  display: inline-block;
+}
+.ft-trigger-dot.hidden {
+  display: none;
+}
+
+.ft-backdrop {
+  /* 左侧停靠不遮挡右侧导演聊天窗，允许直接从左往右拖拽参考图 */
+  display: none;
+}
+
+.ft-drawer {
+  position: fixed;
+  top: 44px;
+  left: 0;
+  bottom: 40px;
+  width: 540px;
+  max-width: 58vw;
+  background: var(--bg-panel, #13151a);
+  border-right: 1px solid var(--accent-border, rgba(79, 124, 255, 0.42));
+  box-shadow: 12px 0 36px rgba(0, 0, 0, 0.48);
+  z-index: 1210;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(-104%);
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  color: var(--text, #e8ebf2);
+}
+.ft-drawer.open {
+  transform: translateX(0);
+  pointer-events: auto;
+}
+.ft-card[draggable="true"] {
+  cursor: grab;
+}
+.ft-card[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+.ft-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--bg-header, #101217);
+  border-bottom: 1px solid var(--border, #252934);
+}
+.ft-hd-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-strong, #fff);
+}
+.ft-credit-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: var(--green, #10b981);
+  font-weight: 600;
+}
+.ft-guard-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 16px;
+  font-size: 11px;
+  color: var(--text-dim, #9aa2b4);
+  background: var(--bg-surface, #1a1d24);
+  border-bottom: 1px solid var(--border, #252934);
+}
+.ft-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 8px 16px 0;
+  border-bottom: 1px solid var(--border, #252934);
+  background: var(--bg-header, #101217);
+}
+.ft-tab {
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-dim, #9aa2b4);
+  cursor: pointer;
+}
+.ft-tab.active {
+  color: var(--accent-text, #a5c0ff);
+  border-bottom-color: var(--accent, #4f7cff);
+}
+
+.ft-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ft-lib-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.ft-lib-btn {
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border, #252934);
+  background: var(--bg-surface, #1a1d24);
+  color: var(--text-dim, #9aa2b4);
+  font-size: 12px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: all 0.14s ease;
+}
+.ft-lib-btn.active {
+  border-color: var(--accent, #4f7cff);
+  background: var(--accent-soft, rgba(79, 124, 255, 0.15));
+  color: var(--text-strong, #fff);
+  font-weight: 600;
+}
+.ft-price-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--yellow, #f59e0b);
+}
+
+.ft-search-row {
+  display: flex;
+  gap: 6px;
+}
+.ft-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong, #363c4c);
+  background: var(--bg-input, #0e1015);
+  color: var(--text, #e8ebf2);
+  font-size: 12.5px;
+  outline: none;
+}
+.ft-input:focus {
+  border-color: var(--accent, #4f7cff);
+}
+.ft-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.ft-preset-chip {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #252934);
+  background: var(--bg-surface, #1a1d24);
+  color: var(--text-dim, #9aa2b4);
+  cursor: pointer;
+}
+.ft-preset-chip:hover {
+  border-color: var(--accent, #4f7cff);
+  color: var(--text-strong, #fff);
+}
+
+.ft-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-dim, #9aa2b4);
+  padding: 4px 2px;
+}
+.ft-cache-hit {
+  color: var(--green, #10b981);
+  font-weight: 600;
+}
+
+.ft-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.ft-card {
+  border: 1px solid var(--border, #252934);
+  border-radius: 8px;
+  background: var(--bg-surface, #1a1d24);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.ft-card-media {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #060709;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.ft-card-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ft-card-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(12, 13, 16, 0.78);
+  color: #e8ebf2;
+  backdrop-filter: blur(4px);
+}
+.ft-depth-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.86);
+  color: #fff;
+}
+.ft-card-body {
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+.ft-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-strong, #fff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ft-card-sub {
+  font-size: 11px;
+  color: var(--text-dim, #9aa2b4);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ft-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ft-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated, #222630);
+  color: var(--text-dim, #9aa2b4);
+}
+.ft-palette {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.ft-swatch {
+  width: 18px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  cursor: pointer;
+}
+.ft-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: auto;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-soft, #1d2029);
+}
+
+.ft-seq-box {
+  border: 1px solid var(--accent-border, rgba(79, 124, 255, 0.42));
+  border-radius: 8px;
+  background: var(--bg-elevated, #222630);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ft-seq-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.ft-seq-strip img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--border, #252934);
+}
+.ft-seq-video {
+  width: 100%;
+  max-height: 220px;
+  border-radius: 6px;
+  background: #000;
+}
+
+.ft-depth-preview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  background: var(--bg-elevated, #222630);
+}
+.ft-depth-preview img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 5px;
+}
+
+.ft-empty {
+  text-align: center;
+  padding: 36px 16px;
+  color: var(--text-muted, #677084);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.ft-lightbox {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.82);
+  z-index: 1300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.ft-lightbox.hidden {
+  display: none;
+}
+.ft-lightbox-card {
+  max-width: 820px;
+  width: 100%;
+  background: var(--bg-panel, #13151a);
+  border: 1px solid var(--border-strong, #363c4c);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.ft-lightbox-card img {
+  width: 100%;
+  max-height: 62vh;
+  object-fit: contain;
+  background: #000;
+}
+.ft-lightbox-ft {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

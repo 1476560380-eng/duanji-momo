@@ -10,6 +10,7 @@
 7. 检查是否命中双端内容安全红线词（自杀/老子/他妈/光屁股/遛鸟/吃小孩/流血/炸药等）
 """
 
+import argparse
 import json
 import re
 import sys
@@ -53,15 +54,24 @@ VAGUE_DIALOGUE_CHECKS = (
 )
 
 
-def _load_base_character_names() -> Set[str]:
-    ledger = Path(__file__).resolve().parent.parent / "context_and_assets" / "assets_and_progress.json"
+def _infer_workspace_root(md_path: Path, workspace: Optional[Path] = None) -> Path:
+    if workspace is not None:
+        return workspace.resolve()
+    for parent in md_path.resolve().parents:
+        if (parent / "context_and_assets" / "assets_and_progress.json").exists():
+            return parent
+    return Path(__file__).resolve().parent.parent
+
+
+def _load_base_character_names(workspace_root: Path) -> Set[str]:
+    ledger = workspace_root / "context_and_assets" / "assets_and_progress.json"
     if not ledger.exists():
         return set()
     try:
         data = json.loads(ledger.read_text(encoding="utf-8"))
         names = set()
         for entry in data.get("active_characters", []):
-            name = entry.split("·", 1)[1].strip() if "·" in entry else entry.strip()
+            name = re.sub(r"^[A-Za-z]+\d+\s*[·\-:]\s*", "", entry.strip())
             base = name.split("·", 1)[0].strip()
             if len(base) >= 2:
                 names.add(base)
@@ -127,10 +137,11 @@ def _extract_start_end_clocks(anchor_line: str) -> Tuple[Optional[Tuple[int, int
     return parsed[0], parsed[-1]
 
 
-def validate_file(md_path: Path) -> int:
+def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
     text = md_path.read_text(encoding="utf-8")
     lines = text.splitlines()
-    base_char_names = _load_base_character_names()
+    ws_root = _infer_workspace_root(md_path, workspace)
+    base_char_names = _load_base_character_names(ws_root)
 
     seg_indices = [i for i, ln in enumerate(lines) if ln.startswith("## 第")]
     if not seg_indices:
@@ -435,7 +446,10 @@ def validate_file(md_path: Path) -> int:
                     )
                     errors += 1
 
-            # 秒数三合一检查：【时长核算计算器】 + 【本段节奏设计原因】总秒数
+            # 秒数三合一 + 防偷懒质量锚点存在性硬校验：【时长核算计算器】 + 【本段节奏设计原因】
+            if "【时长核算计算器】" not in seg_text:
+                print(f"❌ [{title}] 缺少防偷懒锚点 `【时长核算计算器】`，请补全逐镜累加核验算式")
+                errors += 1
             m_calc_dur = re.search(r"时长区间核验[：:]\s*(\d+(?:\.\d+)?)\s*秒", seg_text)
             if m_calc_dur and abs(float(m_calc_dur.group(1)) - total_dur) > 0.05:
                 print(
@@ -448,8 +462,15 @@ def validate_file(md_path: Path) -> int:
                     f"❌ [{title}] 计算器总镜数({m_calc_cnt.group(1)}镜) != 实际({len(shot_durs)}镜)"
                 )
                 errors += 1
-            m_note = re.search(r"\*\*【本段节奏设计原因】\*\*[^\n]+", seg_text)
-            if m_note:
+            m_note = re.search(r"(?:\*\*)?【本段节奏设计原因】(?:\*\*)?[：:]?([^\n]+)", seg_text)
+            if not m_note:
+                print(f"❌ [{title}] 缺少防偷懒锚点 `**【本段节奏设计原因】**`，单遍直出严禁省略导演设计分析")
+                errors += 1
+            else:
+                note_body = m_note.group(1).strip()
+                if len(re.sub(r"\s+", "", note_body)) < 25:
+                    print(f"⚠️ [{title}] 【本段节奏设计原因】偏短（<25字），请勿敷衍一句话，需说明节奏切分与情绪衔接构思")
+                    warnings += 1
                 m_note_dur = re.search(
                     r"(?:控在|压在|锁死在|全长|扩至|缩至|独立(?:享用)?|定格在|精准)\D{0,6}`?(\d+(?:\.\d+)?)\s*秒`?(?!\s*(?:安全线|上限|红线|以内|内))",
                     m_note.group(0),
@@ -521,7 +542,8 @@ def validate_file(md_path: Path) -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("用法: python3 validate_storyboard.py <分镜文件.md>")
-        sys.exit(2)
-    sys.exit(validate_file(Path(sys.argv[1])))
+    parser = argparse.ArgumentParser(description="分镜硬质检脚本（支持独立工作区自动推断）")
+    parser.add_argument("storyboard", type=Path, help="分镜文件路径（如 03_分镜成品/第01集.md）")
+    parser.add_argument("--workspace", type=Path, default=None, help="可选：显式指定剧目工作区根目录")
+    args = parser.parse_args()
+    sys.exit(validate_file(args.storyboard, args.workspace))

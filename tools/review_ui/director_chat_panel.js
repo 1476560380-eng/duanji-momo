@@ -1,0 +1,990 @@
+/**
+ * 导演聊天改稿窗（右侧栏终极融合版）
+ *  - 顶部范围锁：整段 / 跟播选镜头（多选）/ I-O(Q) 划段 / 封面与新建资产
+ *  - 中间聊天消息流：原地点击改错字 + 直接拖图到已发气泡上追加 + AI 改完一键左/右对比
+ *  - 底部极简输入台：语音口述（自动暂停播片+锁当前镜+可选松手即发）+ 拖图自动展开 1 行智能胶囊摘要（点微调才展开完整胶囊）
+ *  - 100% 写入 state.draft.annotations 与 active_marks.json，旧版表单默认折叠兼容
+ */
+(function initDirectorChatPanel() {
+  const BORROW_OPTS = ["📐 构图机位", "💡 光影色板", "⚡ 动作节奏"];
+
+  const dc = {
+    scopeMode: "shots", // segment | shots | io | cover
+    selectedShots: new Set(),
+    manualShotPick: false,
+    viewFilter: "seg", // seg | all
+    pendingRef: null, // { source, id, library, title, year, localThumbUrl, localThumbAbsPath, localDepthUrl, localDepthAbsPath, palette, craftTags, description, sequenceThumbs, localRunUrl, subjects:Set, borrows:Set, action:'script'|'preview', lockAsset:true, lockTrans:true, expanded:false }
+    autoSendVoice: true,
+    recording: false,
+    recognition: null,
+    legacyOpen: false,
+    lastVideoId: "",
+  };
+
+  function bridge() {
+    return window.__REVIEW_BRIDGE__ || null;
+  }
+
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function withWs(url) {
+    if (!url || !url.startsWith("/api/")) return url;
+    const ws = window.__REVIEW_WS__ || "default";
+    if (!ws || ws === "default") return url;
+    const sep = url.includes("?") ? "&" : "?";
+    return `${url}${sep}ws=${encodeURIComponent(ws)}`;
+  }
+
+  function toast(msg) {
+    if (typeof window.showToast === "function") window.showToast(msg);
+  }
+
+  function getActiveVideoAndShots() {
+    const b = bridge();
+    if (!b) return { v: null, shots: [] };
+    const v = b.getCurrentVideo?.() || null;
+    const shots = v ? b.getEffectiveShots?.(v) || [] : [];
+    return { v, shots };
+  }
+
+  function extractSubjectCandidates(v, shots) {
+    const names = [];
+    const push = (n) => {
+      const clean = String(n || "").trim();
+      if (!clean || clean.length > 14) return;
+      if (!names.includes(clean)) names.push(clean);
+    };
+    (v?.boundAssets || []).forEach((a) => {
+      const nm = String(a?.name || "").replace(/^[A-Za-z]+\d+[·\-:]/, "").trim();
+      if (nm) push(nm);
+    });
+    // 从台词发言人提取角色名
+    for (const s of shots || []) {
+      const sp = String(s?.speaker || "").trim();
+      if (sp && sp !== "无" && sp !== "旁白") push(sp);
+    }
+    if (!names.length) push("主角");
+    push("场景环境");
+    push("整画面气氛");
+    return names.slice(0, 6);
+  }
+
+  function getShotTimeRanges(shots) {
+    let acc = 0;
+    return (shots || []).map((s) => {
+      const start = acc;
+      const dur = Number(s.duration || 2.5);
+      acc += dur;
+      return { shotNo: Number(s.shotNo), start, end: acc, title: s.title || "" };
+    });
+  }
+
+  function getIoCoveredShotNos(shots, inSec, outSec) {
+    if (inSec == null || outSec == null) return [];
+    const a = Math.min(inSec, outSec);
+    const b = Math.max(inSec, outSec);
+    return getShotTimeRanges(shots)
+      .filter((r) => r.end > a + 0.05 && r.start < b - 0.05)
+      .map((r) => r.shotNo);
+  }
+
+  function syncFollowPlayhead(forceReset = false) {
+    const b = bridge();
+    const { v, shots } = getActiveVideoAndShots();
+    if (!b || !v) return;
+    if (v.id !== dc.lastVideoId || forceReset) {
+      dc.lastVideoId = v.id;
+      dc.manualShotPick = false;
+      dc.selectedShots.clear();
+    }
+    if (!dc.manualShotPick && dc.scopeMode === "shots" && shots.length) {
+      const curShot = shots[b.state.reelShotIdx] || shots[0];
+      if (curShot) {
+        dc.selectedShots = new Set([Number(curShot.shotNo)]);
+      }
+    }
+  }
+
+  function buildTargetDescriptor() {
+    const b = bridge();
+    const { v, shots } = getActiveVideoAndShots();
+    const segTitle = v?.title || "当前段";
+    if (dc.scopeMode === "cover") {
+      return {
+        label: `🖼️ 封面 / 新建资产母图`,
+        shotNo: null,
+        shotNos: [],
+        ioRange: null,
+      };
+    }
+    if (dc.scopeMode === "segment") {
+      return {
+        label: `📦 ${segTitle} · 整段`,
+        shotNo: null,
+        shotNos: shots.map((s) => Number(s.shotNo)),
+        ioRange: null,
+      };
+    }
+    if (dc.scopeMode === "io") {
+      const r = b?.state?.tlRange || {};
+      if (r.inSec != null && r.outSec != null && Math.abs(r.outSec - r.inSec) >= 0.2) {
+        const a = Math.min(r.inSec, r.outSec);
+        const c = Math.max(r.inSec, r.outSec);
+        const covered = getIoCoveredShotNos(shots, a, c);
+        const covTxt = covered.length
+          ? covered.length === 1
+            ? `镜${covered[0]}`
+            : `镜${covered[0]}~镜${covered[covered.length - 1]}`
+          : "";
+        return {
+          label: `✂️ ${segTitle} · ${b.fmtSec(a)}~${b.fmtSec(c)}${covTxt ? ` (${covTxt})` : ""}`,
+          shotNo: covered[0] || null,
+          shotNos: covered,
+          ioRange: { inSec: a, outSec: c },
+        };
+      }
+      return {
+        label: `✂️ ${segTitle} · 请按 I 设起点、O/Q 设终点`,
+        shotNo: null,
+        shotNos: [],
+        ioRange: null,
+      };
+    }
+    const arr = [...dc.selectedShots].sort((a, z) => a - z);
+    if (!arr.length && shots.length) arr.push(Number(shots[0].shotNo));
+    return {
+      label: `🎯 ${segTitle} · ${arr.map((n) => `镜${n}`).join("+")}`,
+      shotNo: arr[0] || null,
+      shotNos: arr,
+      ioRange: null,
+    };
+  }
+
+  function createSmartRefState(rawRef) {
+    const { v, shots } = getActiveVideoAndShots();
+    const subjects = extractSubjectCandidates(v, shots);
+    const isAnimSeq = Boolean(rawRef.isSequence || rawRef.library === "animation" || (rawRef.sequenceThumbs || []).length);
+    const isDepth = Boolean(rawRef.localDepthUrl);
+    const defaultBorrows = isAnimSeq
+      ? ["⚡ 动作节奏"]
+      : isDepth
+      ? ["📐 构图机位"]
+      : ["📐 构图机位", "💡 光影色板"];
+    const defaultSubs = subjects.length >= 2 ? [subjects[0], subjects[subjects.length - 2]] : [subjects[0]];
+    return {
+      source: rawRef.source || "framethrower",
+      id: String(rawRef.id || `ref_${Date.now()}`),
+      library: rawRef.library || "film",
+      title: rawRef.title || rawRef.name || "参考画面",
+      year: rawRef.year || "",
+      description: rawRef.description || "",
+      palette: Array.isArray(rawRef.palette) ? rawRef.palette : [],
+      craftTags: Array.isArray(rawRef.craftTags) ? rawRef.craftTags : [],
+      localThumbUrl: rawRef.localThumbUrl || rawRef.url || "",
+      localThumbAbsPath: rawRef.localThumbAbsPath || rawRef.absPath || "",
+      localDepthUrl: rawRef.localDepthUrl || "",
+      localDepthAbsPath: rawRef.localDepthAbsPath || "",
+      sequenceThumbs: Array.isArray(rawRef.sequenceThumbs) ? rawRef.sequenceThumbs : [],
+      localRunUrl: rawRef.localRunUrl || "",
+      subjects: new Set(defaultSubs),
+      borrows: new Set(defaultBorrows),
+      action: "script", // script | preview
+      lockAsset: dc.scopeMode !== "cover",
+      lockTrans: dc.scopeMode === "shots" || dc.scopeMode === "io",
+      expanded: false,
+    };
+  }
+
+  function serializeRefForAnnotation(r) {
+    if (!r) return null;
+    return {
+      source: r.source,
+      id: r.id,
+      library: r.library,
+      title: r.title,
+      year: r.year,
+      description: r.description,
+      palette: r.palette,
+      craftTags: r.craftTags,
+      localThumbUrl: r.localThumbUrl,
+      localThumbAbsPath: r.localThumbAbsPath,
+      localDepthUrl: r.localDepthUrl,
+      localDepthAbsPath: r.localDepthAbsPath,
+      sequenceThumbs: r.sequenceThumbs,
+      localRunUrl: r.localRunUrl,
+      subjects: [...r.subjects],
+      borrows: [...r.borrows],
+      action: r.action,
+      actionLabel: r.action === "preview" ? "带我方资产出预览图" : "改写分镜/视频提示词",
+      lockAsset: Boolean(r.lockAsset),
+      lockTrans: Boolean(r.lockTrans),
+    };
+  }
+
+  async function uploadDroppedLocalImage(file) {
+    const resp = await fetch(withWs(`/api/upload/reference?filename=${encodeURIComponent(file.name || "ref.png")}`), {
+      method: "POST",
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
+    });
+    const data = await resp.json();
+    if (!data?.ok || !data?.ref) throw new Error(data?.error || "上传图片失败");
+    return {
+      source: "local-upload",
+      id: data.ref.id,
+      library: "local",
+      title: data.ref.name || file.name,
+      localThumbUrl: data.ref.url,
+      localThumbAbsPath: data.ref.absPath,
+      palette: [],
+      craftTags: ["本地拖入参考图"],
+    };
+  }
+
+  function attachReference(rawRef) {
+    if (!rawRef) return;
+    dc.pendingRef = createSmartRefState(rawRef);
+    render();
+    toast(`📌 已挂入「${dc.pendingRef.title}」（已自动预选防穿帮胶囊，可直接发送或点「微调」）`);
+    document.getElementById("dcInput")?.focus();
+  }
+
+  function appendReferenceToMessage(annId, rawRef) {
+    const b = bridge();
+    if (!b || !b.state?.draft) return;
+    const ann = (b.state.draft.annotations || []).find((a) => a.id === annId);
+    if (!ann) return;
+    const smart = createSmartRefState(rawRef);
+    ann.attachedRef = serializeRefForAnnotation(smart);
+    b.scheduleSave();
+    syncRefBindingToBackend(ann);
+    b.renderTimelineShots?.(b.getCurrentVideo?.());
+    b.renderSegmentBar?.();
+    render();
+    toast(`✅ 已将「${smart.title}」追加绑定到该条聊天记录`);
+  }
+
+  function syncRefBindingToBackend(ann) {
+    if (!ann?.attachedRef) return;
+    const b = bridge();
+    const r = ann.attachedRef;
+    fetch(withWs("/api/framethrower/bind"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bindId: `bind_${ann.id}`,
+        dramaId: b?.state?.currentDramaId || "",
+        docName: b?.state?.currentDocName || "",
+        videoId: ann.videoId || "",
+        segLabel: ann.targetLabel || "当前段",
+        usage: `${(r.borrows || []).join("+")} · 用在:${(r.subjects || []).join("+")} · ${r.actionLabel || ""}`,
+        note: `${ann.note || ""} ${r.lockAsset ? "[🛡️锁我方资产防穿帮]" : ""} ${r.lockTrans ? "[🔗顺查前后镜过渡]" : ""}`.trim(),
+        frame: r,
+      }),
+    }).catch(() => {});
+  }
+
+  async function sendChatMessage(overrideText = null, { autoDispatch = false } = {}) {
+    const b = bridge();
+    const { v, shots } = getActiveVideoAndShots();
+    if (!b || !v) return false;
+    const input = document.getElementById("dcInput");
+    const text = String(overrideText ?? input?.value ?? "").trim();
+
+    // 自动捕获画面上的三色画笔涂鸦
+    let frame = b.state.pendingFrame || null;
+    let savedStrokes = b.state.drawStrokes?.length ? JSON.parse(JSON.stringify(b.state.drawStrokes)) : [];
+    if (!frame && b.state.drawStrokes?.length && b.compositeCurrentFrameWithStrokes) {
+      frame = await b.compositeCurrentFrameWithStrokes();
+      b.clearDrawCanvas?.();
+    }
+
+    if (!text && !dc.pendingRef && !frame) {
+      if (!autoDispatch) {
+        toast("请先口述/输入修改意见，或从左侧拖一张参考图进来");
+        input?.focus();
+      }
+      return false;
+    }
+
+    const target = buildTargetDescriptor();
+    const effShot = shots.find((s) => Number(s.shotNo) === Number(target.shotNo)) || shots[b.state.reelShotIdx] || null;
+    const serializedRef = serializeRefForAnnotation(dc.pendingRef);
+
+    const ann = {
+      id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      videoId: v.id,
+      track: "导演口述",
+      scriptScope: "allow_micro_script",
+      scopeMode: dc.scopeMode,
+      targetLabel: target.label,
+      shotNo: target.shotNo,
+      shotNos: target.shotNos,
+      ioRange: target.ioRange,
+      timeSec: Number((b.state.currentTimeSec || 0).toFixed(2)),
+      timeLabel: target.ioRange
+        ? `${b.fmtSec(target.ioRange.inSec)}~${b.fmtSec(target.ioRange.outSec)}`
+        : b.fmtSec(b.state.currentTimeSec || 0),
+      p0: false,
+      wantPreviewImage: Boolean(serializedRef?.action === "preview"),
+      saveToTaste: false,
+      mode: b.state.stageMode || "reel",
+      tags: serializedRef ? [...(serializedRef.borrows || []), ...(serializedRef.subjects || [])] : [],
+      note: text || (serializedRef ? `请按「${serializedRef.title}」的预设参考要求调整` : "见画笔涂鸦标注"),
+      attachedRef: serializedRef,
+      targetDialogue: effShot?.dialogue || null,
+      assetName: null,
+      frameUrl: frame?.url || null,
+      frameAbsPath: frame?.absPath || null,
+      strokes: savedStrokes,
+      origSnapshot: effShot
+        ? { duration: effShot.duration, camera: effShot.camera, action: effShot.action, dialogue: effShot.dialogue }
+        : null,
+      aiStatus: "pending",
+      aiResponse: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (!Array.isArray(b.state.draft.annotations)) b.state.draft.annotations = [];
+    b.state.draft.annotations.push(ann);
+    if (input) input.value = "";
+    dc.pendingRef = null;
+    b.state.pendingFrame = null;
+
+    b.scheduleSave();
+    if (serializedRef) syncRefBindingToBackend(ann);
+    b.renderTimelineShots?.(v);
+    b.renderTimelineMarkers?.(v);
+    b.renderSegmentBar?.();
+    b.updateGlobalCounts?.();
+    render();
+    toast(`✅ 已记录到「${target.label}」`);
+
+    if (autoDispatch && b.submitToAiAndExport) {
+      await b.submitToAiAndExport();
+    }
+    return true;
+  }
+
+  function toggleVoiceDictation() {
+    const b = bridge();
+    if (dc.recording && dc.recognition) {
+      try { dc.recognition.stop(); } catch {}
+      return;
+    }
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      toast("当前浏览器未内置语音听写，可直接按 Mac 键盘两次 Fn 键口述，说完按 Enter 发送");
+      document.getElementById("dcInput")?.focus();
+      return;
+    }
+
+    // 1. 开口即自动暂停正在播放的片子，并自动锁定当前播放镜头！
+    try {
+      b?.stopReelPlayback?.();
+      const vid = document.getElementById("mainVideo");
+      if (vid && !vid.paused) vid.pause();
+    } catch {}
+    syncFollowPlayhead(false);
+
+    const rec = new SR();
+    rec.lang = "zh-CN";
+    rec.interimResults = true;
+    rec.continuous = false;
+    dc.recognition = rec;
+    dc.recording = true;
+    const inp = document.getElementById("dcInput");
+    const baseText = inp ? inp.value.trim() : "";
+    let finalText = "";
+
+    renderMicState();
+    toast(`🎤 已自动暂停并锁定「${buildTargetDescriptor().label}」，请直接口述…`);
+
+    rec.onresult = (e) => {
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0]?.transcript || "";
+        if (e.results[i].isFinal) finalText += t;
+        else interim += t;
+      }
+      if (inp) {
+        inp.value = [baseText, finalText + interim].filter(Boolean).join(" ").trim();
+      }
+    };
+    rec.onerror = (ev) => {
+      dc.recording = false;
+      dc.recognition = null;
+      renderMicState();
+      if (ev?.error && ev.error !== "no-speech" && ev.error !== "aborted") {
+        toast(`语音识别提示：${ev.error}（也可以用 Mac 系统听写 Fn×2）`);
+      }
+    };
+    rec.onend = () => {
+      dc.recording = false;
+      dc.recognition = null;
+      renderMicState();
+      const spoken = (inp?.value || "").trim();
+      if (spoken && dc.autoSendVoice) {
+        sendChatMessage(spoken);
+      } else if (spoken) {
+        inp?.focus();
+      }
+    };
+    try {
+      rec.start();
+    } catch {
+      dc.recording = false;
+      dc.recognition = null;
+      renderMicState();
+    }
+  }
+
+  function renderMicState() {
+    const btn = document.getElementById("dcMicBtn");
+    if (!btn) return;
+    btn.classList.toggle("recording", dc.recording);
+    btn.textContent = dc.recording ? "⏹ 停止" : "🎤 口述";
+  }
+
+  function mountUiShell() {
+    const panel = document.getElementById("directorRightPanel");
+    if (!panel || document.getElementById("directorChatRoot")) return;
+
+    const statusBar = document.getElementById("segStatusBar");
+    const visionBox = document.getElementById("visionBox");
+    const issuesBox = panel.querySelector(".right-issues-box");
+
+    // 将旧版总纲+20个按钮表单包进默认折叠容器，100% 保留原有 DOM ID 防报错
+    const legacyWrap = document.createElement("div");
+    legacyWrap.id = "legacyRightFormWrap";
+    legacyWrap.className = "hidden";
+    legacyWrap.style.cssText = "overflow-y:auto;max-height:46%;border-top:1px solid var(--border);";
+    if (visionBox) legacyWrap.appendChild(visionBox);
+    if (issuesBox) legacyWrap.appendChild(issuesBox);
+
+    const chatRoot = document.createElement("div");
+    chatRoot.id = "directorChatRoot";
+    chatRoot.innerHTML = `
+      <div class="dc-scope-bar">
+        <div class="dc-scope-row">
+          <button class="dc-scope-btn" data-dcs="segment" title="针对当前整段修改">📦 整段</button>
+          <button class="dc-scope-btn active" data-dcs="shots" title="点选本段单个或多个镜头">🎞️ 选镜头</button>
+          <button class="dc-scope-btn" data-dcs="io" title="读取时间线 I 起点 ~ O/Q 终点区间">✂️ I/O划段</button>
+          <button class="dc-scope-btn" data-dcs="cover" title="封面海报或新建资产母图（不锁原资产）">🖼️ 封面</button>
+        </div>
+        <div id="dcTargetPill" class="dc-target-pill">🎯 当前段 · 镜1</div>
+        <div id="dcShotPills" class="dc-shot-pills"></div>
+        <div id="dcIoBar" class="dc-io-pill-bar hidden">
+          <span id="dcIoText">尚未划段：在时间线按 I 设起点，按 O 或 Q 设终点</span>
+          <button id="dcJumpIoBtn" class="btn btn-xs btn-ghost" style="padding:1px 6px;">用当前区间</button>
+        </div>
+      </div>
+
+      <div class="dc-view-strip">
+        <div class="dc-view-tabs">
+          <button class="dc-vtab active" data-dcv="seg">本段对话 (<span id="dcSegCnt">0</span>)</button>
+          <button class="dc-vtab" data-dcv="all">本集全部 (<span id="dcAllCnt">0</span>)</button>
+        </div>
+        <div style="display:flex;gap:4px;align-items:center;">
+          <button id="dcCopyOnlyBtn" class="btn btn-xs btn-ghost" style="padding:2px 6px;" title="仅打包并复制指令（手动粘贴到你指定的窗口）">📋</button>
+          <button id="dcSendAiNowBtn" class="btn btn-xs btn-primary" title="免复制直发 Antigravity 满血专窗（自动挂5件套防失忆，改完自动回写对比）">⚡ 直发 AI (<span id="dcReadyCnt">0</span>)</button>
+        </div>
+      </div>
+
+      <div id="dcMsgStream" class="dc-stream"></div>
+
+      <div class="dc-composer">
+        <div id="dcRefCompact" class="dc-ref-compact hidden"></div>
+        <div class="dc-input-row">
+          <textarea id="dcInput" class="dc-textarea" rows="2" placeholder="直接口述或打字说这里怎么改（可从左侧参考库或桌面直接拖图进来）…"></textarea>
+          <div class="dc-input-btns">
+            <button id="dcMicBtn" class="btn btn-xs btn-ghost dc-mic-btn" title="点击口述（自动暂停播片并锁定当前镜；快捷键 V）">🎤 口述</button>
+            <button id="dcSendBtn" class="btn btn-xs btn-primary" title="Enter 发送到待改流（Shift+Enter 换行）">发送 ↵</button>
+          </div>
+        </div>
+        <div class="dc-foot-row">
+          <label class="micro-chk" title="开启后语音停顿结束直接发进对话流，像发微信语音一样">
+            <input id="dcAutoSendChk" type="checkbox" checked /> ⚡ 语音说完即发
+          </label>
+          <button id="dcLegacyToggleBtn" class="dc-legacy-toggle">⚙️ 旧版单镜表单</button>
+        </div>
+      </div>
+    `;
+
+    if (statusBar && statusBar.nextSibling) {
+      panel.insertBefore(chatRoot, statusBar.nextSibling);
+    } else {
+      panel.appendChild(chatRoot);
+    }
+    panel.appendChild(legacyWrap);
+
+    bindEvents(chatRoot, legacyWrap);
+  }
+
+  function bindEvents(chatRoot, legacyWrap) {
+    chatRoot.querySelectorAll("[data-dcs]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        dc.scopeMode = btn.dataset.dcs;
+        if (dc.scopeMode === "shots") syncFollowPlayhead(false);
+        if (dc.pendingRef) {
+          dc.pendingRef.lockAsset = dc.scopeMode !== "cover";
+          dc.pendingRef.lockTrans = dc.scopeMode === "shots" || dc.scopeMode === "io";
+        }
+        render();
+      });
+    });
+
+    chatRoot.querySelectorAll("[data-dcv]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        dc.viewFilter = btn.dataset.dcv;
+        chatRoot.querySelectorAll("[data-dcv]").forEach((x) => x.classList.toggle("active", x === btn));
+        render();
+      });
+    });
+
+    chatRoot.querySelector("#dcJumpIoBtn")?.addEventListener("click", () => {
+      dc.scopeMode = "io";
+      render();
+    });
+
+    chatRoot.querySelector("#dcSendBtn")?.addEventListener("click", () => sendChatMessage());
+    chatRoot.querySelector("#dcMicBtn")?.addEventListener("click", toggleVoiceDictation);
+    chatRoot.querySelector("#dcAutoSendChk")?.addEventListener("change", (e) => {
+      dc.autoSendVoice = Boolean(e.target.checked);
+    });
+
+    const inp = chatRoot.querySelector("#dcInput");
+    inp?.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendChatMessage();
+      }
+    });
+
+    // 一键「⚡ 直发 AI」与「📋 仅复制」
+    const triggerExport = async (autoDispatch) => {
+      const b = bridge();
+      if (!b) return;
+      const draftInput = (inp?.value || "").trim();
+      if (draftInput || dc.pendingRef) {
+        await sendChatMessage(draftInput);
+      }
+      const legacyVision = (document.getElementById("directorVisionInput")?.value || "").trim();
+      const v = b.getCurrentVideo?.();
+      if (legacyVision && v) {
+        const alreadyIn = (b.state.draft?.annotations || []).some((a) => a.videoId === v.id && (a.note || "").includes(legacyVision.slice(0, 12)));
+        if (!alreadyIn) {
+          await sendChatMessage(legacyVision);
+        }
+      }
+      await b.submitToAiAndExport?.({ autoDispatch });
+    };
+    chatRoot.querySelector("#dcSendAiNowBtn")?.addEventListener("click", () => triggerExport(true));
+    chatRoot.querySelector("#dcCopyOnlyBtn")?.addEventListener("click", () => triggerExport(false));
+
+    chatRoot.querySelector("#dcLegacyToggleBtn")?.addEventListener("click", () => {
+      dc.legacyOpen = !dc.legacyOpen;
+      legacyWrap.classList.toggle("hidden", !dc.legacyOpen);
+      const btn = chatRoot.querySelector("#dcLegacyToggleBtn");
+      if (btn) btn.textContent = dc.legacyOpen ? "⚙️ 收起旧版表单" : "⚙️ 旧版单镜表单";
+    });
+
+    // 拖放支持：FrameThrower 参考库卡片 + 电脑桌面本地图片
+    chatRoot.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      chatRoot.classList.add("dc-drop-active");
+    });
+    chatRoot.addEventListener("dragleave", (e) => {
+      if (!chatRoot.contains(e.relatedTarget)) chatRoot.classList.remove("dc-drop-active");
+    });
+    chatRoot.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      chatRoot.classList.remove("dc-drop-active");
+      const ftRaw = e.dataTransfer?.getData("application/x-framethrower-ref");
+      if (ftRaw) {
+        try {
+          attachReference(JSON.parse(ftRaw));
+          return;
+        } catch {}
+      }
+      const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith("image/"));
+      if (file) {
+        try {
+          toast("⏳ 正在上传拖入的参考图…");
+          const ref = await uploadDroppedLocalImage(file);
+          attachReference(ref);
+        } catch (err) {
+          toast("图片上传失败：" + (err?.message || err));
+        }
+      }
+    });
+
+    // 全局快捷键 V（非输入框时）一键启动语音口述
+    document.addEventListener("keydown", (e) => {
+      const tag = (e.target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || e.target?.isContentEditable) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key.toLowerCase() === "v" && bridge()?.state?.activePage === "edit") {
+        e.preventDefault();
+        toggleVoiceDictation();
+      }
+    });
+  }
+
+  function renderCompactRefCard() {
+    const box = document.getElementById("dcRefCompact");
+    if (!box) return;
+    const r = dc.pendingRef;
+    if (!r) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    const { v, shots } = getActiveVideoAndShots();
+    const subjectOpts = extractSubjectCandidates(v, shots);
+    const thumb = withWs(r.localThumbUrl) || "";
+    const summaryText = `📌 ${r.title} · 用在:${[...r.subjects].join("+")} · 借:${[...r.borrows].map((x) => x.replace(/^[^\s]+\s*/, "")).join("+")} · ${r.lockAsset ? "🛡️防穿帮" : "新建模式"}`;
+
+    box.classList.remove("hidden");
+    box.innerHTML = `
+      <div class="dc-ref-compact-top">
+        ${thumb ? `<img src="${esc(thumb)}" alt="" />` : ""}
+        <div class="dc-ref-summary" title="${esc(summaryText)}">${esc(summaryText)}</div>
+        <button id="dcTogglePillsBtn" class="btn btn-xs btn-ghost" style="padding:1px 6px;">${r.expanded ? "▴ 收起" : "▾ 微调"}</button>
+        <button id="dcClearRefBtn" class="btn btn-xs btn-ghost" style="padding:1px 5px;" title="移除参考图">✕</button>
+      </div>
+      <div class="dc-ref-pills-panel ${r.expanded ? "" : "hidden"}">
+        <div class="dc-pill-row">
+          <span class="dc-pill-label">用在谁：</span>
+          ${subjectOpts
+            .map(
+              (s) =>
+                `<button class="dc-mini-pill ${r.subjects.has(s) ? "on" : ""}" data-psub="${esc(s)}">${r.subjects.has(s) ? "✓" : ""}${esc(s)}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="dc-pill-row">
+          <span class="dc-pill-label">借什么：</span>
+          ${BORROW_OPTS.map(
+            (br) =>
+              `<button class="dc-mini-pill ${r.borrows.has(br) ? "on" : ""}" data-pbor="${esc(br)}">${r.borrows.has(br) ? "✓" : ""}${esc(br)}</button>`
+          ).join("")}
+        </div>
+        <div class="dc-pill-row">
+          <span class="dc-pill-label">干嘛：</span>
+          <button class="dc-mini-pill ${r.action === "script" ? "on" : ""}" data-pact="script">● 改分镜/提示词</button>
+          <button class="dc-mini-pill ${r.action === "preview" ? "on" : ""}" data-pact="preview">○ 带我方资产出预览图</button>
+        </div>
+        <div class="dc-pill-row">
+          <span class="dc-pill-label">保护锁：</span>
+          <button class="dc-mini-pill ${r.lockAsset ? "safe-on" : ""}" id="dcLockAssetBtn">${r.lockAsset ? "🛡️ 锁我方资产" : "🔓 不锁资产"}</button>
+          <button class="dc-mini-pill ${r.lockTrans ? "safe-on" : ""}" id="dcLockTransBtn">${r.lockTrans ? "🔗 查前后镜过渡" : "仅改本镜"}</button>
+        </div>
+      </div>
+    `;
+
+    box.querySelector("#dcTogglePillsBtn")?.addEventListener("click", () => {
+      r.expanded = !r.expanded;
+      renderCompactRefCard();
+    });
+    box.querySelector("#dcClearRefBtn")?.addEventListener("click", () => {
+      dc.pendingRef = null;
+      renderCompactRefCard();
+    });
+    box.querySelectorAll("[data-psub]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const val = btn.dataset.psub;
+        if (r.subjects.has(val) && r.subjects.size > 1) r.subjects.delete(val);
+        else r.subjects.add(val);
+        renderCompactRefCard();
+      });
+    });
+    box.querySelectorAll("[data-pbor]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const val = btn.dataset.pbor;
+        if (r.borrows.has(val) && r.borrows.size > 1) r.borrows.delete(val);
+        else r.borrows.add(val);
+        renderCompactRefCard();
+      });
+    });
+    box.querySelectorAll("[data-pact]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        r.action = btn.dataset.pact;
+        renderCompactRefCard();
+      });
+    });
+    box.querySelector("#dcLockAssetBtn")?.addEventListener("click", () => {
+      r.lockAsset = !r.lockAsset;
+      renderCompactRefCard();
+    });
+    box.querySelector("#dcLockTransBtn")?.addEventListener("click", () => {
+      r.lockTrans = !r.lockTrans;
+      renderCompactRefCard();
+    });
+  }
+
+  function render() {
+    mountUiShell();
+    const b = bridge();
+    if (!b || !b.state?.draft) return;
+    const { v, shots } = getActiveVideoAndShots();
+    syncFollowPlayhead(false);
+
+    // 1. 范围切换按钮
+    document.querySelectorAll("#directorChatRoot [data-dcs]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.dcs === dc.scopeMode);
+    });
+
+    const target = buildTargetDescriptor();
+    const pillEl = document.getElementById("dcTargetPill");
+    if (pillEl) pillEl.textContent = target.label;
+
+    // 2. 镜头胶囊条（支持多选 + 标出已挂参考图的镜头）
+    const shotPillsEl = document.getElementById("dcShotPills");
+    const allAnns = b.state.draft.annotations || [];
+    const segAnns = v ? allAnns.filter((a) => a.videoId === v.id) : [];
+
+    if (shotPillsEl) {
+      shotPillsEl.classList.toggle("hidden", dc.scopeMode !== "shots");
+      const refShotSet = new Set();
+      segAnns.forEach((a) => {
+        if (!a.attachedRef) return;
+        const nos = Array.isArray(a.shotNos) && a.shotNos.length ? a.shotNos : a.shotNo ? [a.shotNo] : [];
+        nos.forEach((n) => refShotSet.add(Number(n)));
+      });
+      shotPillsEl.innerHTML = shots
+        .map((s) => {
+          const n = Number(s.shotNo);
+          const on = dc.selectedShots.has(n);
+          const hasRef = refShotSet.has(n);
+          return `<button class="dc-shot-pill ${on ? "active" : ""} ${hasRef ? "has-ref" : ""}" data-dc-shot="${n}" title="点击单选/多选镜${n}（${s.duration}s）">镜${n}${hasRef ? "📌" : ""}</button>`;
+        })
+        .join("");
+      shotPillsEl.querySelectorAll("[data-dc-shot]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const n = Number(btn.dataset.dcShot);
+          dc.manualShotPick = true;
+          if (dc.selectedShots.has(n) && dc.selectedShots.size > 1) dc.selectedShots.delete(n);
+          else dc.selectedShots.add(n);
+          const idx = shots.findIndex((x) => Number(x.shotNo) === n);
+          if (idx >= 0) b.jumpToShotIndex?.(idx);
+          render();
+        });
+      });
+    }
+
+    // 3. I/O 划段状态条
+    const ioBar = document.getElementById("dcIoBar");
+    const ioTxt = document.getElementById("dcIoText");
+    if (ioBar && ioTxt) {
+      ioBar.classList.toggle("hidden", dc.scopeMode !== "io");
+      const r = b.state.tlRange || {};
+      if (r.inSec != null && r.outSec != null && Math.abs(r.outSec - r.inSec) >= 0.2) {
+        ioTxt.textContent = `已划区间：${b.fmtSec(Math.min(r.inSec, r.outSec))} ~ ${b.fmtSec(Math.max(r.inSec, r.outSec))}`;
+      } else {
+        ioTxt.textContent = "在时间线按 I 设起点、按 O（或 Q）设终点，自动同步到这里";
+      }
+    }
+
+    // 4. 计数条
+    const segCntEl = document.getElementById("dcSegCnt");
+    const allCntEl = document.getElementById("dcAllCnt");
+    const readyCntEl = document.getElementById("dcReadyCnt");
+    if (segCntEl) segCntEl.textContent = String(segAnns.length);
+    if (allCntEl) allCntEl.textContent = String(allAnns.length);
+    if (readyCntEl) readyCntEl.textContent = String(allAnns.length);
+
+    // 5. 渲染聊天消息流
+    const stream = document.getElementById("dcMsgStream");
+    const videoById = new Map((b.state.drama?.videos || []).map((x) => [x.id, x]));
+    const visibleList = dc.viewFilter === "all" ? allAnns : segAnns;
+
+    if (stream) {
+      if (!visibleList.length) {
+        stream.innerHTML = `<div class="dc-empty">
+          <strong>逐段口述改稿 · 像聊天一样直接说</strong><br/>
+          ① 上方锁定范围（整段 / 选镜头 / I-O 划段）<br/>
+          ② 点 <strong>🎤 口述</strong>（自动暂停播片）或打字，支持从左侧 <strong>参考库</strong> 直接拖图进来<br/>
+          ③ 按 <strong>发送</strong> 攒好本集修改，最后点右上角 <strong>🚀 让 AI 开始改</strong>
+        </div>`;
+      } else {
+        stream.innerHTML = visibleList
+          .map((a) => {
+            const vidObj = videoById.get(a.videoId);
+            const fallbackLabel = `${vidObj ? vidObj.title : "当前段"}${a.shotNo ? ` · 镜${a.shotNo}` : " · 整段"}`;
+            const tLabel = a.targetLabel || `🎯 ${fallbackLabel}`;
+            const st = b.getAnnDisplayStatus ? b.getAnnDisplayStatus(a) : { cls: "pending", label: "⚪ 待发送" };
+            const ref = a.attachedRef || null;
+            const thumb = ref?.localThumbUrl ? withWs(ref.localThumbUrl) : "";
+            const isEditable = !a.aiResponse && a.aiStatus !== "processing";
+
+            return `<div class="dc-msg" data-ann-id="${esc(a.id)}">
+              <div class="dc-msg-hd">
+                <span class="dc-msg-target" data-jump-ann="${esc(a.id)}" title="点击跳回对应段落/镜头">${esc(tLabel)}</span>
+                <span class="status-pill ${esc(st.cls)}">${st.spinning ? `<span class="spinner-dot"></span>` : ""}${esc(st.label)}</span>
+              </div>
+              <div class="dc-msg-text" contenteditable="${isEditable ? "true" : "false"}" data-edit-ann="${esc(a.id)}" title="${isEditable ? "点击文字可直接修改错别字" : ""}">${esc(a.note || "（见附图）")}</div>
+              ${a.frameUrl ? `<img class="ann-thumb" src="${esc(withWs(a.frameUrl))}" alt="涂鸦帧" style="max-height:110px;object-fit:cover;border-radius:5px;" />` : ""}
+              ${
+                ref
+                  ? `<div class="dc-msg-ref">
+                      ${thumb ? `<img src="${esc(thumb)}" alt="" />` : ""}
+                      <div class="dc-msg-ref-info">
+                        <div class="dc-msg-ref-title">${esc(ref.title)} ${ref.localDepthUrl ? "· ✓Depth" : ""}</div>
+                        <div class="dc-msg-ref-meta">用在：${esc((ref.subjects || []).join("+"))} ｜ 借：${esc((ref.borrows || []).map((x) => x.replace(/^[^\s]+\s*/, "")).join("+"))}</div>
+                        <div class="dc-msg-ref-meta" style="color:var(--accent-text);">→ ${esc(ref.actionLabel || "改分镜提示词")}</div>
+                      </div>
+                    </div>`
+                  : ""
+              }
+              <div class="dc-msg-ft">
+                ${
+                  ref?.lockAsset
+                    ? `<span class="dc-safe-badge">🛡️ 防穿帮${ref.lockTrans ? " + 查前后镜" : ""}</span>`
+                    : `<span style="color:var(--text-muted);">${ref ? "新建/封面模式" : "可拖参考图到此气泡追加"}</span>`
+                }
+                <div style="display:flex;gap:5px;align-items:center;">
+                  ${
+                    a.aiResponse && a.aiResponse.status !== "approved"
+                      ? `<button class="btn btn-xs btn-success" data-dc-approve="${esc(a.id)}">✅ 拍板</button>`
+                      : ""
+                  }
+                  ${
+                    a.aiResponse
+                      ? `<button class="btn btn-xs btn-accent" data-dc-cmp="${esc(a.id)}">🔀 原/新版对比</button>`
+                      : `<button class="btn btn-xs btn-ghost" data-dc-del="${esc(a.id)}">↩ 撤回</button>`
+                  }
+                </div>
+              </div>
+            </div>`;
+          })
+          .join("");
+        stream.scrollTop = stream.scrollHeight;
+
+        // 绑定气泡内交互：原地改错字、点击跳镜、撤回、对比、拍板、拖图追加
+        stream.querySelectorAll("[data-edit-ann]").forEach((el) => {
+          el.addEventListener("keydown", (e) => e.stopPropagation());
+          el.addEventListener("blur", () => {
+            const ann = (b.state.draft.annotations || []).find((x) => x.id === el.dataset.editAnn);
+            if (ann) {
+              const next = el.textContent.trim();
+              if (next !== ann.note) {
+                ann.note = next;
+                b.scheduleSave();
+              }
+            }
+          });
+        });
+
+        stream.querySelectorAll("[data-jump-ann]").forEach((el) => {
+          el.addEventListener("click", () => {
+            const ann = (b.state.draft.annotations || []).find((x) => x.id === el.dataset.jumpAnn);
+            if (!ann) return;
+            if (ann.videoId && ann.videoId !== b.state.currentVideoId) {
+              b.selectSegment?.(ann.videoId);
+            }
+            if (ann.shotNo) {
+              const curV = b.getCurrentVideo?.();
+              const idx = (b.getEffectiveShots?.(curV) || []).findIndex((x) => Number(x.shotNo) === Number(ann.shotNo));
+              if (idx >= 0) b.jumpToShotIndex?.(idx);
+            }
+          });
+        });
+
+        stream.querySelectorAll("[data-dc-del]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            b.state.draft.annotations = (b.state.draft.annotations || []).filter((x) => x.id !== btn.dataset.dcDel);
+            b.scheduleSave();
+            b.renderTimelineShots?.(b.getCurrentVideo?.());
+            b.renderTimelineMarkers?.(b.getCurrentVideo?.());
+            b.renderSegmentBar?.();
+            b.updateGlobalCounts?.();
+            render();
+            toast("已撤回该条修改");
+          });
+        });
+
+        stream.querySelectorAll("[data-dc-cmp]").forEach((btn) => {
+          btn.addEventListener("click", () => b.openCompareModal?.(btn.dataset.dcCmp));
+        });
+
+        stream.querySelectorAll("[data-dc-approve]").forEach((btn) => {
+          btn.addEventListener("click", () => b.approveAnnotationAndSync?.(btn.dataset.dcApprove));
+        });
+
+        // 直接把参考图拖到某条已发出的气泡上追加绑定！
+        stream.querySelectorAll(".dc-msg[data-ann-id]").forEach((card) => {
+          card.addEventListener("dragover", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            card.classList.add("dc-msg-drop");
+          });
+          card.addEventListener("dragleave", () => card.classList.remove("dc-msg-drop"));
+          card.addEventListener("drop", async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            card.classList.remove("dc-msg-drop");
+            const annId = card.dataset.annId;
+            const ftRaw = e.dataTransfer?.getData("application/x-framethrower-ref");
+            if (ftRaw) {
+              try {
+                appendReferenceToMessage(annId, JSON.parse(ftRaw));
+                return;
+              } catch {}
+            }
+            const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith("image/"));
+            if (file) {
+              try {
+                const ref = await uploadDroppedLocalImage(file);
+                appendReferenceToMessage(annId, ref);
+              } catch (err) {
+                toast("图片上传失败：" + (err?.message || err));
+              }
+            }
+          });
+        });
+      }
+    }
+
+    renderCompactRefCard();
+    renderMicState();
+  }
+
+  window.DirectorChat = {
+    render,
+    attachReference,
+    async flushPendingDraft() {
+      const inp = document.getElementById("dcInput");
+      if ((inp?.value || "").trim() || dc.pendingRef) {
+        await sendChatMessage();
+      }
+    },
+    onShotChanged(shotNo) {
+      if (dc.scopeMode === "shots" && !dc.manualShotPick && shotNo) {
+        dc.selectedShots = new Set([Number(shotNo)]);
+      }
+      render();
+    },
+    onIoRangeUpdated() {
+      const b = bridge();
+      const r = b?.state?.tlRange || {};
+      if (r.inSec != null && r.outSec != null && Math.abs(r.outSec - r.inSec) >= 0.2) {
+        dc.scopeMode = "io";
+      }
+      render();
+    },
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => setTimeout(render, 60));
+  } else {
+    setTimeout(render, 60);
+  }
+})();

@@ -2,10 +2,13 @@
 """
 跨集因果、台词 1:1、时钟单调性与账本同步校验脚本（Step 4 防呆闸门）：
 用法：
-  python3 scripts/check_continuity.py                # 扫描全库 01~25+ 集
-  python3 scripts/check_continuity.py 19 22          # 扫描第 19~22 集
+  python3 scripts/check_continuity.py                              # 扫描当前仓库全库
+  python3 scripts/check_continuity.py 19 22                        # 扫描第 19~22 集
+  python3 scripts/check_continuity.py --workspace /path/to/剧目    # 扫描指定独立工作区
+  python3 scripts/check_continuity.py --workspace /path/to/剧目 1 3
 """
 
+import argparse
 import json
 import re
 import sys
@@ -14,11 +17,7 @@ from typing import Dict, List, Optional, Tuple
 
 from info_audio_utils import match_info_audio_line, parse_info_audio_meta
 
-ROOT = Path(__file__).resolve().parent.parent
-SCRIPT_DIR = ROOT / "02_拆段大纲"
-SB_DIR = ROOT / "03_分镜成品"
-JSON_PATH = ROOT / "context_and_assets" / "assets_and_progress.json"
-MD_PATH = ROOT / "context_and_assets" / "assets_and_progress.md"
+DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 
 CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 
@@ -121,23 +120,43 @@ def normalize_dialogue_line(line: str) -> str:
 
 
 def main() -> int:
-    ep_files = sorted(SB_DIR.glob("第*集.md"))
+    parser = argparse.ArgumentParser(description="跨集因果、台词 1:1、时钟单调性与账本同步校验")
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=DEFAULT_ROOT,
+        help="目标剧目工作区根目录（默认当前 duanji-momo 仓库根目录）",
+    )
+    parser.add_argument("episodes", nargs="*", type=int, help="可选：单集号，或 起 止 集号")
+    args = parser.parse_args()
+
+    root = args.workspace.resolve()
+    script_dir = root / "02_拆段大纲"
+    sb_dir = root / "03_分镜成品"
+    json_path = root / "context_and_assets" / "assets_and_progress.json"
+    md_path = root / "context_and_assets" / "assets_and_progress.md"
+
+    if not sb_dir.exists():
+        print(f"❌ 找不到分镜目录: {sb_dir}")
+        return 1
+
+    ep_files = sorted(sb_dir.glob("第*集.md"))
     eps = []
     for p in ep_files:
         m = re.match(r"第(\d+)集\.md", p.name)
         if m:
             eps.append(int(m.group(1)))
 
-    if len(sys.argv) >= 3:
-        lo, hi = int(sys.argv[1]), int(sys.argv[2])
+    if len(args.episodes) >= 2:
+        lo, hi = args.episodes[0], args.episodes[1]
         eps = [e for e in eps if lo <= e <= hi]
-    elif len(sys.argv) == 2:
-        target = int(sys.argv[1])
+    elif len(args.episodes) == 1:
+        target = args.episodes[0]
         eps = [e for e in eps if e == target]
 
-    json_data = json.loads(JSON_PATH.read_text(encoding="utf-8")) if JSON_PATH.exists() else {}
+    json_data = json.loads(json_path.read_text(encoding="utf-8")) if json_path.exists() else {}
     json_segs = json_data.get("current_progress", {}).get("completed_segments", [])
-    md_text = MD_PATH.read_text(encoding="utf-8") if MD_PATH.exists() else ""
+    md_text = md_path.read_text(encoding="utf-8") if md_path.exists() else ""
 
     errors = 0
     warnings = 0
@@ -145,8 +164,8 @@ def main() -> int:
     prev_appts: List[Tuple[int, str]] = []
 
     for ep in eps:
-        sb_path = SB_DIR / f"第{ep:02d}集.md"
-        sc_path = SCRIPT_DIR / f"第{ep:02d}集_分集剧本.md"
+        sb_path = sb_dir / f"第{ep:02d}集.md"
+        sc_path = script_dir / f"第{ep:02d}集_分集剧本.md"
         sb_text = sb_path.read_text(encoding="utf-8")
         segs = re.split(r"\n(?=## 第\d+集)", sb_text)
         seg_blocks = segs[1:]

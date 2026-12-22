@@ -354,12 +354,12 @@ const reviewApi = {
       })
     ).json();
   },
-  async exportPack(dramaId, docName, markProcessing = true) {
+  async exportPack(dramaId, docName, markProcessing = true, autoDispatch = true) {
     return (
       await fetch("/api/export-pack", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dramaId, docName, markProcessing }),
+        body: JSON.stringify({ dramaId, docName, markProcessing, autoDispatch }),
       })
     ).json();
   },
@@ -983,6 +983,7 @@ function renderSegmentBar() {
           : "";
       const anns = (state.draft.annotations || []).filter((a) => a.videoId === v.id);
       const hasAi = anns.some((a) => a.aiResponse && a.aiResponse.status === "proposed");
+      const hasRef = anns.some((a) => Boolean(a.attachedRef));
       const active = v.id === state.currentVideoId ? "active" : "";
       const hasVid = Boolean(getActiveVideoUrl(v));
       const statusFlag =
@@ -997,6 +998,7 @@ function renderSegmentBar() {
         <span class="seg-dot ${dotCls}"></span>
         <span>${escapeHtml(v.title)} (${v.duration}s)</span>
         ${statusFlag}
+        ${hasRef ? `<span title="本段已挂摄影参考图" style="margin-left:2px;">📌</span>` : ""}
         ${hasVid ? svgIc("play") : ""}
         ${anns.length ? `<span class="seg-badge">${anns.length}</span>` : ""}
         ${hasAi ? `<span class="seg-ai-dot" title="有 AI 新方案待验收"></span>` : ""}
@@ -2259,6 +2261,7 @@ function jumpToShotIndex(idx) {
     stopReelPlayback();
     renderReelActiveShot(v, clamped, 0);
   }
+  window.DirectorChat?.onShotChanged?.(shots[clamped]?.shotNo);
 }
 
 // ==========================================================================
@@ -2542,6 +2545,14 @@ function renderTimelineShots(v) {
   const total = getEffectiveTotalDuration(v) || 1;
   const segSt = getSegState(v.id);
   const lockedSet = new Set((segSt.lockedShots || []).map(Number));
+  const segAnnsForRef = (state.draft?.annotations || []).filter((a) => a.videoId === v.id && a.attachedRef);
+  const refByShotNo = new Map();
+  for (const a of segAnnsForRef) {
+    const nos = Array.isArray(a.shotNos) && a.shotNos.length ? a.shotNos : a.shotNo ? [a.shotNo] : [];
+    for (const n of nos) {
+      if (!refByShotNo.has(Number(n))) refByShotNo.set(Number(n), a.attachedRef);
+    }
+  }
 
   layer.innerHTML = shots
     .map((s, idx) => {
@@ -2549,10 +2560,14 @@ function renderTimelineShots(v) {
       const { url: thumbUrl, isAi } = getShotVisualUrl(v, idx, s);
       const isLocked = lockedSet.has(Number(s.shotNo));
       const hasAiOv = Boolean(s.aiOverride?.imageUrl);
-      return `<div class="shot-block ${thumbUrl ? "has-thumb" : ""} ${idx === state.reelShotIdx ? "active" : ""} ${isLocked ? "locked" : ""}" style="width:${pct.toFixed(3)}%" data-sidx="${idx}" title="镜${s.shotNo} ${escapeHtml(s.title)} (${s.duration}s)">
+      const attachedRef = refByShotNo.get(Number(s.shotNo)) || null;
+      const refShort = attachedRef
+        ? `${(attachedRef.borrows?.[0] || "参考").replace(/^[^\s]+\s*/, "").slice(0, 4)}`
+        : "";
+      return `<div class="shot-block ${thumbUrl ? "has-thumb" : ""} ${idx === state.reelShotIdx ? "active" : ""} ${isLocked ? "locked" : ""}" style="width:${pct.toFixed(3)}%" data-sidx="${idx}" title="镜${s.shotNo} ${escapeHtml(s.title)} (${s.duration}s)${attachedRef ? ` · 已挂参考：${escapeHtml(attachedRef.title)}` : ""}">
         ${thumbUrl ? `<img class="shot-block-bg" src="${escapeHtml(thumbUrl)}" alt="" />` : ""}
         <div class="shot-block-top">
-          <span>镜${s.shotNo}${isLocked ? ` ${svgIc("lock")}` : ""}</span>
+          <span>镜${s.shotNo}${isLocked ? ` ${svgIc("lock")}` : ""}${attachedRef ? `<span class="shot-ref-badge" title="已挂参考：${escapeHtml(attachedRef.title)}">📌${escapeHtml(refShort)}</span>` : ""}</span>
           <span>
             ${hasAiOv ? `<span class="shot-ai-chip">${isAi ? "AI新" : "有新图"}</span> ` : ""}
             <span class="${s.durModified ? "shot-dur-mod" : ""}">${s.duration}s</span>
@@ -2992,6 +3007,7 @@ function renderRightPanel(v) {
 }
 
 function renderAnnotationsList(v) {
+  window.DirectorChat?.render?.();
   const allSegAnns = (state.draft?.annotations || []).filter((a) => a.videoId === v.id);
   $("segAnnAllCnt").textContent = String(allSegAnns.length);
   $("cntScript").textContent = String(allSegAnns.filter((a) => a.track === "剧本").length);
@@ -3298,14 +3314,77 @@ function renderCompareModal() {
         <div class="cmp-info-lbl">🎬 视听实现与节奏方案 ｜ 🚫 刻意保留/避开</div>
         <div class="cmp-info-txt">${escapeHtml(realizeTxt)}${avoidedTxt ? `<br><span style="color:#fcd34d;">🚫 避开/保留：${escapeHtml(avoidedTxt)}</span>` : ""}</div>
       </div>
+      ${
+        ai.continuityCheck
+          ? (() => {
+              const cc = ai.continuityCheck;
+              const isRipple = cc.status === "ripple_adapt";
+              const isConflict = cc.status === "conflict";
+              const bg = isConflict
+                ? "rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.45);"
+                : isRipple
+                ? "rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);"
+                : "rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.4);";
+              const title = isConflict
+                ? "🔴 跨段连戏预警：存在未消解的时空/场景冲突"
+                : isRipple
+                ? "🟡 跨段联动已适配：已按导演新意修改，并附带邻段过渡补丁"
+                : "🟢 跨段连戏体检通过：入口/出口严丝合缝，零瞬移穿帮";
+              const np = ai.neighborPatch;
+              return `<div class="cmp-info-card" style="background:${bg}">
+                <div class="cmp-info-lbl">${title}</div>
+                <div class="cmp-info-txt">
+                  ${cc.entryNote ? `⬅️ 入口接上段：${escapeHtml(cc.entryNote)}<br>` : ""}
+                  ${cc.exitNote ? `➡️ 出口接下段：${escapeHtml(cc.exitNote)}` : ""}
+                  ${cc.rippleWarning ? `<br><span style="color:#fcd34d;">⚠️ ${escapeHtml(cc.rippleWarning)}</span>` : ""}
+                  ${
+                    np?.shotNo && (np.camera || np.action || np.dialogue)
+                      ? `<div style="margin-top:6px;padding:6px 8px;border-radius:5px;background:rgba(0,0,0,0.22);">
+                          <strong>🔗 附带邻段过渡补丁（拍板将自动一并写入 ${escapeHtml(np.targetSegTitle || `第${np.targetSegNum}段`)} · 镜${np.shotNo}）：</strong><br>
+                          ${np.reason ? `原因：${escapeHtml(np.reason)}<br>` : ""}
+                          ${np.camera ? `运镜：${escapeHtml(np.camera)}<br>` : ""}
+                          ${np.action ? `动作：${escapeHtml(np.action)}` : ""}
+                        </div>`
+                      : ""
+                  }
+                </div>
+              </div>`;
+            })()
+          : ""
+      }
       <div class="cmp-info-card">
         <div class="cmp-info-lbl">⚖️ 改前 vs 改后透明对照（${scopeTxt}）</div>
-        <div class="diff-table">
-          ${renderDiffRow("时长", ba.duration?.[0] || `${orig.duration || "?"}s`, ba.duration?.[1], "保持")}
-          ${renderDiffRow("运镜", ba.camera?.[0] || orig.camera || "—", ba.camera?.[1], "保持")}
-          ${renderDiffRow("动作", ba.action?.[0] || orig.action || "—", ba.action?.[1], "保持")}
-          ${renderDiffRow("台词", ba.dialogue?.[0] || orig.dialogue || "无", ba.dialogue?.[1], "未改动")}
-        </div>
+        ${
+          Array.isArray(ai.multiShotChanges) && ai.multiShotChanges.length
+            ? ai.multiShotChanges
+                .map((ms) => {
+                  const sOrig = (v?.shots || []).find((x) => Number(x.shotNo) === Number(ms.shotNo)) || {};
+                  return `<div style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--border);">
+                    <div style="font-size:11.5px;font-weight:600;color:var(--accent-text);margin-bottom:4px;">🎞️ 联动修改 · 镜${ms.shotNo}</div>
+                    <div class="diff-table">
+                      ${renderDiffRow("时长", `${ms.origDuration ?? sOrig.duration ?? "?"}s`, ms.duration != null ? fmtD(ms.duration) : "", "保持")}
+                      ${renderDiffRow("运镜", ms.origCamera || sOrig.camera || "—", ms.camera, "保持")}
+                      ${renderDiffRow("动作", ms.origAction || sOrig.action || "—", ms.action, "保持")}
+                      ${renderDiffRow("台词", ms.origDialogue || sOrig.dialogue || "无", ms.dialogue, "未改动")}
+                    </div>
+                  </div>`;
+                })
+                .join("")
+            : `<div class="diff-table">
+                ${renderDiffRow("时长", ba.duration?.[0] || `${orig.duration || "?"}s`, ba.duration?.[1], "保持")}
+                ${renderDiffRow("运镜", ba.camera?.[0] || orig.camera || "—", ba.camera?.[1], "保持")}
+                ${renderDiffRow("动作", ba.action?.[0] || orig.action || "—", ba.action?.[1], "保持")}
+                ${renderDiffRow("台词", ba.dialogue?.[0] || orig.dialogue || "无", ba.dialogue?.[1], "未改动")}
+              </div>`
+        }
+        ${
+          ai.scriptPatch?.needed && ai.scriptPatch?.after
+            ? `<div style="margin-top:8px;padding:7px 9px;border-radius:6px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.35);">
+                <div style="font-size:11.5px;font-weight:600;color:#fcd34d;margin-bottom:4px;">📜 上游剧本同步微调（拍板时自动同步写入 ${escapeHtml(ai.scriptPatch.scriptFileName || "02_拆段大纲")}）</div>
+                <div style="font-size:11.5px;color:#e5e7eb;white-space:pre-wrap;">${escapeHtml(ai.scriptPatch.after)}</div>
+              </div>`
+            : ""
+        }
       </div>
     </div>`;
   }
@@ -3418,10 +3497,14 @@ function stopAiPolling() {
   state.aiPollTimer = null;
 }
 
-async function submitToAiAndExport() {
+async function submitToAiAndExport(opts = {}) {
   if (!state.currentDramaId) return;
+  const autoDispatch = opts?.autoDispatch !== false;
+  if (window.DirectorChat?.flushPendingDraft) {
+    await window.DirectorChat.flushPendingDraft();
+  }
   await reviewApi.saveDraft(state.currentDramaId, state.draft);
-  const res = await reviewApi.exportPack(state.currentDramaId, state.currentDocName, true);
+  const res = await reviewApi.exportPack(state.currentDramaId, state.currentDocName, true, autoDispatch);
   if (!res.ok) return showToast("提交失败");
   // Reload draft so processing badges show immediately
   const fresh = await reviewApi.loadDrama(state.currentDramaId);
@@ -3433,10 +3516,20 @@ async function submitToAiAndExport() {
 
   $("exportPromptInput").value = res.triggerPrompt;
   $("exportMdPreview").textContent = res.markdownPreview;
+
+  if (res.dispatched) {
+    showToast(`🚀 已免复制直发 Antigravity 专窗「${res.conversationTitle || "精审专窗"}」（含5件套上下文），改完将自动回写到本页对比！`);
+    return;
+  }
+
   $("exportModal").classList.remove("hidden");
   try {
     await navigator.clipboard.writeText(res.triggerPrompt);
-    showToast("🚀 已打包提交并复制指令！顶部已开启实时进度监听");
+    showToast(
+      autoDispatch && res.dispatchError
+        ? `⚠️ 直连暂不可用（${res.dispatchError}），已自动复制指令，切回对话 Cmd+V 即可`
+        : "📋 已打包并复制指令！切回对话 Cmd+V 发送即可"
+    );
   } catch {}
 }
 
@@ -4748,16 +4841,19 @@ function bindGlobalEvents() {
   $("tlMarkInBtn")?.addEventListener("click", () => {
     state.tlRange.inSec = Number((state.currentTimeSec || 0).toFixed(1));
     renderTlRangeOverlay();
+    window.DirectorChat?.onIoRangeUpdated?.();
     showToast(`已设起点 I：${fmtSec(state.tlRange.inSec)}`);
   });
   $("tlMarkOutBtn")?.addEventListener("click", () => {
     state.tlRange.outSec = Number((state.currentTimeSec || 0).toFixed(1));
     renderTlRangeOverlay();
+    window.DirectorChat?.onIoRangeUpdated?.();
     showToast(`已设终点 O：${fmtSec(state.tlRange.outSec)}`);
   });
   $("tlClearRangeBtn")?.addEventListener("click", () => {
     state.tlRange = { inSec: null, outSec: null };
     renderTlRangeOverlay();
+    window.DirectorChat?.onIoRangeUpdated?.();
   });
 
   $("aiGenFramesMenuBtn")?.addEventListener("click", (e) => {
@@ -5205,37 +5301,144 @@ function bindGlobalEvents() {
     delete ann.aiResponse.isDemo;
     ann.aiStatus = "done";
 
-    let diskSynced = false;
-    const v = getCurrentVideo();
-    const pc = ann.aiResponse?.proposedChanges || {};
-    const ba = ann.aiResponse?.beforeAfter || {};
-    const newCam = pc.camera || (Array.isArray(ba.camera) ? ba.camera[1] : "");
-    const newAct = pc.action || (Array.isArray(ba.action) ? ba.action[1] : "");
-    const newDlg = pc.dialogue || (Array.isArray(ba.dialogue) ? ba.dialogue[1] : "");
+    let syncedShots = [];
+    const v = (state.drama?.videos || []).find((x) => x.id === ann.videoId) || getCurrentVideo();
+    const multiList = Array.isArray(ann.aiResponse?.multiShotChanges) ? ann.aiResponse.multiShotChanges : [];
 
-    if (v && ann.shotNo && (newCam || newAct || newDlg)) {
-      const rawShot = (v.shots || []).find((x) => Number(x.shotNo) === Number(ann.shotNo));
-      try {
-        const r = await reviewApi.updateShotFields({
-          dramaId: state.currentDramaId,
-          docName: v.docName,
-          segNum: v.segNum,
-          shotNo: Number(ann.shotNo),
-          camera: newCam || rawShot?.camera || "",
-          action: newAct || rawShot?.action || "",
-          sfx: rawShot?.sfx || "",
-          dialogue: newDlg || rawShot?.dialogue || "无对白",
-        });
-        if (r?.ok) {
-          diskSynced = true;
-          if (rawShot) {
-            if (newCam) rawShot.camera = newCam.trim();
-            if (newAct) rawShot.action = newAct.trim();
-            if (newDlg) {
-              rawShot.dialogue = newDlg.trim() || "无对白";
-              rawShot.isSilent = rawShot.dialogue === "无对白";
+    if (v && multiList.length) {
+      for (const ms of multiList) {
+        const sNo = Number(ms.shotNo);
+        if (!sNo) continue;
+        const rawShot = (v.shots || []).find((x) => Number(x.shotNo) === sNo);
+        if (!ms.camera && !ms.action && !ms.dialogue && ms.duration == null) continue;
+        try {
+          const r = await reviewApi.updateShotFields({
+            dramaId: state.currentDramaId,
+            docName: v.docName,
+            segNum: v.segNum,
+            shotNo: sNo,
+            camera: ms.camera || rawShot?.camera || "",
+            action: ms.action || rawShot?.action || "",
+            sfx: ms.sfx || rawShot?.sfx || "",
+            dialogue: ms.dialogue || rawShot?.dialogue || "无对白",
+          });
+          if (r?.ok) {
+            syncedShots.push(sNo);
+            if (rawShot) {
+              if (ms.camera) rawShot.camera = ms.camera.trim();
+              if (ms.action) rawShot.action = ms.action.trim();
+              if (ms.dialogue) {
+                rawShot.dialogue = ms.dialogue.trim() || "无对白";
+                rawShot.isSilent = rawShot.dialogue === "无对白";
+              }
             }
           }
+          if (ms.duration != null && Number(ms.duration) > 0) {
+            const segSt = getSegState(v.id);
+            segSt.shotDurationOverrides = segSt.shotDurationOverrides || {};
+            segSt.shotDurationOverrides[String(sNo)] = Number(ms.duration);
+          }
+        } catch {}
+      }
+    } else {
+      const pc = ann.aiResponse?.proposedChanges || {};
+      const ba = ann.aiResponse?.beforeAfter || {};
+      const newCam = pc.camera || (Array.isArray(ba.camera) ? ba.camera[1] : "");
+      const newAct = pc.action || (Array.isArray(ba.action) ? ba.action[1] : "");
+      const newDlg = pc.dialogue || (Array.isArray(ba.dialogue) ? ba.dialogue[1] : "");
+
+      if (v && ann.shotNo && (newCam || newAct || newDlg)) {
+        const rawShot = (v.shots || []).find((x) => Number(x.shotNo) === Number(ann.shotNo));
+        try {
+          const r = await reviewApi.updateShotFields({
+            dramaId: state.currentDramaId,
+            docName: v.docName,
+            segNum: v.segNum,
+            shotNo: Number(ann.shotNo),
+            camera: newCam || rawShot?.camera || "",
+            action: newAct || rawShot?.action || "",
+            sfx: rawShot?.sfx || "",
+            dialogue: newDlg || rawShot?.dialogue || "无对白",
+          });
+          if (r?.ok) {
+            syncedShots.push(Number(ann.shotNo));
+            if (rawShot) {
+              if (newCam) rawShot.camera = newCam.trim();
+              if (newAct) rawShot.action = newAct.trim();
+              if (newDlg) {
+                rawShot.dialogue = newDlg.trim() || "无对白";
+                rawShot.isSilent = rawShot.dialogue === "无对白";
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+
+    // 若包含上游剧本微调补丁，顺手同步落盘到 02_拆段大纲/
+    let scriptSynced = false;
+    const sp = ann.aiResponse?.scriptPatch;
+    if (sp?.needed && sp?.after && sp?.scriptFileName) {
+      try {
+        const sr = await fetch("/api/update-script-segment", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dramaId: state.currentDramaId,
+            docName: v?.docName || state.currentDocName,
+            scriptFileName: sp.scriptFileName,
+            segNum: sp.segNum || v?.segNum || 1,
+            oldText: sp.before || "",
+            newText: sp.after,
+          }),
+        }).then((r) => r.json());
+        if (sr?.ok) scriptSynced = true;
+      } catch {}
+    }
+
+    // 若包含按导演新意自动生成的邻段过渡补丁（neighborPatch），拍板时一并写入邻段分镜防瞬移
+    let neighborSynced = false;
+    const np = ann.aiResponse?.neighborPatch;
+    if (np?.targetSegNum && np?.shotNo && (np.camera || np.action || np.dialogue)) {
+      try {
+        const nr = await reviewApi.updateShotFields({
+          dramaId: state.currentDramaId,
+          docName: v?.docName || state.currentDocName,
+          segNum: Number(np.targetSegNum),
+          shotNo: Number(np.shotNo),
+          camera: np.camera || "",
+          action: np.action || "",
+          sfx: np.sfx || "",
+          dialogue: np.dialogue || "无对白",
+        });
+        if (nr?.ok) neighborSynced = true;
+      } catch {}
+    }
+
+    // 若本次修改涉及本段尾镜或跨段联动，给紧邻下一段标 ⚠️ 黄灯提醒核对衔接
+    if (v && syncedShots.length) {
+      const docVids = getDocVideos();
+      const idx = docVids.findIndex((x) => x.id === v.id);
+      const lastShotNo = (v.shots || []).length ? Number(v.shots[v.shots.length - 1].shotNo) : 0;
+      const touchedBoundary = syncedShots.includes(lastShotNo) || ann.aiResponse?.continuityCheck?.status === "ripple_adapt";
+      if (touchedBoundary && idx >= 0 && idx < docVids.length - 1) {
+        const nextSegSt = getSegState(docVids[idx + 1].id);
+        nextSegSt.upstreamChanged = true;
+        nextSegSt.upstreamSourceTitle = v.title;
+      }
+    }
+
+    const diskSynced = syncedShots.length > 0;
+    let qaNote = "";
+    if (diskSynced && (v?.docName || state.currentDocName)) {
+      try {
+        const qa = await fetch("/api/validate-storyboard", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ docName: v?.docName || state.currentDocName }),
+        }).then((r) => r.json());
+        if (qa?.ok && !qa.skipped) {
+          qaNote = qa.errors > 0 ? `｜⚠️本地质检 ${qa.errors}错/${qa.warnings}警` : `｜✅1秒质检通过(${qa.warnings}警)`;
         }
       } catch {}
     }
@@ -5255,7 +5458,11 @@ function bindGlobalEvents() {
     scheduleSave();
     renderAll();
     $("compareAnnModal")?.classList.add("hidden");
-    showToast(diskSynced ? `✅ 镜${ann.shotNo} 已拍板定稿并自动落盘写入 03_分镜成品！` : "✅ 已拍板定稿！");
+    showToast(
+      diskSynced
+        ? `✅ ${syncedShots.map((n) => `镜${n}`).join("+")} 已落盘${neighborSynced ? "+同步邻段过渡" : ""}${scriptSynced ? "+同步剧本" : ""}${qaNote}`
+        : "✅ 已拍板定稿！"
+    );
   }
   window.approveAnnotationAndSync = approveAnnotationAndSync;
   $("cmpApproveBtn").onclick = () => approveAnnotationAndSync(state.activeCompareAnnId);
@@ -5348,7 +5555,7 @@ function bindGlobalEvents() {
     } else if (e.key.toLowerCase() === "i" && state.activePage === "edit") {
       e.preventDefault();
       $("tlMarkInBtn")?.click();
-    } else if (e.key.toLowerCase() === "o" && state.activePage === "edit") {
+    } else if ((e.key.toLowerCase() === "o" || e.key.toLowerCase() === "q") && state.activePage === "edit") {
       e.preventDefault();
       $("tlMarkOutBtn")?.click();
     } else if (e.key.toLowerCase() === "j" && state.activePage === "edit") {
@@ -5436,6 +5643,28 @@ function saveRefRange() {
 
 window.showToast = showToast;
 window.switchPageTo = switchPage;
+window.__REVIEW_BRIDGE__ = {
+  state,
+  getCurrentVideo,
+  getEffectiveShots,
+  getSegState,
+  scheduleSave,
+  renderSegmentBar,
+  renderTimelineShots,
+  renderTimelineMarkers,
+  updateGlobalCounts,
+  openCompareModal,
+  approveAnnotationAndSync: (...args) => window.approveAnnotationAndSync?.(...args),
+  submitToAiAndExport,
+  stopReelPlayback,
+  compositeCurrentFrameWithStrokes,
+  clearDrawCanvas,
+  jumpToShotIndex,
+  selectSegment,
+  getAnnDisplayStatus,
+  fmtSec,
+  showToast,
+};
 window.refreshMainStudioData = async function (selectDocName = "", preferDramaId = "") {
   const targetDrama = preferDramaId && state.dramas.some((d) => d.id === preferDramaId) ? preferDramaId : state.currentDramaId;
   if (!targetDrama) return;

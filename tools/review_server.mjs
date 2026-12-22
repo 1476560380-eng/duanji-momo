@@ -92,6 +92,16 @@ import {
   resolveReviewMediaFile,
   listSharedPowerBinMedia,
 } from "./workspace_context.mjs";
+import {
+  getStatus as getFtStatus,
+  searchLibrary as searchFtLibrary,
+  getAnimationSequence as getFtAnimationSequence,
+  fetchDepthMap as fetchFtDepthMap,
+  listCachedQueries as listFtCachedQueries,
+  listBindings as listFtBindings,
+  saveBinding as saveFtBinding,
+  deleteBinding as deleteFtBinding,
+} from "./framethrower_client.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.join(__dirname, "review_ui");
@@ -812,6 +822,71 @@ function formatSec(sec) {
   return `${String(mins).padStart(2, "0")}:${rem}`;
 }
 
+function buildWorkspaceContextMap(wsCur, docName = "") {
+  const root = wsCur.root;
+  const epMatch = String(docName || "").match(/第\s*0*(\d+)\s*集/);
+  const epNum = epMatch ? Number(epMatch[1]) : null;
+  const epPad = epNum != null ? String(epNum).padStart(2, "0") : "";
+
+  let storyboardFile = "";
+  if (docName) {
+    const p = path.join(wsCur.storyboardDir, path.basename(docName));
+    if (fs.existsSync(p)) storyboardFile = p;
+  }
+  if (!storyboardFile && fs.existsSync(wsCur.storyboardDir)) {
+    const files = fs.readdirSync(wsCur.storyboardDir).filter((f) => f.endsWith(".md") && !f.startsWith("_"));
+    const hit = epNum != null ? files.find((f) => new RegExp(`第0*${epNum}集`).test(f)) : files[0];
+    if (hit) storyboardFile = path.join(wsCur.storyboardDir, hit);
+  }
+
+  let scriptFile = "";
+  if (fs.existsSync(wsCur.scriptDir)) {
+    const files = fs.readdirSync(wsCur.scriptDir).filter((f) => f.endsWith(".md") && !f.startsWith("_"));
+    const hit =
+      (epNum != null && files.find((f) => new RegExp(`第0*${epNum}集|第${epPad}集`).test(f))) ||
+      files.find((f) => docName && f === path.basename(docName)) ||
+      files[0];
+    if (hit) scriptFile = path.join(wsCur.scriptDir, hit);
+  }
+
+  let assetsFile = "";
+  for (const cand of [
+    path.join(root, "context_and_assets", "assets_and_progress.md"),
+    path.join(wsCur.assetsDir, "出卡结果.md"),
+    path.join(wsCur.assetsDir, "assets_and_progress.md"),
+  ]) {
+    if (fs.existsSync(cand)) {
+      assetsFile = cand;
+      break;
+    }
+  }
+
+  const ledgerFiles = [];
+  for (const cand of [
+    path.join(wsCur.reviewDir, "adaptation_ledger.md"),
+    path.join(wsCur.reviewDir, "episode_handoff.json"),
+    path.join(root, "rules_and_guides", "taste_script.md"),
+    path.join(root, "rules_and_guides", "taste_storyboard.md"),
+    path.join(TOOL_ROOT, "rules_and_guides", "taste_script.md"),
+    path.join(TOOL_ROOT, "rules_and_guides", "taste_storyboard.md"),
+  ]) {
+    if (fs.existsSync(cand) && !ledgerFiles.includes(cand)) ledgerFiles.push(cand);
+  }
+
+  let novelFile = "";
+  const novelDir = path.join(root, "01_原著小说");
+  if (fs.existsSync(novelDir)) {
+    const hit = fs.readdirSync(novelDir).find((f) => /\.(txt|md)$/i.test(f) && !f.startsWith("_"));
+    if (hit) novelFile = path.join(novelDir, hit);
+  }
+  if (!novelFile && fs.existsSync(root)) {
+    const hit = fs.readdirSync(root).find((f) => /\.txt$/i.test(f) && !f.startsWith("_") && fs.statSync(path.join(root, f)).size > 20000);
+    if (hit) novelFile = path.join(root, hit);
+  }
+
+  return { storyboardFile, scriptFile, assetsFile, ledgerFiles: ledgerFiles.slice(0, 4), novelFile };
+}
+
 function buildReviewPackMarkdown({ drama, docName, draft, roundNo }) {
   const segById = new Map();
   for (const v of drama.videos || []) segById.set(v.id, v);
@@ -824,17 +899,53 @@ function buildReviewPackMarkdown({ drama, docName, draft, roundNo }) {
   const anns = (draft.annotations || []).filter((a) => !docName || targetIds.has(a.videoId));
   const posList = (draft.positives || []).filter((p) => !docName || targetIds.has(p.videoId));
 
+  const wsCur = getWs();
+  const wsParamEnc = encodeURIComponent(wsCur.id || "default");
+  const statusUrl = `http://${HOST}:${PORT}/api/ai-status/${encodeURIComponent(drama.id)}?ws=${wsParamEnc}`;
+  const pushbackUrl = `http://${HOST}:${PORT}/api/ai-response/${encodeURIComponent(drama.id)}?ws=${wsParamEnc}`;
+  const ctxMap = buildWorkspaceContextMap(wsCur, docName);
+
   const lines = [];
   lines.push(`# 导演对标审片包 · ${drama.name}（${docName || "全剧"} · 第 ${roundNo} 轮）`);
   lines.push("");
   lines.push(`> 生成时间：${new Date().toLocaleString("zh-CN", { hour12: false })}`);
-  lines.push(`> **AI 强制执行协议（Echo-Check 双轨校准 + 审片台可视化回写）**：`);
-  lines.push(`> 1. 先直接读取下文中附带的**现片视频 / 参考样片切片 / 三色语义标注截帧图**（图例：🔴红笔=问题要改｜🟡黄箭头=运镜与动作方向｜🟢绿框=保留别动），并在回复首段**点名核验画面真实细节**；`);
-  lines.push(`> 2. **不要直接覆写正式剧本和分镜**，先按每条改进点的**「剧本联动红线」**（\`仅改分镜·不动剧本\` / \`允许微调剧本配合\` / \`先改剧本再改分镜\`）输出《具象视听反译与平衡对照表》；`);
-  lines.push(`> 3. 若包含 \`✂️ 锁前重后\` 或 \`🔒 锁镜保留\`，严禁改动锁定镜头及后续整集段号；\`[🎲 纯重抽]\` 条目只列重抽提醒，不改提示词；`);
-  lines.push(`> 4. **实时回写审片台右按钮**：处理期间可通过 \`POST /api/ai-status/${encodeURIComponent(drama.id)}\` 推送进度，处理完通过 \`POST /api/ai-response/${encodeURIComponent(drama.id)}\` 回写每条改进点的 \`aiResponse\`（含理解戏眼、读图核验、新旧运镜/动作/台词/秒数对照，及按需生成的单镜新分镜图路径），审片台会自动停止转动并点亮「👉 右按钮」供导演可视化验收；`);
-  lines.push(`> 5. 导演拍板确认后，按「上游优先（剧本→资产→分镜）」落盘并重跑质检，且将标有 \`★ 沉淀品味库\` 与 \`👍 黄金正例\` 的条目分别回写至 \`rules_and_guides/taste_script.md\` 与 \`rules_and_guides/taste_storyboard.md\`。`);
+  lines.push(`> 当前工作区：**${wsCur.name || wsCur.id}** (\`${wsCur.root}\`)`);
+  lines.push(`> **AI 强制执行协议（5件套溯源 + 多镜联动回写 + 审片台可视化验收）**：`);
+  lines.push(`> 1. **先读上下文防改偏原著**：按下方「〇、工作区 5 件套路径地图」核对本集分镜、剧本大纲、资产表与品味库；涉及动机/剧情改写（L2/L3）必须用 \`locate_chapters.py\` 抽读原著对应 1~2 章核对，绝不破坏前后集伏笔；`);
+  lines.push(`> 2. **读图与看片核验**：如有附带的现片视频 / 参考图 / Depth 深度图 / 三色涂鸦图，先用 \`read_file\` 核验真实细节（图例：🔴红笔=问题要改｜🟡黄箭头=运镜与动作方向｜🟢绿框=保留别动）；`);
+  lines.push(`> 3. **严守保护锁与不直接改原稿**：先回写方案等导演拍板；参考图带 \`🛡️防穿帮\` 严禁换脸/换衣/换景，带 \`🔗查前后镜\` 必须顺带核对前后镜过渡；`);
+  lines.push(`> 4. **带 \`?ws=\` 实时回写审片台**：进度推送 \`POST ${statusUrl}\`；方案回写 \`POST ${pushbackUrl}\`（**多镜联动如 镜1+镜2+镜3 必须填完整 \`multiShotChanges\` 数组**，需动剧本填 \`scriptPatch\`）；`);
+  lines.push(`> 5. 导演拍板确认后自动落盘；标有 \`★ 沉淀品味库\` 与 \`👍 黄金正例\` 的条目同步沉淀至品味库。`);
   lines.push("");
+
+  lines.push(`## 〇、 工作区 5 件套上下文路径地图（防失忆 / 防改偏原著）`);
+  lines.push(`- **① 本集分镜稿**：${ctxMap.storyboardFile ? `\`${ctxMap.storyboardFile}\`` : "（未找到同名分镜文件，请核查 03_分镜成品/）"}`);
+  lines.push(`- **② 本集剧本 / 拆段大纲**：${ctxMap.scriptFile ? `\`${ctxMap.scriptFile}\`` : "（未找到同集号剧本，若需改剧情请查 02_拆段大纲/）"}`);
+  lines.push(`- **③ 资产与进度总表**：${ctxMap.assetsFile ? `\`${ctxMap.assetsFile}\`` : "（未找到资产总表）"}`);
+  lines.push(`- **④ 改编账本 / 交接卡 / 品味库**：${ctxMap.ledgerFiles.length ? ctxMap.ledgerFiles.map((p) => `\`${p}\``).join("、") : "（无）"}`);
+  lines.push(
+    `- **⑤ 原著小说按章抽读（L2/L3 动机改写必查，绝不整本硬塞）**：${
+      ctxMap.novelFile
+        ? `\`${ctxMap.novelFile}\` → 抽章命令：\`python3 "${path.join(TOOL_ROOT, "scripts", "locate_chapters.py")}" --workspace "${wsCur.root}" --range 1 5\``
+        : "（未检测到原著 .txt）"
+    }`
+  );
+  lines.push("");
+
+  const priorHistory = (draft.annotations || []).filter(
+    (a) => a.aiResponse && (a.aiResponse.status === "approved" || a.aiResponse.status === "rejected")
+  );
+  if (priorHistory.length) {
+    lines.push(`## 〇·续、 本集前序轮次拍板与退回记录（防左右互搏，共 ${priorHistory.length} 条）`);
+    priorHistory.slice(-10).forEach((a, i) => {
+      const v = segById.get(a.videoId);
+      const stLbl = a.aiResponse.status === "approved" ? "✅已拍板勿推翻" : "✏️导演退回纠偏";
+      lines.push(
+        `${i + 1}. **[${stLbl}] ${a.targetLabel || `${v ? v.title : a.videoId}${a.shotNo ? ` · 镜${a.shotNo}` : ""}`}**：原意见「${(a.note || "").slice(0, 60)}」${a.aiResponse.rejectNote ? ` → 退回原因：「${a.aiResponse.rejectNote}」` : ""}`
+      );
+    });
+    lines.push("");
+  }
 
   // 1. P0 Summary
   const p0s = anns.filter((a) => a.p0);
@@ -930,7 +1041,62 @@ function buildReviewPackMarkdown({ drama, docName, draft, roundNo }) {
     lines.push("- （本轮未附加参考样片或锁前重后补拍指令）\n");
   }
 
-  // 3. Four-track categorized annotations
+  // 3. Director Chat Instructions (Natural dictation + Scope Lock + Smart Pill References + Adaptive Continuity Anchors)
+  const chatAnns = anns.filter((a) => a.track === "导演口述");
+  if (chatAnns.length) {
+    lines.push(`## 三、 🎤 导演聊天改稿指令（AI 自动判断改分镜/微调台词 · 含参考图、保护锁与跨段接缝锚点，共 ${chatAnns.length} 条）`);
+    lines.push(`> **跨段自适应连戏铁律（导演创意永远第一，绝不死板卡人）**：`);
+    lines.push(`> - 若导演**未要求改地点/时间/去向**（仅调表演/节奏/衔接）→ 严丝合缝接住下方「入口/出口锚点」，严禁无故瞬移穿帮；`);
+    lines.push(`> - 若导演**明确要求改地点/结局/状态**（例：把本段结尾改到悬崖）→ **100% 优先执行导演新意**，绝不拿防穿帮拒绝，而是将 \`continuityCheck.status\` 标为 \`"ripple_adapt"\` 并主动附带 \`neighborPatch\`（邻段过渡补丁），随导演一起顺滑联动！`);
+    const fmtAnchorShot = (seg, isLast) => {
+      const shList = seg?.shots || [];
+      if (!shList.length) return `${seg?.title || "邻段"}（无分镜明细）`;
+      const sh = isLast ? shList[shList.length - 1] : shList[0];
+      const act = String(sh.action || "").replace(/\s+/g, " ").slice(0, 110);
+      const dlg = sh.dialogue && sh.dialogue !== "无对白" ? `｜台词：「${String(sh.dialogue).slice(0, 40)}」` : "";
+      return `${seg.title} · 镜${sh.shotNo}（${sh.camera || ""}）${act}${dlg}`;
+    };
+    chatAnns.forEach((a, idx) => {
+      const v = segById.get(a.videoId);
+      const segLabel = v ? v.title : a.videoId;
+      const scopeDesc = a.targetLabel || `${segLabel}${a.shotNo ? ` · 镜${a.shotNo}` : " · 整段"}`;
+      lines.push(`${idx + 1}. **${scopeDesc}**${a.timeLabel ? `（${a.timeLabel}）` : ""} \`[annId:${a.id}]\``);
+      if (Array.isArray(a.shotNos) && a.shotNos.length) {
+        lines.push(`   - 锁定镜号：${a.shotNos.map((n) => `镜${n}`).join("、")}`);
+      }
+      if (v) {
+        const vIdx = targetVideos.findIndex((x) => x.id === v.id);
+        const prevV = vIdx > 0 ? targetVideos[vIdx - 1] : null;
+        const nextV = vIdx >= 0 && vIdx < targetVideos.length - 1 ? targetVideos[vIdx + 1] : null;
+        if (prevV) lines.push(`   - ⬅️ 入口锚点（上一段尾镜）：${fmtAnchorShot(prevV, true)}`);
+        if (nextV) lines.push(`   - ➡️ 出口锚点（下一段首镜）：${fmtAnchorShot(nextV, false)}`);
+      }
+      if (a.ioRange && a.ioRange.inSec != null && a.ioRange.outSec != null) {
+        lines.push(`   - 锁定 I/O 划段：\`${formatSec(a.ioRange.inSec)} ~ ${formatSec(a.ioRange.outSec)}\``);
+      }
+      if (a.note) lines.push(`   - 导演口述原话：${a.note}`);
+      if (a.frameAbsPath) lines.push(`   - 三色涂鸦标注截帧图：\`${a.frameAbsPath}\``);
+      if (a.attachedRef) {
+        const r = a.attachedRef;
+        lines.push(`   - 📌 挂载参考图（外挂层）：**${r.title || "参考图"}**${r.year ? ` (${r.year})` : ""} [${r.source || "framethrower"}]`);
+        if (r.subjects?.length) lines.push(`     - 作用主体：${r.subjects.join("、")}`);
+        if (r.borrows?.length) lines.push(`     - 借鉴维度：${r.borrows.join("、")}`);
+        if (r.actionLabel) lines.push(`     - 执行目标：${r.actionLabel}`);
+        const locks = [];
+        if (r.lockAsset) locks.push("🛡️ 锁死我方已定角色/场景资产（严禁换脸/换衣/换景）");
+        if (r.lockTrans) locks.push("🔗 单镜调光/改构图时必须顺带检查前后镜过渡防跳戏");
+        if (locks.length) lines.push(`     - 保护锁：${locks.join("；")}`);
+        if (r.palette?.length) lines.push(`     - 精确色板：${r.palette.join(", ")}`);
+        if (r.craftTags?.length) lines.push(`     - 摄影参数：${r.craftTags.join(" / ")}`);
+        if (r.localThumbAbsPath) lines.push(`     - 本地参考图路径：\`${r.localThumbAbsPath}\``);
+        if (r.localDepthAbsPath) lines.push(`     - 本地 Depth 深度图路径：\`${r.localDepthAbsPath}\``);
+      }
+      if (a.targetDialogue) lines.push(`   - 关联原台词：${a.targetDialogue}`);
+    });
+    lines.push("");
+  }
+
+  // 4. Four-track categorized annotations (legacy fine-grained form)
   const tracks = [
     { key: "剧本", title: "三、 ① 剧本层面改进点（故事 / 台词 / 人设 / 结构）" },
     { key: "分镜", title: "四、 ② 分镜设计改进点（景别 / 运镜 / 节奏 / 光影 / 表演）" },
@@ -1909,6 +2075,10 @@ const server = http.createServer((req, res) => {
           avoided: raw.avoided || raw.preserved || "",
           scriptImpact,
           beforeAfter: ba,
+          multiShotChanges: Array.isArray(raw.multiShotChanges) ? raw.multiShotChanges : [],
+          scriptPatch: raw.scriptPatch && typeof raw.scriptPatch === "object" ? raw.scriptPatch : null,
+          continuityCheck: raw.continuityCheck && typeof raw.continuityCheck === "object" ? raw.continuityCheck : null,
+          neighborPatch: raw.neighborPatch && typeof raw.neighborPatch === "object" ? raw.neighborPatch : null,
         };
       };
       for (const a of draft.annotations || []) {
@@ -1939,7 +2109,7 @@ const server = http.createServer((req, res) => {
     }
 
     if (pathname === "/api/export-pack" && req.method === "POST") {
-      const { dramaId, docName, markProcessing = false, annIds = null } = await readJsonBody(req);
+      const { dramaId, docName, markProcessing = false, annIds = null, autoDispatch = true } = await readJsonBody(req);
       const drama = await loadDramaData(dramaId);
       const draft = loadDraft(dramaId);
       draft.exportCount = (draft.exportCount || 0) + 1;
@@ -1956,6 +2126,9 @@ const server = http.createServer((req, res) => {
 
       const stem = `${safeId(drama.name)}_${safeId((docName || "all").replace(/\.md$/i, ""))}_r${roundNo}`;
       const wsCur = getWs();
+      const wsParamEnc = encodeURIComponent(wsCur.id || "default");
+      const statusUrl = `http://${HOST}:${PORT}/api/ai-status/${encodeURIComponent(dramaId)}?ws=${wsParamEnc}`;
+      const pushbackUrl = `http://${HOST}:${PORT}/api/ai-response/${encodeURIComponent(dramaId)}?ws=${wsParamEnc}`;
       const mdPath = path.join(wsCur.reviewDir, `${stem}_review_pack.md`);
       const jsonPath = path.join(wsCur.reviewDir, `${stem}_review_pack.json`);
       const mdText = buildReviewPackMarkdown({ drama, docName, draft, roundNo });
@@ -1967,22 +2140,101 @@ const server = http.createServer((req, res) => {
         "utf8"
       );
 
+      const relMd = path.relative(wsCur.root, mdPath);
+      const docShort = String(docName || "全集").replace(/\.md$/i, "");
+      const triggerPrompt = [
+        `你是导演审片台的专属精审改稿导演（v2.3.0 高质量标准）。请立刻处理审片包：\`${mdPath}\``,
+        `1. 先用 \`read_file\` 完整读取 \`${mdPath}\`，并按改动级别按需查「工作区 5 件套路径地图」：L1 轻改镜头/光影只看本集分镜与资产表；L2 动台词/加过渡戏须核对本集剧本大纲；L3 改核心动机/大情节须用 \`locate_chapters.py\` 抽读对应 1~2 章原著核对伏笔（绝不整本硬塞）。`,
+        `2. **跨段自适应连戏铁律（导演创意永远第一）**：若导演未要求改地点/时间，严丝合缝接住审片包里的「入口/出口锚点」防瞬移；若导演明确要求改地点/结局（如改到悬崖），**100% 按导演新意执行，绝不借防穿帮拒绝**，并将 \`continuityCheck.status\` 标为 \`"ripple_adapt"\` 同时在 \`neighborPatch\` 给出邻段过渡补丁让导演一并拍板。`,
+        `3. 如有附带的参考图 / Depth 深度图 / 涂鸦截帧，先用 \`read_file\` 真实读图核验细节；严守 \`🛡️锁我方资产\` 与 \`🔗查前后镜过渡\` 双保护锁。`,
+        `4. 开始分析前，先用 curl 向 \`${statusUrl}\` POST \`{"state":"running","stage":"正在读取审片包、前后段锚点与上下文…"}\` 推送进度。`,
+        `5. **不要直接覆写正式剧本和分镜文件**！先将每条 \`[annId:...]\` 的改前/改后方案 POST 回写到 \`${pushbackUrl}\`，JSON 格式：\`{"responses":{"<annId>":{"understoodIntent":"...","visualDiagnosis":"...","howToRealize":"...","avoided":"...","scriptImpact":"none|micro|full","continuityCheck":{"status":"ok|ripple_adapt|conflict","entryNote":"入口接上段说明","exitNote":"出口接下段说明","rippleWarning":""},"proposedChanges":{"duration":3.0,"camera":"...","action":"...","dialogue":"..."},"multiShotChanges":[{"shotNo":1,"duration":3.0,"camera":"...","action":"...","dialogue":"..."}],"neighborPatch":{"targetSegTitle":"","targetSegNum":2,"shotNo":1,"camera":"","action":"","dialogue":"","reason":""},"scriptPatch":{"needed":false,"summary":"","before":"","after":"","scriptFileName":"","segNum":1}}}}\`（涉及多镜联动必须填完整 \`multiShotChanges\`）。`,
+        `6. 回写成功后确认返回 \`"ok": true\` 即可结束，等导演在审片台可视化对比并点击「✅ 拍板落盘」。`,
+      ].join("\n");
+
+      // === 免复制直发本地 Antigravity（1集=1个干净满血 pro 专窗，旧轮次自动归档不乱堆窗口） ===
+      let dispatched = false;
+      let conversationId = "";
+      let conversationTitle = `✂️精审 · ${drama.name} · ${docShort} (r${roundNo})`;
+      let dispatchError = "";
+
+      if (autoDispatch && markProcessing) {
+        const cfg = resolveAntigravityConfig();
+        if (cfg.lsAddress && cfg.csrfToken) {
+          try {
+            // 若本集上一轮已有专窗，自动归档旧窗（1集只留1个活跃专窗，防侧边栏窗口爆炸）
+            const docKey = docName || "__all__";
+            draft.episodeReviewConvIds = draft.episodeReviewConvIds || {};
+            const prevConvId = draft.episodeReviewConvIds[docKey];
+            if (prevConvId) {
+              fetch(`http://${cfg.lsAddress}/product.v1.ConversationService/UpdateConversation`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "Connect-Protocol-Version": "1",
+                  "x-antigravity-csrf-token": cfg.csrfToken,
+                },
+                body: JSON.stringify({ conversationId: prevConvId, annotations: { archived: true } }),
+              }).catch(() => {});
+            }
+
+            const payload = {
+              title: conversationTitle,
+              model: "pro",
+              tags: ["review-studio", safeId(wsCur.id || "default")],
+              prompt: [{ text: triggerPrompt }],
+            };
+            if (cfg.projectId) payload.projectId = cfg.projectId;
+
+            const resp = await fetch(`http://${cfg.lsAddress}/product.v1.ConversationService/CreateConversation`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "x-antigravity-csrf-token": cfg.csrfToken,
+              },
+              body: JSON.stringify(payload),
+              signal: AbortSignal.timeout(12_000),
+            });
+            const json = await resp.json().catch(() => ({}));
+            if (resp.ok && json?.conversation?.id) {
+              dispatched = true;
+              conversationId = json.conversation.id;
+              draft.episodeReviewConvIds[docKey] = conversationId;
+              saveDraft(dramaId, draft);
+            } else {
+              dispatchError = json?.message || `HTTP ${resp.status}`;
+            }
+          } catch (e) {
+            dispatchError = e?.message || String(e);
+          }
+        } else {
+          dispatchError = "未检测到本地 Antigravity 直连凭据";
+        }
+      }
+
       let aiStatus = loadAiStatus(dramaId);
       if (markProcessing) {
         aiStatus = saveAiStatus(dramaId, {
-          state: "queued",
-          stage: "已打包提交，等待 Antigravity 接手分析（切回对话发送指令即可实时回传进度）",
+          state: dispatched ? "running" : "queued",
+          stage: dispatched
+            ? `已免复制直发 Antigravity 专窗「${conversationTitle}」分析中…`
+            : "已打包提交，等待 Antigravity 接手分析（切回对话发送指令即可实时回传进度）",
           message: `第 ${roundNo} 轮审片包已就绪`,
+          conversationId,
+          conversationTitle,
+          dispatched,
           targetAnnIds: [...targetIds],
           startedAt: new Date().toISOString(),
         });
       }
 
-      const relMd = path.relative(wsCur.root, mdPath);
-      const triggerPrompt = `请读取 ${relMd}（含附带的现片视频、参考样片切片与三色语义涂鸦图），先按每条改进点的剧本联动权限做具象视听反译并回写到审片台右按钮（/api/ai-response/${dramaId}），等我可视化对比拍板后再落盘改稿。`;
-
       sendJson(res, 200, {
         ok: true,
+        dispatched,
+        conversationId,
+        conversationTitle,
+        dispatchError,
         mdPath,
         relMd,
         roundNo,
@@ -2996,6 +3248,88 @@ const server = http.createServer((req, res) => {
         }
       }
       sendJson(res, 200, { ok: true, request: data, progress, geminiQuota: getGeminiQuotaSummary(), geminiQueue: gqSnap });
+      return;
+    }
+
+    // === FrameThrower 电影/动画/广告摄影参考库代理（省分缓存 + 严禁 full/large 原图） ===
+    if (pathname === "/api/framethrower/status" && req.method === "GET") {
+      const liveCheck = urlObj.searchParams.get("live") === "1";
+      const status = await getFtStatus({ liveCheck });
+      const cachedQueries = listFtCachedQueries(16);
+      const bindings = listFtBindings();
+      sendJson(res, 200, { ok: true, ...status, cachedQueries, bindings });
+      return;
+    }
+
+    if (pathname === "/api/framethrower/search" && req.method === "POST") {
+      const body = (await readJsonBody(req)) || {};
+      const out = await searchFtLibrary(body);
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if (pathname === "/api/framethrower/sequence" && req.method === "POST") {
+      const body = (await readJsonBody(req)) || {};
+      const out = await getFtAnimationSequence(body);
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if (pathname === "/api/framethrower/depth" && req.method === "POST") {
+      const body = (await readJsonBody(req)) || {};
+      const out = await fetchFtDepthMap(body);
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if (pathname === "/api/framethrower/bindings" && req.method === "GET") {
+      const dramaId = urlObj.searchParams.get("dramaId") || "";
+      const videoId = urlObj.searchParams.get("videoId") || "";
+      sendJson(res, 200, { ok: true, bindings: listFtBindings({ dramaId, videoId }) });
+      return;
+    }
+
+    if (pathname === "/api/framethrower/bind" && req.method === "POST") {
+      const body = (await readJsonBody(req)) || {};
+      const binding = saveFtBinding(body);
+      sendJson(res, 200, { ok: true, binding, bindings: listFtBindings() });
+      return;
+    }
+
+    if (pathname.startsWith("/api/framethrower/bindings/") && req.method === "DELETE") {
+      const bindId = decodeURIComponent(pathname.slice("/api/framethrower/bindings/".length));
+      deleteFtBinding(bindId);
+      sendJson(res, 200, { ok: true, bindings: listFtBindings() });
+      return;
+    }
+
+    // 拍板落盘后 1 秒本地物理质检（validate_storyboard.py）
+    if (pathname === "/api/validate-storyboard" && req.method === "POST") {
+      const { docName = "" } = (await readJsonBody(req)) || {};
+      const wsCur = getWs();
+      const sbPath = docName ? path.join(wsCur.storyboardDir, path.basename(docName)) : "";
+      const scriptPath = path.join(TOOL_ROOT, "scripts", "validate_storyboard.py");
+      if (!sbPath || !fs.existsSync(sbPath) || !fs.existsSync(scriptPath)) {
+        sendJson(res, 200, { ok: true, skipped: true, errors: 0, warnings: 0, summary: "跳过校验（未找到本地分镜文件）" });
+        return;
+      }
+      const out = await new Promise((resolve) => {
+        execFile("python3", [scriptPath, sbPath, "--workspace", wsCur.root], { timeout: 15_000 }, (err, stdout, stderr) => {
+          const text = String(stdout || "") + "\n" + String(stderr || "");
+          const errMatch = text.match(/(\d+)\s*个错误/);
+          const warnMatch = text.match(/(\d+)\s*个警告/);
+          const errors = errMatch ? Number(errMatch[1]) : err ? 1 : 0;
+          const warnings = warnMatch ? Number(warnMatch[1]) : 0;
+          resolve({
+            ok: true,
+            passed: errors === 0,
+            errors,
+            warnings,
+            summary: text.trim().split("\n").slice(-6).join("\n"),
+          });
+        });
+      });
+      sendJson(res, 200, out);
       return;
     }
 

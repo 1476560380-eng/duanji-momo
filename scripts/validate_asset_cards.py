@@ -268,6 +268,14 @@ def validate_cards(cards_path: Path, whitelist_path: Path | None = None) -> int:
     return 1 if errors > 0 else 0
 
 
+def _infer_workspace_root(cards_file: Path, default_root: Path) -> Path:
+    resolved = cards_file.resolve()
+    for parent in resolved.parents:
+        if (parent / "context_and_assets" / "assets_and_progress.md").exists():
+            return parent
+    return default_root
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="Validate asset cards in 出卡结果.md")
@@ -275,17 +283,29 @@ def main() -> int:
         "cards_file",
         nargs="?",
         type=Path,
-        default=repo_root / "04_资产与参考图" / "出卡结果.md",
+        default=None,
         help="Path to 出卡结果.md",
+    )
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=None,
+        help="目标剧目工作区根目录（不传时按 cards_file 自动向上推断）",
     )
     parser.add_argument(
         "--whitelist",
         type=Path,
-        default=repo_root / "context_and_assets" / "assets_and_progress.md",
+        default=None,
         help="Path to assets_and_progress.md",
     )
     args = parser.parse_args()
-    return validate_cards(args.cards_file, args.whitelist)
+
+    ws_root = args.workspace.resolve() if args.workspace else repo_root
+    cards_file = args.cards_file if args.cards_file else ws_root / "04_资产与参考图" / "出卡结果.md"
+    if args.workspace is None and args.cards_file is not None:
+        ws_root = _infer_workspace_root(cards_file, repo_root)
+    whitelist = args.whitelist if args.whitelist else ws_root / "context_and_assets" / "assets_and_progress.md"
+    return validate_cards(cards_file, whitelist)
 
 
 if __name__ == "__main__":

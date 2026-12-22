@@ -1,5 +1,29 @@
 # 版本更新记录（CHANGELOG）
 
+## v2.3.3（2026-12-22）
+- **FrameThrower 电影/动画/广告摄影参考库集成（[framethrower_client.mjs](tools/framethrower_client.mjs) / [framethrower_drawer.js](tools/review_ui/framethrower_drawer.js)）**：
+  - 审片台与对话共用本地省分缓存引擎，单次检索默认拉满 24 张免费缩略图并永久落盘至 `05_审片复盘/refs/framethrower/`（重复查看 0 积分、不受 1 小时签名过期影响）；代码级禁用 `full`/`large` 原图下载，仅支持按需手动提取 `Depth` 深度图（2 分）与动画 5 帧连镜（5 分，MP4 按需加点）；
+  - 参考库抽屉改为**左侧不遮挡滑出**，支持原生拖拽参考卡片直接进入右侧导演聊天窗或已发出的气泡上追加绑定。
+- **审片台右侧栏重构为「导演聊天改稿窗」（[director_chat_panel.js](tools/review_ui/director_chat_panel.js)）**：
+  - 彻底收起旧版 20+ 表单控件（默认折叠兼容），改为「锁范围（整段 / 多镜 / I-O-Q 划段 / 封面）→ 语音口述（自动暂停播片+跟镜+可选说完即发）→ 拖图原地展开 1 行智能胶囊摘要（自动预选角色/借鉴维度/双保护锁）→ 发送并在时间线自动吸上 `📌` 挂牌」。
+- **免复制直发 Antigravity 与 3 层自适应防穿帮硬锁（[review_server.mjs](tools/review_server.mjs) / [app.js](tools/review_ui/app.js)）**：
+  - `⚡ 直发 AI` 直连本地 `ConversationService/CreateConversation`，实现「1 集 1 个干净 `pro` 满血专窗（自动归档旧轮次）+ 工作区 5 件套路径地图（L1/L2/L3 按需溯源）+ 前序轮次防打转交接 + `?ws=` 多工作区回写修复」；
+  - 新增**导演创意优先的 3 层自适应连戏硬锁**：审片包自动挂载上一段尾镜（入口锚点）与下一段首镜（出口锚点）；AI 回写强制附带 `continuityCheck` 与 `neighborPatch`（不以防穿帮为由拒绝导演大改，而是顺应导演新意一并给出邻段过渡补丁）；支持多镜联动对比（`multiShotChanges`）、整组拍板落盘 + 邻段自动标 `⚠️` + 拍板后 1 秒本地 `validate_storyboard.py` 质检。
+
+## v2.3.0（2026-12-22）
+- **双轨调度架构升级（[multi_agent_workflow.md](rules_and_guides/multi_agent_workflow.md) / [auto_relay_protocol.md](rules_and_guides/auto_relay_protocol.md)）**：
+  - **`manual`（默认手动审片台极速直通模式）**：跳过 Stage 1.5 与 Stage 2.5 独立 AI 复审子代理（提速 50%+），剧本直接落正式文件名交由用户在审片台「① 创作」试听顺词并锁定，分镜单棒直出后交由审片台「②/③ 精审」验收并一键推墨鱼丸 Staging；保留单遍写作三大防偷懒质量锚点（`《本集交接因果卡》`、`**【本段节奏设计原因】**`、`【时长核算计算器】`）与 1 秒本地脚本硬校验；
+  - **`auto`（无人值守全自动严审模式）**：100% 完整保留 v2.2 全套 AI 盲审关卡、满窗同步换窗与 3 次返工熔断；
+  - **审片台 `active_marks.json` 双向对接 + L1/L2/L3 三级分镜改稿回查**：纯视听改只动对应镜头（L1）；动台词必反向同步剧本（L2）；动核心剧情/伏笔/昼夜必定向回查原著切片与跨集三端接口并预警（L3）；明确“第 1 集单跑定调 → 第 2 集起按批顺接 → 满批换新窗防变笨”。
+- **编剧与拆段读秒算法融合升级（[script_adaptation_guide.md](rules_and_guides/script_adaptation_guide.md) / [SKILL.md](director_skill/SKILL.md) / [storyboard_and_script_guide.md](rules_and_guides/storyboard_and_script_guide.md)）**：
+  - 剧本层补齐**独白/设定双人博弈外化**、**物理三元因果链（来源→轨迹→终态）**、**V6.3 台词语义归属（先判后向收束，再判前向触发）**与**问答拆镜保回答者完整表演链**；
+  - 读秒层分层解耦：整段容量引入**声画并行原子公式 `Σ max(语言时长, 并行画面时长) + 明确硬停顿`**与段级情绪三档语速（悲壮 3.0–3.7 / 常规 3.7–4.2 / 激烈 4.2–5.0 字/秒），单镜仍严守 `≤ 4.8s` 防漂移红线；
+  - 镜头与防崩坏层补齐**反打背景强制绑定**、**物理隔离带首句锁定**、**双人角力因果锁死（Force Binding）**、**跨段/邻镜防跳切与动作三段继承**、**背景循环动作防假死**、**情绪分轨发声克制与生理反应防错位**、**微观动作秒数标尺（0.3–1.5s）与画风解耦打斗三级碰撞**。
+- **多工作区本地硬校验脚本全面升级**：
+  - [check_continuity.py](scripts/check_continuity.py)、[validate_storyboard.py](scripts/validate_storyboard.py)、[validate_asset_cards.py](scripts/validate_asset_cards.py)、[locate_chapters.py](scripts/locate_chapters.py) 全部支持 `--workspace`（及自动向上推断工作区根目录）；
+  - [validate_storyboard.py](scripts/validate_storyboard.py) 新增防偷懒锚点存在性硬校验（漏写 `【时长核算计算器】` 或 `【本段节奏设计原因】` 报 Error，敷衍 <25 字报 Warning）；
+  - [locate_chapters.py](scripts/locate_chapters.py) 兼容中文/阿拉伯数字章节号、有无空格冒号、GB18030 编码及项目根目录合稿自动定位。
+
 ## v2.2.4（2026-12-17）
 - **吸纳动作流畅度与物理防穿模三大核心内功（[SKILL.md](director_skill/SKILL.md)）**：
   - 新增**动笔前导演内部推演**（无声意图校验、隐性转身与越位补全、打斗力量弧线，仅内部推演不占正文字数）；

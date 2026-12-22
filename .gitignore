@@ -18,6 +18,8 @@ tools/.versions/
 05_审片复盘/clips/
 05_审片复盘/active_marks.json
 tools/.zhipu_config.json
+tools/.framethrower_config.json
+tools/.framethrower_state.json
 tools/.gemini_image_ledger.json
 tools/workspaces.json
 drama.meta.json
