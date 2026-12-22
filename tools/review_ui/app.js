@@ -1936,6 +1936,31 @@ function renderLeftDrawer(v) {
   renderShotsHtmlInto($("drawerShotsView"), v);
 }
 
+function getSegmentShotChangeMap(v) {
+  const map = new Map(); // shotNo -> { status: "proposed"|"approved", annId }
+  if (!v) return map;
+  const segAnns = (state.draft?.annotations || []).filter((a) => a.videoId === v.id && a.aiResponse);
+  for (const a of segAnns) {
+    const st = a.aiResponse?.status === "approved" ? "approved" : a.aiResponse?.status === "proposed" ? "proposed" : "";
+    if (!st) continue;
+    const touched = new Set();
+    if (Array.isArray(a.aiResponse.multiShotChanges) && a.aiResponse.multiShotChanges.length) {
+      a.aiResponse.multiShotChanges.forEach((m) => { if (m?.shotNo) touched.add(Number(m.shotNo)); });
+    } else if (Array.isArray(a.shotNos) && a.shotNos.length) {
+      a.shotNos.forEach((n) => touched.add(Number(n)));
+    } else if (a.shotNo) {
+      touched.add(Number(a.shotNo));
+    }
+    for (const sNo of touched) {
+      const prev = map.get(sNo);
+      if (!prev || st === "proposed") {
+        map.set(sNo, { status: st, annId: a.id });
+      }
+    }
+  }
+  return map;
+}
+
 function renderActionSandwich(v, activeIdx) {
   const box = $("actionSandwichList");
   const shots = getEffectiveShots(v);
@@ -1945,6 +1970,7 @@ function renderActionSandwich(v, activeIdx) {
   }
   const segSt = getSegState(v.id);
   const lockedSet = new Set((segSt.lockedShots || []).map(Number));
+  const changeMap = getSegmentShotChangeMap(v);
   const indices = [];
   if (activeIdx > 0) indices.push({ idx: activeIdx - 1, role: "↑ 上一镜衔接", cls: "faded" });
   indices.push({ idx: activeIdx, role: "▶ 当前镜角色动作与调度", cls: "current" });
@@ -1954,9 +1980,16 @@ function renderActionSandwich(v, activeIdx) {
     .map(({ idx, role, cls }) => {
       const s = shots[idx];
       const isLocked = lockedSet.has(Number(s.shotNo));
-      return `<div class="action-card ${cls}" data-jump-idx="${idx}">
+      const ch = changeMap.get(Number(s.shotNo));
+      const chCls = ch ? (ch.status === "approved" ? "action-card-approved" : "action-card-proposed") : "";
+      const chTag = ch
+        ? ch.status === "approved"
+          ? `<span class="shot-changed-pill approved">✓ 已改</span>`
+          : `<span class="shot-changed-pill proposed">✨ AI待验</span>`
+        : "";
+      return `<div class="action-card ${cls} ${chCls}" data-jump-idx="${idx}">
         <div class="action-card-hd">
-          <span class="action-shot-tag">镜 ${s.shotNo} · ${s.duration}s</span>
+          <span class="action-shot-tag">镜 ${s.shotNo} · ${s.duration}s ${chTag}</span>
           <span class="action-role-label">${role}</span>
         </div>
         <div class="action-text">${escapeHtml(s.action || s.title || "（无动作描写）")}</div>
@@ -2545,6 +2578,7 @@ function renderTimelineShots(v) {
   const total = getEffectiveTotalDuration(v) || 1;
   const segSt = getSegState(v.id);
   const lockedSet = new Set((segSt.lockedShots || []).map(Number));
+  const changeMap = getSegmentShotChangeMap(v);
   const segAnnsForRef = (state.draft?.annotations || []).filter((a) => a.videoId === v.id && a.attachedRef);
   const refByShotNo = new Map();
   for (const a of segAnnsForRef) {
@@ -2560,14 +2594,21 @@ function renderTimelineShots(v) {
       const { url: thumbUrl, isAi } = getShotVisualUrl(v, idx, s);
       const isLocked = lockedSet.has(Number(s.shotNo));
       const hasAiOv = Boolean(s.aiOverride?.imageUrl);
+      const ch = changeMap.get(Number(s.shotNo));
+      const chCls = ch ? (ch.status === "approved" ? "shot-ai-approved" : "shot-ai-proposed") : "";
+      const chChip = ch
+        ? ch.status === "approved"
+          ? `<span class="shot-changed-pill approved" title="此镜已按 AI 方案拍板改写落盘">✓已改</span>`
+          : `<span class="shot-changed-pill proposed" title="AI 已给出本镜新方案，点右侧「原/新版对比」验收">✨待验</span>`
+        : "";
       const attachedRef = refByShotNo.get(Number(s.shotNo)) || null;
       const refShort = attachedRef
         ? `${(attachedRef.borrows?.[0] || "参考").replace(/^[^\s]+\s*/, "").slice(0, 4)}`
         : "";
-      return `<div class="shot-block ${thumbUrl ? "has-thumb" : ""} ${idx === state.reelShotIdx ? "active" : ""} ${isLocked ? "locked" : ""}" style="width:${pct.toFixed(3)}%" data-sidx="${idx}" title="镜${s.shotNo} ${escapeHtml(s.title)} (${s.duration}s)${attachedRef ? ` · 已挂参考：${escapeHtml(attachedRef.title)}` : ""}">
+      return `<div class="shot-block ${thumbUrl ? "has-thumb" : ""} ${idx === state.reelShotIdx ? "active" : ""} ${isLocked ? "locked" : ""} ${chCls}" style="width:${pct.toFixed(3)}%" data-sidx="${idx}" data-shotno="${s.shotNo}" title="镜${s.shotNo} ${escapeHtml(s.title)} (${s.duration}s)${ch ? (ch.status === "approved" ? " · ✓已按AI方案改写" : " · ✨AI已出待验收新方案") : ""}${attachedRef ? ` · 已挂参考：${escapeHtml(attachedRef.title)}` : ""}">
         ${thumbUrl ? `<img class="shot-block-bg" src="${escapeHtml(thumbUrl)}" alt="" />` : ""}
         <div class="shot-block-top">
-          <span>镜${s.shotNo}${isLocked ? ` ${svgIc("lock")}` : ""}${attachedRef ? `<span class="shot-ref-badge" title="已挂参考：${escapeHtml(attachedRef.title)}">📌${escapeHtml(refShort)}</span>` : ""}</span>
+          <span>镜${s.shotNo}${isLocked ? ` ${svgIc("lock")}` : ""}${chChip}${attachedRef ? `<span class="shot-ref-badge" title="已挂参考：${escapeHtml(attachedRef.title)}">📌${escapeHtml(refShort)}</span>` : ""}</span>
           <span>
             ${hasAiOv ? `<span class="shot-ai-chip">${isAi ? "AI新" : "有新图"}</span> ` : ""}
             <span class="${s.durModified ? "shot-dur-mod" : ""}">${s.duration}s</span>

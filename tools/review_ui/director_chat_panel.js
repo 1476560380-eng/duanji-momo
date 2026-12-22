@@ -942,6 +942,31 @@
           btn.addEventListener("click", () => b.approveAnnotationAndSync?.(btn.dataset.dcApprove));
         });
 
+        // 悬停某条聊天/AI回填气泡时，下方 V1 时间线对应被改到的镜头立刻亮蓝框聚焦对上号！
+        stream.querySelectorAll(".dc-msg[data-ann-id]").forEach((card) => {
+          const highlightTouchedShots = (on) => {
+            const ann = (b.state.draft.annotations || []).find((x) => x.id === card.dataset.annId);
+            if (!ann) return;
+            const nos = new Set();
+            if (Array.isArray(ann.aiResponse?.multiShotChanges) && ann.aiResponse.multiShotChanges.length) {
+              ann.aiResponse.multiShotChanges.forEach((m) => { if (m?.shotNo) nos.add(Number(m.shotNo)); });
+            } else if (Array.isArray(ann.shotNos) && ann.shotNos.length) {
+              ann.shotNos.forEach((n) => nos.add(Number(n)));
+            } else if (ann.shotNo) {
+              nos.add(Number(ann.shotNo));
+            }
+            document.querySelectorAll("#shotBlocksLayer .shot-block[data-shotno]").forEach((blk) => {
+              if (nos.has(Number(blk.dataset.shotno))) {
+                blk.classList.toggle("shot-hover-focus", on);
+              } else if (!on) {
+                blk.classList.remove("shot-hover-focus");
+              }
+            });
+          };
+          card.addEventListener("mouseenter", () => highlightTouchedShots(true));
+          card.addEventListener("mouseleave", () => highlightTouchedShots(false));
+        });
+
         // 直接把参考图拖到某条已发出的气泡上追加绑定！
         stream.querySelectorAll(".dc-msg[data-ann-id]").forEach((card) => {
           card.addEventListener("dragover", (e) => {
