@@ -320,6 +320,9 @@ function saveGeminiShotToDraft(item, actualFileName, chosenModel) {
       if (item.shotHash) {
         segSt.shotImageHashes = { ...(segSt.shotImageHashes || {}), [String(item.shotNo)]: item.shotHash };
       }
+      if (segSt.invalidatedShots && segSt.invalidatedShots[String(item.shotNo)]) {
+        delete segSt.invalidatedShots[String(item.shotNo)];
+      }
       draft.segmentState[item.videoId] = segSt;
       saveDraft(item.dramaId, draft);
     });
@@ -1931,7 +1934,7 @@ const server = http.createServer((req, res) => {
 
     // Direct in-place editing of a single shot's camera/action/sfx/dialogue -> writes back to 03_分镜成品/*.md
     if (pathname === "/api/update-shot-fields" && req.method === "POST") {
-      const { dramaId, docName, segNum, shotNo, camera, action, sfx, dialogue } = await readJsonBody(req);
+      const { dramaId, docName, segNum, shotNo, duration, camera, action, sfx, dialogue } = await readJsonBody(req);
       if (!docName) {
         sendJson(res, 400, { ok: false, error: "未指定分镜文档" });
         return;
@@ -1960,6 +1963,10 @@ const server = http.createServer((req, res) => {
         return blk.replace(shotBlockRe, (chunk) => {
           updated = true;
           let out = chunk;
+          if (duration != null && Number(duration) > 0) {
+            const dStr = Number(duration).toFixed(1).replace(/\.0$/, "");
+            out = out.replace(/^(\[镜头\d+\]\s*)\d+(?:\.\d+)?\s*(?:秒|s)/i, `$1${dStr}秒`);
+          }
           if (typeof camera === "string") {
             out = out.replace(/^(\[镜头\d+\]\s*[^|\n]+\|\s*[^|\n]+\|\s*)([^\n]*)/, `$1${camera.trim()}`);
           }
@@ -3413,6 +3420,9 @@ const server = http.createServer((req, res) => {
           }
         }
         segSt.shotImages = { ...(segSt.shotImages || {}), ...cleanedShots };
+        if (segSt.invalidatedShots) {
+          for (const k of Object.keys(cleanedShots)) delete segSt.invalidatedShots[String(k)];
+        }
       }
       if (missingFiles.length && !Object.keys(segSt.shotImages || {}).length && !(segSt.storyboardImages || []).length) {
         sendJson(res, 400, { ok: false, error: `回写失败：磁盘上找不到图片文件 ${missingFiles.slice(0, 3).join(", ")}` });

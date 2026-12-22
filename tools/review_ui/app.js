@@ -1232,15 +1232,24 @@ async function prepareReelSlices(v) {
 
 function getShotVisualUrl(v, idx, effShot) {
   const aiImg = state.versionView === "ai" && effShot?.aiOverride?.imageUrl ? effShot.aiOverride.imageUrl : null;
-  if (aiImg) return { url: aiImg, isAi: true };
-  const adoptedImg = effShot?.aiOverride?.adoptedImageUrl || null;
-  if (adoptedImg) return { url: adoptedImg, isAi: false };
+  if (aiImg) return { url: aiImg, isAi: true, isInvalidated: false };
   const segSt = v ? getSegState(v.id) : null;
-  const rawSingle = segSt?.shotImages?.[String(effShot?.shotNo)];
+  const sKey = String(effShot?.shotNo ?? "");
+  // 若该镜已按 AI 方案拍板改写了画面/运镜且尚未重新生图，直接撤下旧图防误导！
+  const explicitlyInvalid = Boolean(sKey && segSt?.invalidatedShots?.[sKey]);
+  const savedHash = sKey ? segSt?.shotImageHashes?.[sKey] : "";
+  const chInfo = v && effShot?.shotNo ? getSegmentShotChangeMap(v).get(Number(effShot.shotNo)) : null;
+  const approvedHashChanged = Boolean(chInfo?.status === "approved" && savedHash && effShot && savedHash !== computeShotHash(effShot));
+  if (explicitlyInvalid || approvedHashChanged) {
+    return { url: null, isAi: false, isInvalidated: true };
+  }
+  const adoptedImg = effShot?.aiOverride?.adoptedImageUrl || null;
+  if (adoptedImg) return { url: adoptedImg, isAi: false, isInvalidated: false };
+  const rawSingle = segSt?.shotImages?.[sKey];
   const hdSingle = typeof rawSingle === "string" ? rawSingle : rawSingle?.url || null;
-  if (hdSingle) return { url: hdSingle, isAi: false };
+  if (hdSingle) return { url: hdSingle, isAi: false, isInvalidated: false };
   const slice = state.currentSlices[idx] || (state.currentSlices.length === 1 ? state.currentSlices[0] : null);
-  return { url: slice, isAi: false };
+  return { url: slice, isAi: false, isInvalidated: false };
 }
 
 function renderReelActiveShot(v, idx, progressRatio = 0) {
@@ -1259,7 +1268,7 @@ function renderReelActiveShot(v, idx, progressRatio = 0) {
   $("hudAiDiffTag").classList.toggle("hidden", !(state.versionView === "ai" && s.aiOverride));
 
   // Center Screen Image or Minimal Empty Card (action lives on the LEFT drawer!)
-  const { url: imgUrl, isAi } = getShotVisualUrl(v, clamped, s);
+  const { url: imgUrl, isAi, isInvalidated } = getShotVisualUrl(v, clamped, s);
   const imgEl = $("reelSliceImg");
   const emptyCard = $("reelEmptyCard");
   $("reelAiBadge").classList.toggle("hidden", !isAi);
@@ -1294,8 +1303,8 @@ function renderReelActiveShot(v, idx, progressRatio = 0) {
       <div class="reel-empty-sub">镜 ${s.shotNo} · ${escapeHtml(s.title)}${progText}</div>
       `
       : `
-      <div class="reel-empty-title">镜 ${s.shotNo} · ${escapeHtml(s.title)}</div>
-      <div class="reel-empty-sub">角色动作在左侧 · 镜头运动在上方 · 台词在下方</div>
+      <div class="reel-empty-title">${isInvalidated ? "🔄 " : ""}镜 ${s.shotNo} · ${escapeHtml(s.title)}${isInvalidated ? "（已按新方案改写，旧图已撤下）" : ""}</div>
+      <div class="reel-empty-sub">${isInvalidated ? "旧画面已失效清空，点下方按钮直接按新分镜重画本镜（只重画改过的镜，不浪费额度）" : "角色动作在左侧 · 镜头运动在上方 · 台词在下方"}</div>
       <div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
         <button class="btn btn-sm btn-success" id="emptyAiGenGeminiBtn" title="调用你的 Gemini 1K 图片 API 逐镜生成整段（默认最省 Lite 档，自动记账）">🍌 Gemini 1K 逐镜</button>
         <button class="btn btn-sm btn-accent" id="emptyAiGenGeminiOneBtn" title="用 Gemini 1K 只生成当前第 ${s.shotNo} 镜（约 $0.034）">🍌 只生当前这1镜</button>
@@ -5363,18 +5372,34 @@ function bindGlobalEvents() {
     const v = (state.drama?.videos || []).find((x) => x.id === ann.videoId) || getCurrentVideo();
     const multiList = Array.isArray(ann.aiResponse?.multiShotChanges) ? ann.aiResponse.multiShotChanges : [];
 
+    const invalidateOldShotImage = (segObj, shotNoNum) => {
+      if (!segObj || !shotNoNum) return;
+      const segSt = getSegState(segObj.id);
+      const k = String(shotNoNum);
+      if (segSt.shotImages && segSt.shotImages[k]) delete segSt.shotImages[k];
+      if (segSt.shotImageHashes && segSt.shotImageHashes[k]) delete segSt.shotImageHashes[k];
+      if (segSt.aiShotOverrides?.[k]?.adoptedImageUrl) delete segSt.aiShotOverrides[k].adoptedImageUrl;
+      segSt.invalidatedShots = segSt.invalidatedShots || {};
+      segSt.invalidatedShots[k] = { at: new Date().toISOString(), reason: "已按AI方案拍板改写，旧图已撤下待重画" };
+    };
+
     if (v && multiList.length) {
       for (const ms of multiList) {
         const sNo = Number(ms.shotNo);
         if (!sNo) continue;
         const rawShot = (v.shots || []).find((x) => Number(x.shotNo) === sNo);
         if (!ms.camera && !ms.action && !ms.dialogue && ms.duration == null) continue;
+        const visualChanged = Boolean(
+          (ms.camera && ms.camera.trim() !== String(rawShot?.camera || "").trim()) ||
+          (ms.action && ms.action.trim() !== String(rawShot?.action || "").trim())
+        );
         try {
           const r = await reviewApi.updateShotFields({
             dramaId: state.currentDramaId,
             docName: v.docName,
             segNum: v.segNum,
             shotNo: sNo,
+            duration: ms.duration != null && Number(ms.duration) > 0 ? Number(ms.duration) : undefined,
             camera: ms.camera || rawShot?.camera || "",
             action: ms.action || rawShot?.action || "",
             sfx: ms.sfx || rawShot?.sfx || "",
@@ -5383,6 +5408,7 @@ function bindGlobalEvents() {
           if (r?.ok) {
             syncedShots.push(sNo);
             if (rawShot) {
+              if (ms.duration != null && Number(ms.duration) > 0) rawShot.duration = Number(ms.duration);
               if (ms.camera) rawShot.camera = ms.camera.trim();
               if (ms.action) rawShot.action = ms.action.trim();
               if (ms.dialogue) {
@@ -5390,6 +5416,7 @@ function bindGlobalEvents() {
                 rawShot.isSilent = rawShot.dialogue === "无对白";
               }
             }
+            if (visualChanged) invalidateOldShotImage(v, sNo);
           }
           if (ms.duration != null && Number(ms.duration) > 0) {
             const segSt = getSegState(v.id);
@@ -5401,18 +5428,24 @@ function bindGlobalEvents() {
     } else {
       const pc = ann.aiResponse?.proposedChanges || {};
       const ba = ann.aiResponse?.beforeAfter || {};
+      const newDur = pc.duration != null ? Number(pc.duration) : Array.isArray(ba.duration) ? parseFloat(ba.duration[1]) : NaN;
       const newCam = pc.camera || (Array.isArray(ba.camera) ? ba.camera[1] : "");
       const newAct = pc.action || (Array.isArray(ba.action) ? ba.action[1] : "");
       const newDlg = pc.dialogue || (Array.isArray(ba.dialogue) ? ba.dialogue[1] : "");
 
-      if (v && ann.shotNo && (newCam || newAct || newDlg)) {
+      if (v && ann.shotNo && (newCam || newAct || newDlg || (!Number.isNaN(newDur) && newDur > 0))) {
         const rawShot = (v.shots || []).find((x) => Number(x.shotNo) === Number(ann.shotNo));
+        const visualChanged = Boolean(
+          (newCam && newCam.trim() !== String(rawShot?.camera || "").trim()) ||
+          (newAct && newAct.trim() !== String(rawShot?.action || "").trim())
+        );
         try {
           const r = await reviewApi.updateShotFields({
             dramaId: state.currentDramaId,
             docName: v.docName,
             segNum: v.segNum,
             shotNo: Number(ann.shotNo),
+            duration: !Number.isNaN(newDur) && newDur > 0 ? newDur : undefined,
             camera: newCam || rawShot?.camera || "",
             action: newAct || rawShot?.action || "",
             sfx: rawShot?.sfx || "",
@@ -5421,6 +5454,7 @@ function bindGlobalEvents() {
           if (r?.ok) {
             syncedShots.push(Number(ann.shotNo));
             if (rawShot) {
+              if (!Number.isNaN(newDur) && newDur > 0) rawShot.duration = newDur;
               if (newCam) rawShot.camera = newCam.trim();
               if (newAct) rawShot.action = newAct.trim();
               if (newDlg) {
@@ -5428,6 +5462,14 @@ function bindGlobalEvents() {
                 rawShot.isSilent = rawShot.dialogue === "无对白";
               }
             }
+            if (visualChanged && !ann.aiResponse?.previewImageUrl) {
+              invalidateOldShotImage(v, Number(ann.shotNo));
+            }
+          }
+          if (!Number.isNaN(newDur) && newDur > 0) {
+            const segSt = getSegState(v.id);
+            segSt.shotDurationOverrides = segSt.shotDurationOverrides || {};
+            segSt.shotDurationOverrides[String(ann.shotNo)] = newDur;
           }
         } catch {}
       }
