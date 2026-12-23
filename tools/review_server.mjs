@@ -75,6 +75,17 @@ import {
   getDualDeckContext,
 } from "./adaptation_engine.mjs";
 import {
+  getNovelOverview,
+  getNovelChapters,
+  searchNovel,
+  upsertNovelMark,
+  deleteNovelMark,
+  saveNovelDossier,
+  buildNovelReviewSliceBlock,
+  buildNextEpisodePrompt,
+  buildDossierGenPrompt,
+} from "./novel_studio.mjs";
+import {
   saveCustomMode,
   deleteCustomMode,
   listMethodologyDocs,
@@ -868,12 +879,15 @@ function buildWorkspaceContextMap(wsCur, docName = "") {
   for (const cand of [
     path.join(wsCur.reviewDir, "adaptation_ledger.md"),
     path.join(wsCur.reviewDir, "episode_handoff.json"),
-    path.join(root, "rules_and_guides", "taste_script.md"),
-    path.join(root, "rules_and_guides", "taste_storyboard.md"),
-    path.join(TOOL_ROOT, "rules_and_guides", "taste_script.md"),
-    path.join(TOOL_ROOT, "rules_and_guides", "taste_storyboard.md"),
   ]) {
     if (fs.existsSync(cand) && !ledgerFiles.includes(cand)) ledgerFiles.push(cand);
+  }
+  // 项目级品味库优先完全覆盖全局默认品味库（彻底防止跨剧目风格串戏）
+  for (const tasteName of ["taste_script.md", "taste_storyboard.md"]) {
+    const projTaste = path.join(root, "rules_and_guides", tasteName);
+    const globalTaste = path.join(TOOL_ROOT, "rules_and_guides", tasteName);
+    const picked = fs.existsSync(projTaste) ? projTaste : fs.existsSync(globalTaste) ? globalTaste : "";
+    if (picked && !ledgerFiles.includes(picked)) ledgerFiles.push(picked);
   }
 
   let novelFile = "";
@@ -1118,6 +1132,14 @@ function buildEmbeddedReviewSlices({ targetVideos, anns, ctxMap }) {
       }
     } catch {}
   }
+
+  // 3.5 Novel Studio world rules, open foreshadowing & director ⭐ must-keep marks (anti-lore-drift!)
+  try {
+    const epM = String(ctxMap.scriptFile || ctxMap.storyboardFile || "").match(/第\s*0*(\d+)\s*集/);
+    const epNum = epM ? Number(epM[1]) : 0;
+    const novelLines = buildNovelReviewSliceBlock(epNum);
+    if (novelLines.length) out.push(...novelLines);
+  } catch {}
 
   // 4. Compact taste red-lines (top rules from taste_*.md)
   const tasteBullets = [];
@@ -2996,9 +3018,9 @@ const server = http.createServer((req, res) => {
         const title = String(s.title || `新镜${idx + 1}`).trim();
         const cam = String(s.camera || "50mm中景").trim();
         const act = String(s.action || "").trim();
-        const vfx = String(s.vfx || "无特效与碰撞").trim();
+        const vfx = String(s.vfx || s.effect || "无特效与碰撞").trim();
         const react = String(s.reaction || "无").trim();
-        const env = String(s.env || "柔和自然光影层次通透").trim();
+        const env = String(s.env || s.envFeedback || "柔和自然光影层次通透").trim();
         const sfx = String(s.sfx || "自然环境微响").trim();
         const dlg = String(s.dialogue || "无对白").trim() || "无对白";
         return [
@@ -3068,8 +3090,16 @@ const server = http.createServer((req, res) => {
         if (oldNum < targetPos) return blk;
         const nextNum = oldNum + 1;
         let out = blk.replace(/^(\n?##\s+第\d+集\s*·\s*第)0*\d+(段)/, `$1${pad2(nextNum)}$2`);
-        if (oldNum === targetPos && bridgePlan?.nextSegBridgeNote) {
-          out = out.replace(/(←承上)0*\d+(段末镜：)[^\n]*/, `$1${pad2(targetPos)}$2${bridgePlan.nextSegBridgeNote}`);
+        if (oldNum === targetPos && (bridgePlan?.nextSegBridgeClean || bridgePlan?.nextSegBridgeNote)) {
+          const cleanBridge = String(bridgePlan.nextSegBridgeClean || bridgePlan.nextSegBridgeNote || "")
+            .replace(/需提醒导演[：:][\s\S]*$/m, "")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (cleanBridge) {
+            out = out.replace(/(←承上)0*\d+(段末镜：)[^\n]*/, `$1${pad2(targetPos)}$2${cleanBridge}`);
+          } else {
+            out = out.replace(/(←承上)0*\d+(段末镜：)/, `$1${pad2(targetPos)}$2`);
+          }
         } else {
           out = out.replace(/(←承上)0*(\d+)(段末镜：)/, (f, p1, nStr, p3) => {
             const prevN = Number(nStr);
@@ -3113,9 +3143,41 @@ const server = http.createServer((req, res) => {
             if (prevRowRe.test(scText)) scText = scText.replace(prevRowRe, `$1\n${newOutlineRow}`);
           }
 
-          // Insert new script section in ## 四、分集剧本表演流
+          // Insert new script section in ## 四、分集剧本表演流（自动剥离 scriptText 开头自带的重复 ### 标题）
           const segTitle = segment.title || (targetPos === 1 ? "楔子" : `新插入第${pad2(targetPos)}段`);
-          const newScriptSection = `### 第${pad2(targetPos)}段 · ${segTitle}（${segment.scene || "新场景"}）\n${(segment.scriptText || "【人物：" + (segment.characters || "主角") + "】\n" + shots.map((s) => s.dialogue && s.dialogue !== "无对白" ? s.dialogue : s.action).filter(Boolean).join("\n\n")).trim()}\n\n---\n\n`;
+          const rawScriptBody = (
+            segment.scriptText ||
+            "【人物：" +
+              (segment.characters || "主角") +
+              "】\n" +
+              shots
+                .map((s) => (s.dialogue && s.dialogue !== "无对白" ? s.dialogue : s.action))
+                .filter(Boolean)
+                .join("\n\n")
+          )
+            .trim()
+            .replace(/^#{2,4}\s+[^\n]*\n+/, "");
+          const newScriptSection = `### 第${pad2(targetPos)}段 · ${segTitle}（${segment.scene || "新场景"}）\n${rawScriptBody}\n\n---\n\n`;
+          // 同步将新段出场角色补进 ## 三、本集人物与任务清单
+          const newChars = String(segment.characters || "")
+            .split(/[、,，\s]+/)
+            .map((c) => c.trim())
+            .filter(Boolean);
+          if (newChars.length) {
+            scText = scText.replace(/(##\s+三、[^\n]*\n[\s\S]*?)(?=\n##\s+|$)/, (sec) => {
+              let nextSec = sec;
+              for (const ch of newChars) {
+                const rowRe = new RegExp(`(^\\|\\s*\\*\\*${ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^|]*\\|\\s*[^|]*\\|\\s*[^|]*\\|\\s*[^|]*\\|\\s*)([^|]*)(\\|)`, "m");
+                nextSec = nextSec.replace(rowRe, (m, p1, segList, p3) => {
+                  const tag = `第${pad2(targetPos)}段`;
+                  if (segList.includes(tag)) return m;
+                  const trimmed = segList.trim();
+                  return `${p1}${trimmed ? `${tag}、${trimmed}` : tag} ${p3}`;
+                });
+              }
+              return nextSec;
+            });
+          }
           if (targetPos <= totalExisting) {
             const nextScriptRe = new RegExp(`(^###\\s+第\\s*0*${targetPos + 1}\\s*段)`, "m");
             if (nextScriptRe.test(scText)) {
@@ -3142,28 +3204,92 @@ const server = http.createServer((req, res) => {
         } catch {}
       }
 
-      // Check if episode already had Moyuwan cloud video bindings
+      // Check if episode already had Moyuwan cloud video bindings & locate docPrefix for draft segmentState shifting
       let moyuwanWarning = false;
+      let docPrefix = "";
       try {
         const dramaNow = await loadDramaData(dramaId);
-        moyuwanWarning = (dramaNow.videos || []).some((v) => v.docName === docName && (v.moyuwanVideos || []).length > 0);
+        const docVids = (dramaNow.videos || []).filter((v) => v.docName === docName);
+        moyuwanWarning = docVids.some((v) => (v.moyuwanVideos || []).length > 0);
+        const sampleVid = docVids.find((v) => typeof v.id === "string" && /:\d+$/.test(v.id));
+        if (sampleVid) docPrefix = sampleVid.id.replace(/:\d+$/, "");
       } catch {}
 
-      if (draft && annId) {
-        const nowIso = new Date().toISOString();
-        const hitAnn = (draft.annotations || []).find((a) => a.id === annId);
-        if (hitAnn) {
-          if (!hitAnn.aiResponse) hitAnn.aiResponse = {};
-          hitAnn.aiResponse.status = "approved";
-          hitAnn.aiResponse.segOpAppliedAt = nowIso;
-          hitAnn.aiStatus = "done";
-          saveDraft(dramaId, draft);
+      const insertedVideoId = docPrefix ? `${docPrefix}:${pad2(targetPos)}` : "";
+
+      // 核心防串图修复：同步将 draft.segmentState / annotations / positives 的段号键向后 +1 平移，新段初始化为空图槽
+      if (draft) {
+        if (docPrefix) {
+          const segSt = draft.segmentState || {};
+          const segEntries = Object.keys(segSt)
+            .map((k) => {
+              const m = k.startsWith(`${docPrefix}:`) ? k.slice(docPrefix.length + 1).match(/^0*(\d+)$/) : null;
+              return m ? { key: k, num: Number(m[1]) } : null;
+            })
+            .filter((x) => x && x.num >= targetPos)
+            .sort((a, b) => b.num - a.num);
+          for (const item of segEntries) {
+            const newKey = `${docPrefix}:${pad2(item.num + 1)}`;
+            segSt[newKey] = segSt[item.key];
+            delete segSt[item.key];
+          }
+          segSt[insertedVideoId] = {
+            status: "待出分镜图",
+            shotImages: {},
+            shotImageHashes: {},
+            shotDurationOverrides: {},
+            lockedShots: [],
+            aiShotOverrides: {},
+            invalidatedShots: {},
+            upstreamChanged: false,
+            directorVision: "",
+          };
+          draft.segmentState = segSt;
+
+          for (const a of draft.annotations || []) {
+            if (typeof a.videoId !== "string" || !a.videoId.startsWith(`${docPrefix}:`)) continue;
+            const m = a.videoId.slice(docPrefix.length + 1).match(/^0*(\d+)$/);
+            if (!m) continue;
+            const oldN = Number(m[1]);
+            if (a.id === annId) {
+              a.videoId = insertedVideoId;
+              if (a.passiveContext) {
+                a.passiveContext.segNum = targetPos;
+                a.passiveContext.segTitle = `第${pad2(targetPos)}段`;
+              }
+            } else if (oldN >= targetPos) {
+              a.videoId = `${docPrefix}:${pad2(oldN + 1)}`;
+              if (a.passiveContext && Number(a.passiveContext.segNum) === oldN) {
+                a.passiveContext.segNum = oldN + 1;
+                a.passiveContext.segTitle = `第${pad2(oldN + 1)}段`;
+              }
+            }
+          }
+          for (const p of draft.positives || []) {
+            if (typeof p.videoId !== "string" || !p.videoId.startsWith(`${docPrefix}:`)) continue;
+            const m = p.videoId.slice(docPrefix.length + 1).match(/^0*(\d+)$/);
+            if (m && Number(m[1]) >= targetPos) {
+              p.videoId = `${docPrefix}:${pad2(Number(m[1]) + 1)}`;
+            }
+          }
         }
+        if (annId) {
+          const nowIso = new Date().toISOString();
+          const hitAnn = (draft.annotations || []).find((a) => a.id === annId);
+          if (hitAnn) {
+            if (!hitAnn.aiResponse) hitAnn.aiResponse = {};
+            hitAnn.aiResponse.status = "approved";
+            hitAnn.aiResponse.segOpAppliedAt = nowIso;
+            hitAnn.aiStatus = "done";
+          }
+        }
+        saveDraft(dramaId, draft);
       }
 
       sendJson(res, 200, {
         ok: true,
         insertedSegNum: targetPos,
+        insertedVideoId,
         totalSegments: shiftedSegBlocks.length,
         scriptSynced,
         moyuwanWarning,
@@ -3262,19 +3388,157 @@ const server = http.createServer((req, res) => {
         } catch {}
       }
 
-      if (draft && annId) {
-        const nowIso = new Date().toISOString();
-        const hitAnn = (draft.annotations || []).find((a) => a.id === annId);
-        if (hitAnn) {
-          if (!hitAnn.aiResponse) hitAnn.aiResponse = {};
-          hitAnn.aiResponse.status = "approved";
-          hitAnn.aiResponse.segOpAppliedAt = nowIso;
-          hitAnn.aiStatus = "done";
-          saveDraft(dramaId, draft);
+      // 核心防串图修复：删段后同步将 draft.segmentState / annotations / positives 的段号键向前 -1 平移
+      let docPrefix = "";
+      try {
+        const dramaNow = dramaId ? await loadDramaData(dramaId) : null;
+        const sampleVid = (dramaNow?.videos || []).find((v) => v.docName === docName && typeof v.id === "string" && /:\d+$/.test(v.id));
+        if (sampleVid) docPrefix = sampleVid.id.replace(/:\d+$/, "");
+      } catch {}
+
+      if (draft) {
+        if (docPrefix) {
+          const segSt = draft.segmentState || {};
+          delete segSt[`${docPrefix}:${pad2(delNum)}`];
+          const segEntries = Object.keys(segSt)
+            .map((k) => {
+              const m = k.startsWith(`${docPrefix}:`) ? k.slice(docPrefix.length + 1).match(/^0*(\d+)$/) : null;
+              return m ? { key: k, num: Number(m[1]) } : null;
+            })
+            .filter((x) => x && x.num > delNum)
+            .sort((a, b) => a.num - b.num);
+          for (const item of segEntries) {
+            const newKey = `${docPrefix}:${pad2(item.num - 1)}`;
+            segSt[newKey] = segSt[item.key];
+            delete segSt[item.key];
+          }
+          draft.segmentState = segSt;
+
+          for (const a of draft.annotations || []) {
+            if (typeof a.videoId !== "string" || !a.videoId.startsWith(`${docPrefix}:`)) continue;
+            const m = a.videoId.slice(docPrefix.length + 1).match(/^0*(\d+)$/);
+            if (m && Number(m[1]) > delNum) {
+              const nextN = Number(m[1]) - 1;
+              a.videoId = `${docPrefix}:${pad2(nextN)}`;
+              if (a.passiveContext && Number(a.passiveContext.segNum) > delNum) {
+                a.passiveContext.segNum = nextN;
+                a.passiveContext.segTitle = `第${pad2(nextN)}段`;
+              }
+            }
+          }
+          for (const p of draft.positives || []) {
+            if (typeof p.videoId !== "string" || !p.videoId.startsWith(`${docPrefix}:`)) continue;
+            const m = p.videoId.slice(docPrefix.length + 1).match(/^0*(\d+)$/);
+            if (m && Number(m[1]) > delNum) {
+              p.videoId = `${docPrefix}:${pad2(Number(m[1]) - 1)}`;
+            }
+          }
         }
+        if (annId) {
+          const nowIso = new Date().toISOString();
+          const hitAnn = (draft.annotations || []).find((a) => a.id === annId);
+          if (hitAnn) {
+            if (!hitAnn.aiResponse) hitAnn.aiResponse = {};
+            hitAnn.aiResponse.status = "approved";
+            hitAnn.aiResponse.segOpAppliedAt = nowIso;
+            hitAnn.aiStatus = "done";
+          }
+        }
+        saveDraft(dramaId, draft);
       }
 
       sendJson(res, 200, { ok: true, deletedSegNum: delNum, totalSegments: keptBlocks.length, scriptSynced, draft });
+      return;
+    }
+
+    // v2.4.6: 📜 上游剧本重构定稿落盘（大影响改动：先定剧本，标记受影响段待按定稿剧本推平重排分镜）
+    if (pathname === "/api/apply-script-rewrite" && req.method === "POST") {
+      const { dramaId, docName, annId, scriptRewrite = {} } = await readJsonBody(req);
+      if (!docName) {
+        sendJson(res, 400, { ok: false, error: "参数不足：需要 docName" });
+        return;
+      }
+      const ctxMap = buildWorkspaceContextMap(getWs(), docName);
+      if (!ctxMap.scriptFile || !fs.existsSync(ctxMap.scriptFile)) {
+        sendJson(res, 404, { ok: false, error: "找不到本集对应的 02_拆段大纲 剧本文件" });
+        return;
+      }
+
+      const draft = dramaId ? loadDraft(dramaId) : null;
+      if (draft && annId) {
+        const hitAnn = (draft.annotations || []).find((a) => a.id === annId);
+        if (hitAnn?.aiResponse?.scriptRewriteAppliedAt) {
+          sendJson(res, 200, { ok: true, alreadyApplied: true, scriptFileName: path.basename(ctxMap.scriptFile), draft });
+          return;
+        }
+      }
+
+      try {
+        await createContentSnapshot(dramaId, docName, "上游剧本重构定稿前自动备份");
+      } catch {}
+
+      let nextScriptText = "";
+      if (typeof scriptRewrite.fullScriptMarkdown === "string" && scriptRewrite.fullScriptMarkdown.trim().length > 40) {
+        nextScriptText = scriptRewrite.fullScriptMarkdown.trim() + "\n";
+      } else if (Array.isArray(scriptRewrite.scriptSections) && scriptRewrite.scriptSections.length) {
+        let scText = fs.readFileSync(ctxMap.scriptFile, "utf8");
+        const pad2 = (n) => String(n).padStart(2, "0");
+        for (const sec of scriptRewrite.scriptSections) {
+          const sNum = Number(sec.segNum || 0);
+          if (!sNum || !sec.body) continue;
+          const cleanBody = String(sec.body).trim().replace(/^#{2,4}\s+[^\n]*\n+/, "");
+          const titleLine = sec.heading || `### 第${pad2(sNum)}段 · ${sec.title || `第${pad2(sNum)}段`}`;
+          const reSec = new RegExp(`^###\\s+第\\s*0*${sNum}\\s*段[^\\n]*\\n[\\s\\S]*?(?=\\n---\\n|\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`, "m");
+          if (reSec.test(scText)) {
+            scText = scText.replace(reSec, `${titleLine}\n${cleanBody}\n`);
+          }
+        }
+        nextScriptText = scText;
+      } else {
+        sendJson(res, 400, { ok: false, error: "scriptRewrite 缺少 fullScriptMarkdown 或 scriptSections" });
+        return;
+      }
+
+      fs.writeFileSync(ctxMap.scriptFile, nextScriptText, "utf8");
+
+      const affectedSegNums = Array.isArray(scriptRewrite.affectedSegNums)
+        ? scriptRewrite.affectedSegNums.map((n) => Number(n)).filter((n) => n > 0)
+        : [];
+      if (draft) {
+        try {
+          const dramaNow = dramaId ? await loadDramaData(dramaId) : null;
+          const sampleVid = (dramaNow?.videos || []).find((v) => v.docName === docName && typeof v.id === "string" && /:\d+$/.test(v.id));
+          const docPrefix = sampleVid ? sampleVid.id.replace(/:\d+$/, "") : "";
+          if (docPrefix && affectedSegNums.length) {
+            draft.segmentState = draft.segmentState || {};
+            for (const n of affectedSegNums) {
+              const key = `${docPrefix}:${String(n).padStart(2, "0")}`;
+              draft.segmentState[key] = draft.segmentState[key] || {};
+              draft.segmentState[key].upstreamChanged = true;
+              draft.segmentState[key].status = "剧本已定稿·待重排分镜";
+              draft.segmentState[key].upstreamSourceTitle = scriptRewrite.summary || "上游剧本重构已定稿";
+            }
+          }
+        } catch {}
+        if (annId) {
+          const nowIso = new Date().toISOString();
+          const hitAnn = (draft.annotations || []).find((a) => a.id === annId);
+          if (hitAnn) {
+            if (!hitAnn.aiResponse) hitAnn.aiResponse = {};
+            hitAnn.aiResponse.status = "approved";
+            hitAnn.aiResponse.scriptRewriteAppliedAt = nowIso;
+            hitAnn.aiStatus = "done";
+          }
+        }
+        saveDraft(dramaId, draft);
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        scriptFileName: path.basename(ctxMap.scriptFile),
+        affectedSegNums,
+        draft,
+      });
       return;
     }
 
@@ -3423,6 +3687,7 @@ const server = http.createServer((req, res) => {
                   shotOps: Array.isArray(vr.shotOps) && vr.shotOps.length ? vr.shotOps : null,
                   insertSegment: vr.insertSegment && typeof vr.insertSegment === "object" ? vr.insertSegment : null,
                   deleteSegment: vr.deleteSegment && typeof vr.deleteSegment === "object" ? vr.deleteSegment : null,
+                  scriptRewrite: vr.scriptRewrite && typeof vr.scriptRewrite === "object" ? vr.scriptRewrite : null,
                   autoJudgment: vr.autoJudgment && typeof vr.autoJudgment === "object" ? vr.autoJudgment : null,
                   multiShotChanges: Array.isArray(vr.multiShotChanges) ? vr.multiShotChanges : [],
                   neighborPatch: vr.neighborPatch && typeof vr.neighborPatch === "object" ? vr.neighborPatch : null,
@@ -3447,6 +3712,8 @@ const server = http.createServer((req, res) => {
           raw.insertSegment && typeof raw.insertSegment === "object" ? raw.insertSegment : primaryVar?.insertSegment || null;
         const deleteSegObj =
           raw.deleteSegment && typeof raw.deleteSegment === "object" ? raw.deleteSegment : primaryVar?.deleteSegment || null;
+        const scriptRewriteObj =
+          raw.scriptRewrite && typeof raw.scriptRewrite === "object" ? raw.scriptRewrite : primaryVar?.scriptRewrite || null;
         const autoJudgmentObj =
           raw.autoJudgment && typeof raw.autoJudgment === "object" ? raw.autoJudgment : primaryVar?.autoJudgment || null;
         const finalBa = buildBaForPlan(
@@ -3479,6 +3746,7 @@ const server = http.createServer((req, res) => {
           shotOps: shotOpsObj,
           insertSegment: insertSegObj,
           deleteSegment: deleteSegObj,
+          scriptRewrite: scriptRewriteObj,
           multiShotChanges:
             Array.isArray(raw.multiShotChanges) && raw.multiShotChanges.length
               ? raw.multiShotChanges
@@ -3577,7 +3845,10 @@ const server = http.createServer((req, res) => {
         `【反偷懒铁律 · 必须严格遵守】质量绝对优先于速度！你必须以院线级执行导演标准完整推演每个镜头的视听逻辑、物理时长与前后衔接，**严禁为了省思考而敷衍交差，严禁跳读上下文，严禁为了凑原秒数硬塞动作或照搬旧文案凑数**；宁可多推演一步把戏做透，也绝不交“纸面通顺、拍出来必崩”的省事稿。`,
         `1. 先用 \`read_file\` 完整读取 \`${mdPath}\`。审片包「〇·切片」已永久顶置「本集全段鸟瞰目录与首尾锚点」以及涉及段落的「统一时间与光影锚点」「人物状态（含脱衣/摘镜）」「完整分镜原文」「绑定资产卡」「原著章号范围」与「品味库核心红线」；涉及 L2/L3 核心动机/新增设定/原著伏笔或口述提及未切片段落时，必须读取对应分镜或用 \`locate_chapters.py\` 抽读对应 1~2 章原著核对。`,
         `2. **自由直说 · 3 步自主裁决协议（必须先亮判断书 \`autoJudgment\` 再等导演拍板）**：`,
-        `   - **① 自主定位与定级**：若批注为 \`✨ 导演自由直说模式\`（未锁镜号），100% 根据口述内容自主定位目标段落（填 \`autoJudgment.targetSegNum\`）与目标镜号，并自行裁决最优落盘层级——小修用单镜/多镜，增删拆改用 \`shotOps\`，含独立小故事/换场景或总长将超 45s 自动升级为 \`insertSegment\`（独立新段/楔子）；**若两种路线（如“段内前插2镜” vs “独立楔子段”）都各有优势，请主动输出 \`variants\` A/B 两版供导演直接 PK**！`,
+        `   - **① 自主定位与按影响大小分流定级**：若批注为 \`✨ 导演自由直说模式\`（未锁镜号），100% 根据口述内容自主定位目标段落（填 \`autoJudgment.targetSegNum\`）与目标镜号，并严格按**影响大小**裁决落盘层级——` +
+          `**影响小**（局部构图/微表情/单镜语速/段内增删拆1~2镜，不破坏跨段结构）直接走分镜层（单镜 / 多镜 / \`shotOps\` / \`insertSegment\`）；` +
+          `**影响大**（改开场概念、跨段节奏重排、人物核心动机重写、或硬插新段会导致与后段信息撞车/在废墟上打补丁）**必须自动熔断、先走上游剧本层 \`scriptRewrite\`**（先输出完整或受影响幕剧本对照给导演审定，绝不硬往旧分镜焊补丁，等导演拍板定稿剧本后再统一推平重排受影响分镜）；` +
+          `**若两种路线都各有优势，请主动输出 \`variants\` A/B 两版供导演直接 PK**！`,
         `   - **② 自动前瞻后顾（不用导演提醒）**：改动当前点后，**强制自动检查前 1 镜、后 1 镜、相邻段首尾镜与本集伏笔**；若后镜无需改动则明说“其余镜头未动，无缝接住”；若会造成跳轴/重复/情绪断档，必须主动顺手给出接缝那 1 镜（或相邻段首镜）的联动调整！`,
         `   - **③ 强制置顶汇报判断书**：每条回写必须填 \`autoJudgment: {"targetSegNum":1,"detectedTarget":"定位到的段与镜","chosenAction":"采用策略（如：段内前插1镜 / 新增独立楔子 / 单镜微调）","reason":"为何这样判断的简明导演理由","rippleCheck":"已顺手检查前后镜与相邻段的结果（如：已联动微调后镜入画动势，其余镜头未动）"}\`，同时填 \`contextAudit\` 举证光影服装状态。`,
         `3. **段内自由增/删/拆/改（\`shotOps\`）＋ 整集插新段/加楔子（\`insertSegment\` / \`deleteSegment\`）＋ 弹性顺延防挤爆**：`,
@@ -3585,6 +3856,7 @@ const server = http.createServer((req, res) => {
         `   - **弹性顺延不挤正常镜**：本段安全区间为 \`15～45 秒\`（跨场景建议 \`20～32s\`），增镜/加戏直接自然顺延总时长，**严禁为了死守原段秒数去机械平均或克扣其他正常镜头**；`,
         `   - **统一镜操作协议（\`shotOps\`）**：\`[{"op":"insert","position":"before|after","anchorShotNo":1,"shot":{"title":"...","duration":2.6,"camera":"...","action":"...","sfx":"...","dialogue":"无对白"}}, {"op":"delete","shotNo":5,"reason":"..."}, {"op":"update","shotNo":2,...}, {"op":"split","shotNo":3,"shots":[...]}]\`；单镜拆2镜也继续兼容 \`splitShot\`；`,
         `   - **整集插段/删段协议（\`insertSegment\` / \`deleteSegment\`）**：插新段填 \`insertSegment: {"insertAtSegNum":1,"title":"楔子·...","scene":"...","sceneLayout":"...","characters":"...","characterState":"...","props":"...","lightingAnchor":"...","voiceAnchors":["- 角色（音色）"],"prevTransition":"...","paceReason":"...","scriptText":"...","outlineRow":{"coreEvent":"...","transition":"..."},"shots":[...],"bridgePlan":{"foreshadowing":"...","nextSegBridgeNote":"..."}}\`；删段填 \`deleteSegment: {"targetSegNum":X,"reason":"...","bridgeNote":"..."}\`。`,
+        `   - **上游剧本重构协议（\`scriptRewrite\`，大影响改动专用）**：当修改伤及开场概念、跨段节奏或核心动机时，填 \`scriptRewrite: {"scope":"episode|act","summary":"重构要点","affectedSegNums":[1,2],"fullScriptMarkdown":"完整新版大纲与剧本Markdown（或填 scriptSections 数组局部替换受影响段）"}\`，先让导演在「② 剧本分镜」审定剧本，拍板后再重排受影响分镜。`,
         `4. **跨段自适应连戏铁律（导演创意永远第一）**：若导演未要求改地点/时间，严丝合缝接住入口/出口锚点；若导演要求改地点/结局，**100% 按导演新意执行**，标 \`"ripple_adapt"\` 并附 \`neighborPatch\`（⚠️本集末段 \`targetSegNum\` 设 \`0\`）。`,
         `5. **真实看片读图核验**：如有附带的**参考影片（\`.mp4/.mov/.webm\`）** / 参考图 / Depth 深度图 / 涂鸦截帧，**必须先用 \`read_file\` 真实观片/读图提取节奏与镜头语言**；严守 \`🛡️锁我方资产\` 与 \`🔗查前后镜过渡\` 双保护锁。`,
         `6. 开始分析前，先用 curl 向 \`${statusUrl}\` POST \`{"state":"running","stage":"正在根据导演口述自主定位段落、评估方案与前后衔接…"}\` 推送进度。`,
@@ -3935,6 +4207,136 @@ const server = http.createServer((req, res) => {
         return;
       }
       sendJson(res, 200, { ok: true, chapter: ch });
+      return;
+    }
+
+    // 1.86 v2.4.6 第0步「📖 小说原著」专房 API（原著总览 / 分页正文 / 全书搜索 / 导演划重点 / 情报卡 / 选章直发下一集）
+    if (pathname === "/api/novel/overview" && req.method === "GET") {
+      const docName = urlObj.searchParams.get("doc") || "";
+      const reindex = urlObj.searchParams.get("reindex") === "1";
+      const data = getNovelOverview({ docName, forceReindex: reindex });
+      sendJson(res, 200, { ok: true, ...data });
+      return;
+    }
+
+    if (pathname === "/api/novel/chapters" && req.method === "GET") {
+      const listParam = urlObj.searchParams.get("list") || "";
+      const from = Number(urlObj.searchParams.get("from") || 0);
+      const to = Number(urlObj.searchParams.get("to") || 0);
+      let nums = [];
+      if (listParam) {
+        nums = listParam.split(",").map((x) => Number(x.trim())).filter(Boolean);
+      } else if (from > 0) {
+        const end = Math.min(from + 9, to >= from ? to : from);
+        for (let i = from; i <= end; i++) nums.push(i);
+      }
+      const chapters = getNovelChapters(nums);
+      sendJson(res, 200, { ok: true, chapters });
+      return;
+    }
+
+    if (pathname === "/api/novel/search" && req.method === "GET") {
+      const q = urlObj.searchParams.get("q") || "";
+      const limit = Math.min(80, Math.max(5, Number(urlObj.searchParams.get("limit") || 40)));
+      const resData = searchNovel(q, { limit });
+      sendJson(res, 200, { ok: true, ...resData });
+      return;
+    }
+
+    if (pathname === "/api/novel/marks" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const out = upsertNovelMark(body || {});
+      sendJson(res, 200, { ok: true, ...out });
+      return;
+    }
+
+    if (pathname.startsWith("/api/novel/marks/") && req.method === "DELETE") {
+      const markId = decodeURIComponent(pathname.slice("/api/novel/marks/".length));
+      const out = deleteNovelMark(markId);
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if (pathname === "/api/novel/dossier" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const dossier = saveNovelDossier(body || {});
+      sendJson(res, 200, { ok: true, dossier });
+      return;
+    }
+
+    if (pathname === "/api/novel/upload" && req.method === "POST") {
+      const { filename, contentBase64, contentText } = await readJsonBody(req);
+      const buf = contentBase64
+        ? Buffer.from(String(contentBase64), "base64")
+        : Buffer.from(String(contentText || ""), "utf8");
+      if (!buf.length) {
+        sendJson(res, 400, { ok: false, error: "原著文件内容为空" });
+        return;
+      }
+      const out = saveUploadedNovelFile(filename || "原著小说.txt", buf);
+      sendJson(res, 200, out);
+      return;
+    }
+
+    if ((pathname === "/api/novel/dispatch-next-ep" || pathname === "/api/novel/dispatch-dossier") && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const isDossier = pathname === "/api/novel/dispatch-dossier";
+      const built = isDossier
+        ? buildDossierGenPrompt({ fromChapter: body?.fromChapter, toChapter: body?.toChapter })
+        : buildNextEpisodePrompt({
+            chapterNos: body?.chapterNos || [],
+            nextEpNum: body?.nextEpNum,
+            extraNote: body?.extraNote || "",
+          });
+
+      let dispatched = false;
+      let conversationId = "";
+      let dispatchError = "";
+      const autoDispatch = body?.autoDispatch !== false;
+      if (autoDispatch) {
+        const cfg = resolveAntigravityConfig();
+        if (cfg.lsAddress && cfg.csrfToken) {
+          try {
+            const wsCur = getWs();
+            const payload = {
+              title: built.title,
+              model: "pro",
+              tags: ["novel-studio", safeId(wsCur.id || "default")],
+              prompt: [{ text: built.prompt }],
+            };
+            if (cfg.projectId) payload.projectId = cfg.projectId;
+            const resp = await fetch(`http://${cfg.lsAddress}/product.v1.ConversationService/CreateConversation`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "x-antigravity-csrf-token": cfg.csrfToken,
+              },
+              body: JSON.stringify(payload),
+              signal: AbortSignal.timeout(12_000),
+            });
+            const json = await resp.json().catch(() => ({}));
+            if (resp.ok && json?.conversation?.id) {
+              dispatched = true;
+              conversationId = json.conversation.id;
+            } else {
+              dispatchError = json?.message || `HTTP ${resp.status}`;
+            }
+          } catch (e) {
+            dispatchError = e?.message || String(e);
+          }
+        } else {
+          dispatchError = "未检测到本地 Antigravity 直连凭据";
+        }
+      }
+      sendJson(res, 200, {
+        ok: true,
+        dispatched,
+        conversationId,
+        conversationTitle: built.title,
+        dispatchError,
+        prompt: built.prompt,
+      });
       return;
     }
 

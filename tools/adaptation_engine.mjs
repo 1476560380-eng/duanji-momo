@@ -141,29 +141,94 @@ function extractSimpleKeywords(text) {
     .map(([w]) => w);
 }
 
+function listNovelSourceFiles() {
+  const ws = getWs();
+  const novelDir = getNovelDir();
+  const isNovelCandidate = (f) =>
+    /\.(txt|md|markdown)$/i.test(f) &&
+    !f.startsWith(".") &&
+    !f.startsWith("_") &&
+    !/^(readme|changelog|license|claude|agents)\./i.test(f) &&
+    !/原著情报卡|审片|复盘|大纲|分镜|提示词/.test(f);
+
+  const inSubdir = fs.existsSync(novelDir)
+    ? fs
+        .readdirSync(novelDir)
+        .filter(isNovelCandidate)
+        .sort()
+        .map((f) => ({ file: f, fullPath: path.join(novelDir, f), source: "01_原著小说" }))
+    : [];
+
+  if (inSubdir.length) return inSubdir;
+
+  // Fallback: discover full-novel .txt files placed directly at workspace root (e.g., *合稿.txt)
+  if (fs.existsSync(ws.root)) {
+    const rootFiles = fs
+      .readdirSync(ws.root)
+      .filter((f) => /\.txt$/i.test(f) && isNovelCandidate(f))
+      .map((f) => {
+        const fullPath = path.join(ws.root, f);
+        let size = 0;
+        try {
+          const st = fs.statSync(fullPath);
+          if (!st.isFile()) return null;
+          size = st.size;
+        } catch {
+          return null;
+        }
+        return { file: f, fullPath, source: "workspace_root", size };
+      })
+      .filter((x) => x && x.size > 1000)
+      .sort((a, b) => b.size - a.size);
+    if (rootFiles.length) return rootFiles.map(({ file, fullPath, source }) => ({ file, fullPath, source }));
+  }
+
+  return [];
+}
+
+function parseChineseChapterNumber(raw) {
+  const s = String(raw || "").trim();
+  if (/^\d+$/.test(s)) return Number(s);
+  const map = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  const unit = { 十: 10, 百: 100, 千: 1000, 万: 10000 };
+  let total = 0;
+  let num = 0;
+  for (const ch of s) {
+    if (map[ch] !== undefined) {
+      num = map[ch];
+    } else if (unit[ch]) {
+      if (num === 0 && ch === "十") num = 1;
+      total += num * unit[ch];
+      num = 0;
+    }
+  }
+  total += num;
+  return total > 0 ? total : null;
+}
+
 /**
- * Scan 01_原著小说/ and build lightweight _novel_index.json
+ * Scan 01_原著小说/ (or fallback workspace root .txt) and build lightweight _novel_index.json
  */
 export function indexNovelDirectory() {
   const novelDir = getNovelDir();
-  const files = fs
-    .readdirSync(novelDir)
-    .filter((f) => /\.(txt|md|markdown)$/i.test(f) && !f.startsWith(".") && !f.startsWith("_") && !/^readme\.md$/i.test(f))
-    .sort();
+  const sources = listNovelSourceFiles();
 
   const chapters = [];
   const fileSummaries = [];
   let globalIdx = 0;
 
-  for (const fname of files) {
-    const full = path.join(novelDir, fname);
+  for (const src of sources) {
+    const fname = src.file;
+    const full = src.fullPath;
     const buf = fs.readFileSync(full);
     const { text, encoding } = decodeChineseTextBuffer(buf);
-    const headingRe = /^(?:##?\s*)?(第\s*[零一二三四五六七八九十百千万两0-9]+\s*[章回节卷][^\n]{0,60}|Chapter\s*\d+[^\n]{0,60})/gim;
+    const headingRe = /^(?:##?\s*)?(第\s*([零〇一二三四五六七八九十百千万两0-9]+)\s*[章回节][^\n]{0,60}|Chapter\s*(\d+)[^\n]{0,60})/gim;
     const matches = [...text.matchAll(headingRe)];
 
     fileSummaries.push({
       file: fname,
+      fullPath: full,
+      source: src.source,
       encoding,
       charCount: text.length,
       chapterMatches: matches.length,
@@ -176,11 +241,14 @@ export function indexNovelDirectory() {
         const chunk = text.slice(start, end).trim();
         const titleLine = matches[i][1].trim().replace(/\s+/g, " ");
         const bodyOnly = chunk.slice(matches[i][0].length).trim();
+        const rawNum = parseChineseChapterNumber(matches[i][2] || matches[i][3]);
         globalIdx += 1;
         chapters.push({
           chapterNo: globalIdx,
+          rawChapterNum: rawNum || globalIdx,
           title: titleLine,
           file: fname,
+          fullPath: full,
           charCount: bodyOnly.length,
           startOffset: start,
           endOffset: end,
@@ -198,8 +266,10 @@ export function indexNovelDirectory() {
         globalIdx += 1;
         chapters.push({
           chapterNo: globalIdx,
+          rawChapterNum: globalIdx,
           title: `${fname.replace(/\.[^.]+$/, "")} · 第${globalIdx}节`,
           file: fname,
+          fullPath: full,
           charCount: chunk.length,
           startOffset: pos,
           endOffset: end,
@@ -211,7 +281,7 @@ export function indexNovelDirectory() {
   }
 
   const indexData = {
-    version: 1,
+    version: 2,
     indexedAt: nowIso(),
     novelDir,
     files: fileSummaries,
@@ -226,11 +296,9 @@ export function indexNovelDirectory() {
 export function getNovelStatus({ autoIndex = true } = {}) {
   const novelDir = getNovelDir();
   const idxFile = path.join(novelDir, "_novel_index.json");
-  const rawFiles = fs
-    .readdirSync(novelDir)
-    .filter((f) => /\.(txt|md|markdown)$/i.test(f) && !f.startsWith(".") && !f.startsWith("_") && !/^readme\.md$/i.test(f));
+  const sources = listNovelSourceFiles();
 
-  if (!rawFiles.length) {
+  if (!sources.length) {
     return {
       mounted: false,
       novelDir,
@@ -242,11 +310,17 @@ export function getNovelStatus({ autoIndex = true } = {}) {
   }
 
   let needReindex = !fs.existsSync(idxFile);
+  let cached = null;
   if (!needReindex) {
     try {
+      cached = JSON.parse(fs.readFileSync(idxFile, "utf8"));
+      if ((cached.version || 1) < 2) needReindex = true;
       const idxMtime = fs.statSync(idxFile).mtimeMs;
-      for (const f of rawFiles) {
-        if (fs.statSync(path.join(novelDir, f)).mtimeMs > idxMtime) {
+      const cachedPaths = (cached.files || []).map((f) => f.fullPath || path.join(novelDir, f.file)).sort().join("|");
+      const curPaths = sources.map((s) => s.fullPath).sort().join("|");
+      if (cachedPaths !== curPaths) needReindex = true;
+      for (const s of sources) {
+        if (fs.statSync(s.fullPath).mtimeMs > idxMtime) {
           needReindex = true;
           break;
         }
@@ -259,6 +333,8 @@ export function getNovelStatus({ autoIndex = true } = {}) {
   let data;
   if (needReindex && autoIndex) {
     data = indexNovelDirectory();
+  } else if (cached) {
+    data = cached;
   } else if (fs.existsSync(idxFile)) {
     data = JSON.parse(fs.readFileSync(idxFile, "utf8"));
   } else {
@@ -284,7 +360,7 @@ export function readNovelChapterText(chapterNo) {
   const status = getNovelStatus({ autoIndex: true });
   const ch = (status.chapters || []).find((c) => Number(c.chapterNo) === Number(chapterNo));
   if (!ch) return null;
-  const full = path.join(getNovelDir(), ch.file);
+  const full = ch.fullPath && fs.existsSync(ch.fullPath) ? ch.fullPath : path.join(getNovelDir(), ch.file);
   if (!fs.existsSync(full)) return null;
   const { text } = decodeChineseTextBuffer(fs.readFileSync(full));
   return {

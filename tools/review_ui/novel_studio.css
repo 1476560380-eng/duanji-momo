@@ -1,0 +1,757 @@
+/* ==========================================================================
+   v2.4.6 第 0 步「📖 小说原著」专房样式（对齐 ② 剧本分镜 视觉语言 · 深色/简白双主题）
+   ========================================================================== */
+
+#pageNovel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-root, #0b0e14);
+}
+
+/* 顶部工具栏 */
+.nv-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--bg-panel, #111520);
+  border-bottom: 1px solid var(--border);
+}
+
+.nv-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-surface, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 2px 6px 2px 9px;
+  min-width: 210px;
+  max-width: 300px;
+}
+.nv-search-wrap:focus-within {
+  border-color: var(--accent, #5562eb);
+}
+.nv-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text, #e5e7eb);
+  font-size: 12px;
+  outline: none;
+  height: 24px;
+}
+.nv-meta-badge {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* 主体容器 */
+.nv-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+/* 全书搜索浮层面板 */
+.nv-search-panel {
+  flex-shrink: 0;
+  max-height: 46%;
+  overflow-y: auto;
+  background: var(--bg-panel, #111520);
+  border-bottom: 1.5px solid rgba(59, 130, 246, 0.45);
+  padding: 10px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+}
+.nv-search-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.nv-search-hit {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.14s, background 0.14s;
+}
+.nv-search-hit:hover {
+  border-color: rgba(59, 130, 246, 0.55);
+  background: rgba(59, 130, 246, 0.08);
+}
+.nv-search-snip {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.nv-search-snip mark,
+.nv-para-text mark {
+  background: rgba(245, 158, 11, 0.34);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+/* 视图 1：🗺️ 原著总览（复刻 ② 剧本分镜 全集总览卡片美学） */
+.nv-overview-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.nv-card {
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.nv-card-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text, #f3f4f6);
+  margin-bottom: 10px;
+}
+
+.nv-hero-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+}
+.nv-hero-box {
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(59, 130, 246, 0.24);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text, #e5e7eb);
+}
+.nv-hero-box strong {
+  display: block;
+  font-size: 11px;
+  color: #93c5fd;
+  margin-bottom: 3px;
+}
+
+/* 世界观铁律 & 伏笔账本 */
+.nv-rules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 10px;
+}
+.nv-rule-col {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.nv-rule-col-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.nv-rule-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.nv-tag {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.nv-tag-rule {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+.nv-tag-open {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+.nv-tag-done {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.38);
+}
+.nv-tag-ep {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.36);
+}
+.nv-tag-next {
+  background: rgba(139, 92, 246, 0.18);
+  color: #ddd6fe;
+  border: 1px solid rgba(139, 92, 246, 0.4);
+}
+.nv-tag-star {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+/* 章节进度与改编脉络行 */
+.nv-arc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.nv-arc-row {
+  display: grid;
+  grid-template-columns: 118px 98px 1fr auto;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 12px;
+  transition: border-color 0.14s, background 0.14s;
+}
+.nv-arc-row:hover {
+  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.07);
+}
+.nv-arc-row.is-current-ep {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.07);
+}
+.nv-arc-row.is-upcoming {
+  border-style: dashed;
+  border-color: rgba(139, 92, 246, 0.42);
+  background: rgba(139, 92, 246, 0.05);
+}
+.nv-arc-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+/* 视图 2：📖 原著正文（左目录 + 右阅读主区） */
+.nv-reader-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.nv-toc-aside {
+  width: 280px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel, #111520);
+  min-height: 0;
+}
+.nv-toc-hd {
+  flex-shrink: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nv-toc-scopes {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.nv-scope-pill {
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.nv-scope-pill.active {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(59, 130, 246, 0.6);
+  color: #93c5fd;
+  font-weight: 600;
+}
+.nv-toc-filter {
+  width: 100%;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface, rgba(255, 255, 255, 0.04));
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+.nv-toc-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.nv-toc-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.35;
+  transition: background 0.12s, border-color 0.12s;
+}
+.nv-toc-item:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.nv-toc-item.active {
+  background: rgba(59, 130, 246, 0.15);
+  border-color: rgba(59, 130, 246, 0.45);
+}
+.nv-toc-item.is-checked {
+  background: rgba(139, 92, 246, 0.13);
+  border-color: rgba(139, 92, 246, 0.45);
+}
+.nv-toc-chk {
+  margin-top: 2px;
+  accent-color: #8b5cf6;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.nv-toc-main {
+  flex: 1;
+  min-width: 0;
+}
+.nv-toc-title {
+  color: var(--text);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nv-toc-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+/* 选章开下集粘性底条 */
+.nv-select-bar {
+  flex-shrink: 0;
+  padding: 9px 10px;
+  border-top: 1px solid rgba(139, 92, 246, 0.45);
+  background: rgba(139, 92, 246, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nv-select-bar-info {
+  font-size: 11.5px;
+  color: var(--text);
+  font-weight: 600;
+}
+.nv-select-bar-actions {
+  display: flex;
+  gap: 5px;
+}
+
+/* 右侧原著阅读主区 */
+.nv-reader-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.nv-reader-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 22px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.nv-chapter-card {
+  flex-shrink: 0;
+  max-width: 880px;
+  width: 100%;
+  margin: 0 auto;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  overflow: hidden;
+}
+.nv-chapter-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  background: rgba(255, 255, 255, 0.035);
+  border-bottom: 1px solid var(--border);
+}
+.nv-chapter-hd-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.nv-chapter-body {
+  padding: 12px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 段落与导演划重点交互 */
+.nv-para {
+  position: relative;
+  padding: 7px 11px;
+  border-radius: 7px;
+  border-left: 3px solid transparent;
+  font-size: 14px;
+  line-height: 1.82;
+  color: var(--text, #e5e7eb);
+  transition: background 0.14s, border-color 0.14s, opacity 0.14s;
+}
+.nv-para:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.nv-para.is-dialogue {
+  border-left-color: rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.04);
+}
+.nv-para.is-char-hl {
+  border-left-color: #f59e0b !important;
+  background: rgba(245, 158, 11, 0.11) !important;
+}
+.nv-para.is-dimmed {
+  opacity: 0.34;
+}
+.nv-para.mark-must_keep {
+  border-left-color: #f59e0b !important;
+  background: rgba(245, 158, 11, 0.15) !important;
+}
+.nv-para.mark-trim {
+  border-left-color: #6b7280 !important;
+  background: rgba(107, 114, 128, 0.1) !important;
+  opacity: 0.62;
+}
+.nv-para.mark-trim .nv-para-text {
+  text-decoration: line-through;
+}
+.nv-para.mark-note {
+  border-left-color: #38bdf8 !important;
+  background: rgba(56, 189, 248, 0.1) !important;
+}
+.nv-para.flash-hit {
+  box-shadow: 0 0 0 2px #f59e0b;
+}
+
+.nv-para-tools {
+  display: none;
+  position: absolute;
+  top: -12px;
+  right: 8px;
+  z-index: 4;
+  background: var(--bg-panel, #161b26);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 4px;
+  gap: 3px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.nv-para:hover .nv-para-tools,
+.nv-para.has-open-tools .nv-para-tools {
+  display: inline-flex;
+  align-items: center;
+}
+.nv-pt-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.nv-pt-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+}
+.nv-pt-btn.active {
+  background: rgba(245, 158, 11, 0.25);
+  color: #fde68a;
+  font-weight: 600;
+}
+
+.nv-para-mark-banner {
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: #fde68a;
+}
+.nv-para.mark-trim .nv-para-mark-banner {
+  color: #9ca3af;
+}
+.nv-para.mark-note .nv-para-mark-banner {
+  color: #7dd3fc;
+}
+
+/* 视图 3：⚖️ 原著×剧本对照 */
+.nv-compare-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.nv-compare-summary {
+  flex-shrink: 0;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.nv-compare-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+.nv-cmp-pill-box {
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+.nv-cmp-pill-box.kept {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.07);
+}
+.nv-cmp-pill-box.compressed {
+  border-color: rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.07);
+}
+.nv-cmp-pill-box.deferred {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.07);
+}
+.nv-compare-cols {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  overflow: hidden;
+}
+.nv-compare-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+}
+.nv-compare-pane:last-child {
+  border-right: none;
+}
+.nv-compare-pane-hd {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 13px;
+  background: var(--bg-panel, #111520);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+}
+.nv-compare-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nv-empty-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  padding: 36px 20px;
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   墨鱼丸简白主题（body.theme-light）完整适配
+   ========================================================================== */
+body.theme-light #pageNovel {
+  background: #f5f7fb;
+}
+body.theme-light .nv-toolbar,
+body.theme-light .nv-toc-aside,
+body.theme-light .nv-compare-pane-hd,
+body.theme-light .nv-search-panel {
+  background: #ffffff;
+}
+body.theme-light .nv-card,
+body.theme-light .nv-chapter-card,
+body.theme-light .nv-rule-col,
+body.theme-light .nv-arc-row,
+body.theme-light .nv-rule-item {
+  background: #ffffff;
+  border-color: #e2e8f0;
+}
+body.theme-light .nv-hero-box {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e293b;
+}
+body.theme-light .nv-hero-box strong {
+  color: #1d4ed8;
+}
+body.theme-light .nv-tag-rule {
+  background: #dbeafe;
+  color: #1d4ed8;
+  border-color: #93c5fd;
+}
+body.theme-light .nv-tag-open,
+body.theme-light .nv-tag-star {
+  background: #fef3c7;
+  color: #b45309;
+  border-color: #fcd34d;
+}
+body.theme-light .nv-tag-done,
+body.theme-light .nv-tag-ep {
+  background: #d1fae5;
+  color: #047857;
+  border-color: #6ee7b7;
+}
+body.theme-light .nv-tag-next {
+  background: #ede9fe;
+  color: #6d28d9;
+  border-color: #c4b5fd;
+}
+body.theme-light .nv-para {
+  color: #1e293b;
+}
+body.theme-light .nv-para:hover {
+  background: #f1f5f9;
+}
+body.theme-light .nv-para.is-dialogue {
+  background: #f0f7ff;
+}
+body.theme-light .nv-para-tools {
+  background: #ffffff;
+  border-color: #cbd5e1;
+}
+body.theme-light .nv-para-mark-banner {
+  color: #b45309;
+}
+body.theme-light .nv-para.mark-note .nv-para-mark-banner {
+  color: #0369a1;
+}
+body.theme-light .nv-scope-pill.active {
+  background: #dbeafe;
+  color: #1d4ed8;
+  border-color: #60a5fa;
+}
+body.theme-light .nv-toc-item:hover {
+  background: #f1f5f9;
+}
+body.theme-light .nv-toc-item.active {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+body.theme-light .sb-ov-card,
+body.theme-light .sb-char-card {
+  background: #ffffff;
+  border-color: #e2e8f0;
+}
+body.theme-light .sb-char-name {
+  color: #0f172a;
+}
+body.theme-light .sb-char-focus-box {
+  background: linear-gradient(135deg, #fffbeb, #ffffff);
+  color: #1e293b;
+}
+body.theme-light .sb-char-focus-main {
+  color: #1e293b;
+}
+body.theme-light .sb-char-step-item {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  color: #1e293b;
+}

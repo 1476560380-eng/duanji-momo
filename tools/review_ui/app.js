@@ -451,6 +451,15 @@ const reviewApi = {
       })
     ).json();
   },
+  async applyScriptRewrite(payload) {
+    return (
+      await fetch("/api/apply-script-rewrite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      })
+    ).json();
+  },
   async listTtsVoices() {
     return (await fetch("/api/tts/voices")).json();
   },
@@ -974,13 +983,14 @@ function switchPage(page) {
   state.activePage = page;
   saveNavState();
   document.querySelectorAll(".dock-tab").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
+  $("pageNovel")?.classList.toggle("hidden", page !== "novel");
   $("pageCreate")?.classList.toggle("hidden", page !== "create");
   $("pageMedia").classList.toggle("hidden", page !== "media");
   $("pageScriptBoard").classList.toggle("hidden", page !== "scriptboard");
   $("pageEdit").classList.toggle("hidden", page !== "edit");
   $("pageCompare").classList.toggle("hidden", page !== "compare");
   $("pageDeliver").classList.toggle("hidden", page !== "deliver");
-  $("segmentBar")?.classList.toggle("hidden", page === "create");
+  $("segmentBar")?.classList.toggle("hidden", page === "create" || page === "novel");
 
   const showRight = (page === "edit" || page === "scriptboard") && state.rightPanelOpen;
   $("directorRightPanel").classList.toggle("hidden", !showRight);
@@ -991,6 +1001,9 @@ function switchPage(page) {
   }
   if (page === "create") {
     window.CreationStudio?.activate?.();
+  }
+  if (page === "novel") {
+    window.NovelStudio?.activate?.();
   }
 
   renderActivePageContent();
@@ -1003,7 +1016,8 @@ function switchPage(page) {
 }
 
 function renderActivePageContent() {
-  if (state.activePage === "media") renderMediaPage();
+  if (state.activePage === "novel") window.NovelStudio?.activate?.();
+  else if (state.activePage === "media") renderMediaPage();
   else if (state.activePage === "scriptboard") renderScriptBoardPage();
   else if (state.activePage === "compare") renderComparePage();
   else if (state.activePage === "deliver") renderDeliverPage();
@@ -3668,6 +3682,7 @@ function getActiveVariantView(ann, overrideIdx = null) {
     shotOps: Array.isArray(vr.shotOps) && vr.shotOps.length ? vr.shotOps : null,
     insertSegment: vr.insertSegment || null,
     deleteSegment: vr.deleteSegment || null,
+    scriptRewrite: vr.scriptRewrite || null,
     autoJudgment: vr.autoJudgment || ai.autoJudgment || null,
     multiShotChanges: Array.isArray(vr.multiShotChanges) ? vr.multiShotChanges : [],
     proposedChanges: vr.proposedChanges || {},
@@ -3831,16 +3846,38 @@ function renderCompareModal() {
           ${
             view.previewImageUrl
               ? `<img src="${escapeHtml(view.previewImageUrl)}" alt="AI 改后分镜图" /><div class="reel-ai-badge">✨ AI 改后单镜分镜图</div>`
+              : view.scriptRewrite && (view.scriptRewrite.fullScriptMarkdown || view.scriptRewrite.scriptSections?.length)
+              ? (() => {
+                  const sr = view.scriptRewrite;
+                  const aff = Array.isArray(sr.affectedSegNums) && sr.affectedSegNums.length
+                    ? sr.affectedSegNums.map((n) => `第${String(n).padStart(2, "0")}段`).join("、")
+                    : "整集";
+                  return `<div style="padding:14px;text-align:left;width:100%;">
+                    <div style="color:#6ee7b7;font-weight:700;margin-bottom:6px;text-align:center;">📜 上游剧本重构提案（影响较大 · 先审剧本再重排分镜）</div>
+                    <div style="font-size:11.5px;color:#cbd5e1;margin-bottom:6px;text-align:center;">受影响范围：${escapeHtml(aff)}</div>
+                    ${sr.summary ? `<div style="padding:7px 9px;border-radius:6px;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.38);font-size:11.5px;color:#d1fae5;margin-bottom:6px;">${escapeHtml(sr.summary)}</div>` : ""}
+                    <div class="muted-xs" style="text-align:center;">拍板后将先写入「02_拆段大纲」并自动跳转至「② 剧本分镜」，待剧本确认后再重排受影响分镜</div>
+                  </div>`;
+                })()
               : view.insertSegment?.shots?.length
               ? (() => {
                   const iseg = view.insertSegment;
                   const segSum = iseg.shots.reduce((a, x) => a + (Number(x.duration) || 0), 0);
                   const insPos = String(Number(iseg.insertAtSegNum || 1)).padStart(2, "0");
-                  return `<div style="padding:14px;text-align:left;width:100%;">
-                    <div style="color:#c4b5fd;font-weight:700;margin-bottom:6px;text-align:center;">🟣 插入独立新段：新第${insPos}段 · ${escapeHtml(iseg.title || "新段")}（${segSum.toFixed(1)}s · 共 ${iseg.shots.length} 镜）</div>
+                  const shotPreviewHtml = iseg.shots
+                    .map(
+                      (s, idx) => `<div style="padding:5px 7px;border-radius:5px;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.28);font-size:11px;margin-bottom:4px;">
+                        <div style="color:#6ee7b7;font-weight:600;">🟢 镜${idx + 1}（${Number(s.duration || 3.0).toFixed(1)}s）· ${escapeHtml(s.title || "")}</div>
+                        <div style="color:#cbd5e1;margin-top:1px;">${escapeHtml(s.camera || "")}${s.dialogue && s.dialogue !== "无对白" ? ` ｜ ${escapeHtml(String(s.dialogue).slice(0, 56))}` : ""}</div>
+                      </div>`
+                    )
+                    .join("");
+                  return `<div style="padding:12px 14px;text-align:left;width:100%;">
+                    <div style="color:#c4b5fd;font-weight:700;margin-bottom:4px;text-align:center;">🟣 插入独立新段：新第${insPos}段 · ${escapeHtml(iseg.title || "新段")}（${segSum.toFixed(1)}s · 共 ${iseg.shots.length} 镜）</div>
                     <div style="font-size:11.5px;color:#cbd5e1;margin-bottom:6px;text-align:center;">场景：${escapeHtml(iseg.scene || "—")} ｜ 人物：${escapeHtml(iseg.characters || "—")}</div>
-                    ${iseg.bridgePlan?.foreshadowing ? `<div style="padding:6px 8px;border-radius:6px;background:rgba(139,92,246,0.16);border:1px solid rgba(139,92,246,0.38);font-size:11.5px;color:#e9d5ff;margin-bottom:6px;">🔗 伏笔与接缝：${escapeHtml(iseg.bridgePlan.foreshadowing)}</div>` : ""}
-                    <div class="muted-xs" style="text-align:center;">拍板后将自动双轨同步写入「02_拆段大纲」与「03_分镜成品」，后续段号自动顺延</div>
+                    <div style="max-height:170px;overflow-y:auto;margin-bottom:6px;padding-right:2px;">${shotPreviewHtml}</div>
+                    ${iseg.bridgePlan?.foreshadowing ? `<div style="padding:6px 8px;border-radius:6px;background:rgba(139,92,246,0.16);border:1px solid rgba(139,92,246,0.38);font-size:11px;color:#e9d5ff;margin-bottom:5px;">🔗 伏笔与接缝：${escapeHtml(iseg.bridgePlan.foreshadowing)}</div>` : ""}
+                    <div class="muted-xs" style="text-align:center;">拍板后自动双轨写入「02_拆段大纲」与「03_分镜成品」，旧图随原段自动顺延不串位，并自动跳转至新第${insPos}段</div>
                   </div>`;
                 })()
               : view.deleteSegment?.targetSegNum
@@ -3991,7 +4028,18 @@ function renderCompareModal() {
         <div class="cmp-info-card">
           <div class="cmp-info-lbl">⚖️ 改前 vs 改后透明对照（${scopeTxt}）</div>
           ${
-            view.insertSegment?.shots?.length
+            view.scriptRewrite && (view.scriptRewrite.fullScriptMarkdown || view.scriptRewrite.scriptSections?.length)
+              ? (() => {
+                  const sr = view.scriptRewrite;
+                  const previewBody = sr.fullScriptMarkdown
+                    ? sr.fullScriptMarkdown
+                    : (sr.scriptSections || []).map((sec) => `${sec.heading || `### 第${sec.segNum}段`}\n${sec.body || ""}`).join("\n\n---\n\n");
+                  return `<div style="margin-bottom:8px;padding:7px 9px;border-radius:6px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.4);font-size:11.5px;color:#d1fae5;">
+                    📜 <strong>上游剧本重构稿（先定剧本，不往旧分镜硬焊补丁）</strong>
+                  </div>
+                  <div style="max-height:360px;overflow-y:auto;padding:8px 10px;border-radius:6px;background:rgba(255,255,255,0.04);border:1px solid var(--border);font-size:11.5px;color:#e5e7eb;white-space:pre-wrap;line-height:1.6;">${escapeHtml(previewBody)}</div>`;
+                })()
+              : view.insertSegment?.shots?.length
               ? (() => {
                   const iseg = view.insertSegment;
                   const insPos = String(Number(iseg.insertAtSegNum || 1)).padStart(2, "0");
@@ -6508,7 +6556,47 @@ function bindGlobalEvents() {
       segSt.invalidatedShots[k] = { at: new Date().toISOString(), reason: "已按AI方案拍板改写，旧图已撤下待重画" };
     };
 
-    // v2.4.4 ①: 整集插新段（加楔子 / 插中间过渡段 / 追加集尾）双轨落盘
+    // v2.4.6 ⓪: 大影响改动 → 上游剧本重构定稿落盘，自动切到「② 剧本分镜 → 📖 剧本」验收
+    const scriptRewriteSpec = activePlan?.scriptRewrite;
+    if (
+      scriptRewriteSpec &&
+      (scriptRewriteSpec.fullScriptMarkdown || scriptRewriteSpec.scriptSections?.length) &&
+      !ann.aiResponse?.scriptRewriteAppliedAt
+    ) {
+      try {
+        const sr = await reviewApi.applyScriptRewrite({
+          dramaId: state.currentDramaId,
+          docName: v?.docName || state.currentDocName,
+          annId: ann.id,
+          scriptRewrite: scriptRewriteSpec,
+        });
+        if (sr?.ok) {
+          const fresh = await reviewApi.loadDrama(state.currentDramaId);
+          if (fresh?.drama) state.drama = fresh.drama;
+          if (fresh?.draft) state.draft = fresh.draft;
+          $("compareAnnModal")?.classList.add("hidden");
+          state.sbViewMode = "script";
+          state.sbScope = "full";
+          switchPage("scriptboard");
+          renderAll();
+          window.DirectorChat?.render?.();
+          showToast(
+            sr.alreadyApplied
+              ? "✅ 该剧本重构方案此前已定稿写入"
+              : `📜 新版剧本已写入「${sr.scriptFileName || "02_拆段大纲"}」并切换至「剧本分镜」视图（受影响段已标待重排分镜）`
+          );
+          return;
+        } else {
+          showToast(`剧本重构落盘失败：${sr?.error || "未知错误"}`);
+          return;
+        }
+      } catch (err) {
+        showToast(`剧本重构落盘异常：${err?.message || err}`);
+        return;
+      }
+    }
+
+    // v2.4.4 ①: 整集插新段（加楔子 / 插中间过渡段 / 追加集尾）双轨落盘 + 自动跳转至新段
     const insSegSpec = activePlan?.insertSegment;
     if (insSegSpec?.shots?.length && !ann.aiResponse?.segOpAppliedAt) {
       try {
@@ -6524,6 +6612,12 @@ function bindGlobalEvents() {
           const fresh = await reviewApi.loadDrama(state.currentDramaId);
           if (fresh?.drama) state.drama = fresh.drama;
           if (fresh?.draft) state.draft = fresh.draft;
+          if (ir.insertedVideoId && (state.drama?.videos || []).some((x) => x.id === ir.insertedVideoId)) {
+            state.currentVideoId = ir.insertedVideoId;
+          } else {
+            const matchedNew = (getDocVideos() || []).find((x) => Number(x.segNum) === Number(ir.insertedSegNum));
+            if (matchedNew) state.currentVideoId = matchedNew.id;
+          }
           $("compareAnnModal")?.classList.add("hidden");
           renderAll();
           window.DirectorChat?.render?.();
@@ -6531,7 +6625,7 @@ function bindGlobalEvents() {
           showToast(
             ir.alreadyApplied
               ? "✅ 该插段方案此前已落盘，无需重复插入"
-              : `🟣 已插入新第${String(ir.insertedSegNum).padStart(2, "0")}段（本集现共 ${ir.totalSegments} 段，大纲+剧本+分镜已双轨同步！）${warnTxt}`
+              : `🟣 已插入并跳转至新第${String(ir.insertedSegNum).padStart(2, "0")}段（现共 ${ir.totalSegments} 段，旧图已顺延不串位！）${warnTxt}`
           );
           return;
         } else {
@@ -7050,6 +7144,15 @@ function saveRefRange() {
 
 window.showToast = showToast;
 window.switchPageTo = switchPage;
+window.getReviewStudioContext = () => ({
+  drama: state.drama,
+  currentDocName: state.currentDocName,
+  getDocVideos,
+  selectSegment,
+  switchPage,
+  showToast,
+  openAssetLightbox,
+});
 window.__REVIEW_BRIDGE__ = {
   state,
   getCurrentVideo,

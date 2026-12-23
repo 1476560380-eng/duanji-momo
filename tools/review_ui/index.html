@@ -3,16 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>导演审片台 v2.2.1 · 墨鱼丸伴生工作台</title>
-  <link rel="stylesheet" href="/styles.css?v=2.3.9" />
-  <link rel="stylesheet" href="/creation.css?v=2.3.9" />
-  <link rel="stylesheet" href="/framethrower_drawer.css?v=2.3.9" />
-  <link rel="stylesheet" href="/director_chat_panel.css?v=2.3.9" />
+  <title>导演审片台 v2.4.6 · 墨鱼丸伴生工作台</title>
+  <link rel="stylesheet" href="/styles.css?v=2.4.6" />
+  <link rel="stylesheet" href="/creation.css?v=2.4.6" />
+  <link rel="stylesheet" href="/framethrower_drawer.css?v=2.4.6" />
+  <link rel="stylesheet" href="/director_chat_panel.css?v=2.4.6" />
+  <link rel="stylesheet" href="/novel_studio.css?v=2.4.6" />
 </head>
 <body>
   <!-- 统一线性 SVG 图标库（1.7px 精细描边，Retina 锐利清晰，深色/简白双主题自动随文字变色） -->
   <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
     <defs>
+      <symbol id="ic-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h6"/></symbol>
       <symbol id="ic-film" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"/></symbol>
       <symbol id="ic-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
       <symbol id="ic-doc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></symbol>
@@ -469,6 +471,33 @@
               </div>
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- ========================================================== -->
+      <!-- 页签 0：小说原著总控台 (Novel Studio · 做分镜前的原著情报与对照) -->
+      <!-- ========================================================== -->
+      <section id="pageNovel" class="page-view hidden">
+        <div class="nv-toolbar">
+          <div class="seg-group">
+            <button id="nvViewOverviewBtn" class="seg-btn active" data-nvview="overview" title="先看全书一句话主线、世界观铁律、伏笔账本、章节改编脉络与原著人物档案">🗺️ 原著总览</button>
+            <button id="nvViewReaderBtn" class="seg-btn" data-nvview="reader" title="分章细读原著，支持角色视角高亮、⭐导演划重点与勾选章节直发AI写下一集">📖 原著正文</button>
+            <button id="nvViewCompareBtn" class="seg-btn" data-nvview="compare" title="左栏本集原著原文 × 右栏本集大纲剧本并排核对，附改编取舍速报与⭐必保检查">⚖️ 原著×剧本对照</button>
+          </div>
+          <div class="nv-search-wrap" title="全书毫秒级关键词检索（搜人名、道具、设定、台词）">
+            <input id="nvSearchInput" class="nv-search-input" placeholder="🔍 搜全书人名 / 设定 / 道具…" />
+            <button id="nvSearchBtn" type="button" class="btn btn-xs btn-ghost">搜</button>
+          </div>
+          <span id="nvMetaBadge" class="nv-meta-badge"></span>
+          <div class="spacer"></div>
+          <button id="nvGenDossierBtn" type="button" class="btn btn-xs btn-accent" title="一键直发 Antigravity Pro 补全/续写后续章节的原著情报卡（铁律/伏笔/人物/摘要）">✨ AI 补全情报卡</button>
+          <button id="nvUploadBtn" type="button" class="btn btn-xs btn-ghost" title="导入或更换当前项目的原著小说 (.txt / .md)">＋ 导入小说</button>
+          <input id="nvUploadInput" type="file" accept=".txt,.md,.markdown" hidden />
+          <button id="nvReindexBtn" type="button" class="btn btn-xs btn-ghost" title="重新扫描原著章节、剧集大纲与情报卡">🔄 刷新索引</button>
+        </div>
+        <div class="nv-body">
+          <div id="nvSearchPanel" class="nv-search-panel hidden"></div>
+          <div id="nvMainHost" style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;"></div>
         </div>
       </section>
 
@@ -1080,8 +1109,9 @@
     </aside>
   </div>
 
-  <!-- 底部精简 4 主线页签栏 (40px)：媒体弹药库 ｜ ① 创作(一审) → ② 剧本分镜 → ③ 精审(含二审双台对照) -->
+  <!-- 底部精简 5 主线页签栏 (40px)：小说原著 ｜ 媒体弹药库 ｜ ① 创作(一审) → ② 剧本分镜 → ③ 精审(含二审双台对照) -->
   <footer class="page-dock" role="tablist">
+    <button class="dock-tab" data-page="novel" title="第0步·小说原著总控台：原著总览、章节正文、角色追踪、⭐导演划重点与原著×剧本对照"><svg class="ic"><use href="#ic-book"/></svg><span>小说原著</span></button>
     <button class="dock-tab" data-page="media" title="全剧共享素材总仓：原著、原片、打斗技法库、资产定妆墙"><svg class="ic"><use href="#ic-folder"/></svg><span>媒体弹药库</span></button>
     <div style="width:1px;height:18px;background:var(--border);margin:0 4px;"></div>
     <button class="dock-tab" data-page="create" title="一审起点：路线1小说转 / 路线2原创 / 路线3漫剧短剧精改"><svg class="ic"><use href="#ic-sparkles"/></svg><span>① 创作 · 一审</span></button>
@@ -1659,11 +1689,12 @@
     </div>
   </div>
 
-  <script src="/app.js?v=2.3.9"></script>
-  <script src="/creation.js?v=2.3.9"></script>
-  <script src="/remix_v22.js?v=2.3.9"></script>
-  <script src="/dual_deck_v22.js?v=2.3.9"></script>
-  <script src="/framethrower_drawer.js?v=2.3.9"></script>
-  <script src="/director_chat_panel.js?v=2.3.9"></script>
+  <script src="/app.js?v=2.4.6"></script>
+  <script src="/creation.js?v=2.4.6"></script>
+  <script src="/remix_v22.js?v=2.4.6"></script>
+  <script src="/dual_deck_v22.js?v=2.4.6"></script>
+  <script src="/framethrower_drawer.js?v=2.4.6"></script>
+  <script src="/director_chat_panel.js?v=2.4.6"></script>
+  <script src="/novel_studio.js?v=2.4.6"></script>
 </body>
 </html>
