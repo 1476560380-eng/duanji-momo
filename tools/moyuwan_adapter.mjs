@@ -84,7 +84,7 @@ export function listDramas() {
 export function parseShotsFromContent(content) {
   if (!content || typeof content !== "string") return [];
   const shots = [];
-  const shotRe = /\[镜头\s*(\d+)\]\s*(\d+(?:\.\d+)?)s\s*\|\s*([^|\n]+?)(?:\s*\|\s*([^\n]+))?\n([\s\S]*?)(?=\n\[镜头\s*\d+\]|\n【负面提示】|\n```|$)/g;
+  const shotRe = /\[镜头\s*(\d+)\]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)\s*\|\s*([^|\n]+?)(?:\s*\|\s*([^\n]+))?\n([\s\S]*?)(?=\n\[镜头\s*\d+\]|\n【负面提示】|\n```|$)/gi;
   let cursor = 0;
   let m;
   while ((m = shotRe.exec(content)) !== null) {

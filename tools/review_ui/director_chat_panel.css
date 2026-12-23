@@ -456,3 +456,151 @@
   border-color: rgba(16, 185, 129, 0.72) !important;
   box-shadow: inset 3px 0 0 #10b981;
 }
+
+/* v2.4.4: 4 层级紧凑排布 + 整集动作下拉 + 单镜极简意图条 + 参考影片卡片 */
+.dc-scope-row {
+  flex-wrap: nowrap;
+}
+.dc-scope-btn {
+  flex: 1;
+  text-align: center;
+  padding: 4px 4px;
+  white-space: nowrap;
+}
+.dc-target-pill.is-insert {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.48);
+}
+.dc-target-pill.is-delete {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.48);
+}
+.dc-target-pill.is-ep-insert {
+  color: #ddd6fe;
+  background: rgba(139, 92, 246, 0.2);
+  border-color: rgba(139, 92, 246, 0.52);
+}
+.dc-target-pill.is-auto {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.42);
+}
+.dc-scope-btn[data-dcs="auto"].active {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  border-color: #f59e0b;
+  color: #111827;
+  font-weight: 700;
+}
+.dc-ep-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dc-ep-select {
+  width: 100%;
+  padding: 4px 7px;
+  font-size: 11px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong, #363c4c);
+  background: var(--bg-surface, #1a1d24);
+  color: var(--text, #e8ebf2);
+  outline: none;
+  cursor: pointer;
+}
+.dc-ep-select:focus {
+  border-color: var(--accent, #4f7cff);
+}
+.dc-intent-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.dc-intent-btn {
+  flex: 1;
+  padding: 2px 4px;
+  font-size: 10.5px;
+  border-radius: 4px;
+  border: 1px solid var(--border, #252934);
+  background: var(--bg-surface, #1a1d24);
+  color: var(--text-dim, #9aa2b4);
+  cursor: pointer;
+  white-space: nowrap;
+  text-align: center;
+  transition: all 0.12s ease;
+}
+.dc-intent-btn:hover {
+  border-color: var(--accent, #4f7cff);
+  color: var(--text-strong, #fff);
+}
+.dc-intent-btn.active {
+  background: rgba(79, 124, 255, 0.22);
+  border-color: var(--accent, #4f7cff);
+  color: #dbeafe;
+  font-weight: 600;
+}
+.dc-intent-btn.active[data-dc-intent="insert_before"],
+.dc-intent-btn.active[data-dc-intent="insert_after"] {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(16, 185, 129, 0.65);
+  color: #6ee7b7;
+}
+.dc-intent-btn.active[data-dc-intent="delete_shot"] {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #fca5a5;
+}
+.dc-input-btn-sub {
+  display: flex;
+  gap: 4px;
+}
+.dc-attach-btn {
+  padding: 3px 6px !important;
+  min-width: 26px;
+}
+.dc-video-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.dc-video-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 22px;
+  border-radius: 3px;
+  background: rgba(139, 92, 246, 0.25);
+  border: 1px solid rgba(139, 92, 246, 0.5);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.dc-video-preview-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(0, 0, 0, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.dc-video-preview-box {
+  background: #141720;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  padding: 10px;
+  max-width: 720px;
+  width: 92vw;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dc-video-preview-box video {
+  width: 100%;
+  max-height: 68vh;
+  border-radius: 6px;
+  background: #000;
+}

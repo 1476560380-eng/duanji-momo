@@ -9,12 +9,15 @@
   const BORROW_OPTS = ["📐 构图机位", "💡 光影色板", "⚡ 动作节奏"];
 
   const dc = {
-    scopeMode: "shots", // segment | shots | io | cover
+    scopeMode: "auto", // auto | episode | segment | shots | io
+    episodeAction: "review_all", // review_all | insert_before_1 | insert_after_N | append_end | delete_current | cover
+    shotIntent: "edit_split", // edit_split | insert_before | insert_after | delete_shot
     selectedShots: new Set(),
     manualShotPick: false,
     viewFilter: "seg", // seg | all
-    pendingRef: null, // { source, id, library, title, year, localThumbUrl, localThumbAbsPath, localDepthUrl, localDepthAbsPath, palette, craftTags, description, sequenceThumbs, localRunUrl, subjects:Set, borrows:Set, action:'script'|'preview', lockAsset:true, lockTrans:true, expanded:false }
+    pendingRef: null, // image or video ref
     autoSendVoice: true,
+    wantTwoVariants: false,
     recording: false,
     recognition: null,
     legacyOpen: false,
@@ -111,24 +114,113 @@
     }
   }
 
+  function parseEpisodeActionMeta() {
+    const b = bridge();
+    const { v } = getActiveVideoAndShots();
+    const docVids = b?.getDocVideos?.() || [];
+    const totalSegs = docVids.length || 1;
+    const curSegNum = Number(v?.segNum || 1);
+    const val = dc.episodeAction || "review_all";
+    if (val === "insert_before_1") {
+      return {
+        episodeAction: "insert_segment",
+        insertAtSegNum: 1,
+        targetSegNum: null,
+        label: "🎬 整集 · ➕ 插在第01段前（加楔子/新开头）",
+        pillTone: "is-ep-insert",
+      };
+    }
+    const mAfter = val.match(/^insert_after_(\d+)$/);
+    if (mAfter) {
+      const afterN = Number(mAfter[1]);
+      const insAt = afterN + 1;
+      return {
+        episodeAction: "insert_segment",
+        insertAtSegNum: insAt,
+        targetSegNum: null,
+        label: `🎬 整集 · ➕ 插在第${String(afterN).padStart(2, "0")}段后（新第${String(insAt).padStart(2, "0")}段）`,
+        pillTone: "is-ep-insert",
+      };
+    }
+    if (val === "append_end") {
+      const insAt = totalSegs + 1;
+      return {
+        episodeAction: "insert_segment",
+        insertAtSegNum: insAt,
+        targetSegNum: null,
+        label: `🎬 整集 · ➕ 追加到集尾（新第${String(insAt).padStart(2, "0")}段）`,
+        pillTone: "is-ep-insert",
+      };
+    }
+    if (val === "delete_current") {
+      return {
+        episodeAction: "delete_segment",
+        insertAtSegNum: null,
+        targetSegNum: curSegNum,
+        label: `🎬 整集 · 🗑️ 删除第${String(curSegNum).padStart(2, "0")}段`,
+        pillTone: "is-delete",
+      };
+    }
+    if (val === "cover") {
+      return {
+        episodeAction: "cover",
+        insertAtSegNum: null,
+        targetSegNum: null,
+        label: "🖼️ 整集 · 封面 / 新建资产母图",
+        pillTone: "",
+      };
+    }
+    return {
+      episodeAction: "review_all",
+      insertAtSegNum: null,
+      targetSegNum: null,
+      label: "🎬 整集 · 🌐 全局审校（不插段）",
+      pillTone: "",
+    };
+  }
+
   function buildTargetDescriptor() {
     const b = bridge();
     const { v, shots } = getActiveVideoAndShots();
     const segTitle = v?.title || "当前段";
-    if (dc.scopeMode === "cover") {
+    if (dc.scopeMode === "auto") {
       return {
-        label: `🖼️ 封面 / 新建资产母图`,
+        label: `✨ 自由直说 · 说完由 AI 自主定位与判断（当前浏览：${segTitle}）`,
+        pillTone: "is-auto",
         shotNo: null,
         shotNos: [],
         ioRange: null,
+        shotIntent: "edit_split",
+        episodeAction: null,
+        insertAtSegNum: null,
+        targetSegNum: null,
+      };
+    }
+    if (dc.scopeMode === "episode") {
+      const epMeta = parseEpisodeActionMeta();
+      return {
+        label: epMeta.label,
+        pillTone: epMeta.pillTone,
+        shotNo: null,
+        shotNos: [],
+        ioRange: null,
+        shotIntent: "edit_split",
+        episodeAction: epMeta.episodeAction,
+        insertAtSegNum: epMeta.insertAtSegNum,
+        targetSegNum: epMeta.targetSegNum,
       };
     }
     if (dc.scopeMode === "segment") {
       return {
         label: `📦 ${segTitle} · 整段`,
+        pillTone: "",
         shotNo: null,
         shotNos: shots.map((s) => Number(s.shotNo)),
         ioRange: null,
+        shotIntent: "edit_split",
+        episodeAction: null,
+        insertAtSegNum: null,
+        targetSegNum: null,
       };
     }
     if (dc.scopeMode === "io") {
@@ -144,50 +236,124 @@
           : "";
         return {
           label: `✂️ ${segTitle} · ${b.fmtSec(a)}~${b.fmtSec(c)}${covTxt ? ` (${covTxt})` : ""}`,
+          pillTone: "",
           shotNo: covered[0] || null,
           shotNos: covered,
           ioRange: { inSec: a, outSec: c },
+          shotIntent: "edit_split",
+          episodeAction: null,
+          insertAtSegNum: null,
+          targetSegNum: null,
         };
       }
       return {
         label: `✂️ ${segTitle} · 请按 I 设起点、O/Q 设终点`,
+        pillTone: "",
         shotNo: null,
         shotNos: [],
         ioRange: null,
+        shotIntent: "edit_split",
+        episodeAction: null,
+        insertAtSegNum: null,
+        targetSegNum: null,
       };
     }
     const arr = [...dc.selectedShots].sort((a, z) => a - z);
     if (!arr.length && shots.length) arr.push(Number(shots[0].shotNo));
+    // 多选时自动收起模糊的前插/后插
+    const effectiveIntent =
+      arr.length > 1 && (dc.shotIntent === "insert_before" || dc.shotIntent === "insert_after")
+        ? "edit_split"
+        : dc.shotIntent || "edit_split";
+    const shotStr = arr.map((n) => `镜${n}`).join("+");
+    let intentSuffix = "";
+    let pillTone = "";
+    if (effectiveIntent === "insert_before") {
+      intentSuffix = " · +前插新镜";
+      pillTone = "is-insert";
+    } else if (effectiveIntent === "insert_after") {
+      intentSuffix = " · +后插新镜";
+      pillTone = "is-insert";
+    } else if (effectiveIntent === "delete_shot") {
+      intentSuffix = " · 🗑️删除";
+      pillTone = "is-delete";
+    }
     return {
-      label: `🎯 ${segTitle} · ${arr.map((n) => `镜${n}`).join("+")}`,
+      label: `🎯 ${segTitle} · ${shotStr}${intentSuffix}`,
+      pillTone,
       shotNo: arr[0] || null,
       shotNos: arr,
       ioRange: null,
+      shotIntent: effectiveIntent,
+      episodeAction: null,
+      insertAtSegNum: null,
+      targetSegNum: null,
     };
+  }
+
+  function openVideoPreviewModal(videoUrl, title = "参考影片预览") {
+    if (!videoUrl) return;
+    const prev = document.getElementById("dcVideoPreviewModal");
+    if (prev) prev.remove();
+    const wrap = document.createElement("div");
+    wrap.id = "dcVideoPreviewModal";
+    wrap.className = "dc-video-preview-modal";
+    wrap.innerHTML = `
+      <div class="dc-video-preview-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:600;color:#e8ebf2;">
+          <span>🎬 ${esc(title)}</span>
+          <button type="button" class="btn btn-xs btn-ghost" id="dcCloseVidPreviewBtn">✕ 关闭</button>
+        </div>
+        <video src="${esc(withWs(videoUrl))}" controls autoplay playsinline></video>
+      </div>
+    `;
+    wrap.addEventListener("click", (e) => {
+      if (e.target === wrap) wrap.remove();
+    });
+    wrap.querySelector("#dcCloseVidPreviewBtn")?.addEventListener("click", () => wrap.remove());
+    document.body.appendChild(wrap);
+  }
+
+  function isVideoFile(file) {
+    if (!file) return false;
+    return file.type?.startsWith("video/") || /\.(mp4|mov|webm|m4v|mkv)$/i.test(file.name || "");
+  }
+
+  function isImageFile(file) {
+    if (!file) return false;
+    return file.type?.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name || "");
   }
 
   function createSmartRefState(rawRef) {
     const { v, shots } = getActiveVideoAndShots();
     const subjects = extractSubjectCandidates(v, shots);
+    const isVid = rawRef.kind === "video" || /\.(mp4|mov|webm|m4v)$/i.test(rawRef.localVideoAbsPath || rawRef.title || "");
     const isAnimSeq = Boolean(rawRef.isSequence || rawRef.library === "animation" || (rawRef.sequenceThumbs || []).length);
     const isDepth = Boolean(rawRef.localDepthUrl);
-    const defaultBorrows = isAnimSeq
+    const defaultBorrows = isVid || isAnimSeq
       ? ["⚡ 动作节奏"]
       : isDepth
       ? ["📐 构图机位"]
       : ["📐 构图机位", "💡 光影色板"];
     const defaultSubs = subjects.length >= 2 ? [subjects[0], subjects[subjects.length - 2]] : [subjects[0]];
+    const isCoverMode = dc.scopeMode === "episode" && dc.episodeAction === "cover";
     return {
+      kind: isVid ? "video" : "image",
       source: rawRef.source || "framethrower",
       id: String(rawRef.id || `ref_${Date.now()}`),
-      library: rawRef.library || "film",
-      title: rawRef.title || rawRef.name || "参考画面",
+      library: rawRef.library || (isVid ? "local-video" : "film"),
+      title: rawRef.title || rawRef.name || (isVid ? "参考影片" : "参考画面"),
       year: rawRef.year || "",
       description: rawRef.description || "",
       palette: Array.isArray(rawRef.palette) ? rawRef.palette : [],
       craftTags: Array.isArray(rawRef.craftTags) ? rawRef.craftTags : [],
-      localThumbUrl: rawRef.localThumbUrl || rawRef.url || "",
-      localThumbAbsPath: rawRef.localThumbAbsPath || rawRef.absPath || "",
+      localThumbUrl: rawRef.posterUrl || rawRef.localThumbUrl || (isVid ? "" : rawRef.url || ""),
+      localThumbAbsPath: rawRef.localThumbAbsPath || (isVid ? rawRef.posterAbsPath || "" : rawRef.absPath || ""),
+      localVideoUrl: rawRef.localVideoUrl || (isVid ? rawRef.url || "" : ""),
+      localVideoAbsPath: rawRef.localVideoAbsPath || (isVid ? rawRef.absPath || "" : ""),
+      posterUrl: rawRef.posterUrl || "",
+      posterAbsPath: rawRef.posterAbsPath || "",
+      durationSec: rawRef.durationSec ?? null,
       localDepthUrl: rawRef.localDepthUrl || "",
       localDepthAbsPath: rawRef.localDepthAbsPath || "",
       sequenceThumbs: Array.isArray(rawRef.sequenceThumbs) ? rawRef.sequenceThumbs : [],
@@ -195,7 +361,7 @@
       subjects: new Set(defaultSubs),
       borrows: new Set(defaultBorrows),
       action: "script", // script | preview
-      lockAsset: dc.scopeMode !== "cover",
+      lockAsset: !isCoverMode,
       lockTrans: dc.scopeMode === "shots" || dc.scopeMode === "io",
       expanded: false,
     };
@@ -204,6 +370,7 @@
   function serializeRefForAnnotation(r) {
     if (!r) return null;
     return {
+      kind: r.kind || "image",
       source: r.source,
       id: r.id,
       library: r.library,
@@ -214,6 +381,11 @@
       craftTags: r.craftTags,
       localThumbUrl: r.localThumbUrl,
       localThumbAbsPath: r.localThumbAbsPath,
+      localVideoUrl: r.localVideoUrl || "",
+      localVideoAbsPath: r.localVideoAbsPath || "",
+      posterUrl: r.posterUrl || "",
+      posterAbsPath: r.posterAbsPath || "",
+      durationSec: r.durationSec ?? null,
       localDepthUrl: r.localDepthUrl,
       localDepthAbsPath: r.localDepthAbsPath,
       sequenceThumbs: r.sequenceThumbs,
@@ -221,21 +393,44 @@
       subjects: [...r.subjects],
       borrows: [...r.borrows],
       action: r.action,
-      actionLabel: r.action === "preview" ? "带我方资产出预览图" : "改写分镜/视频提示词",
+      actionLabel: r.kind === "video" ? "按参考影片节奏/镜头感调整" : r.action === "preview" ? "带我方资产出预览图" : "改写分镜/视频提示词",
       lockAsset: Boolean(r.lockAsset),
       lockTrans: Boolean(r.lockTrans),
     };
   }
 
-  async function uploadDroppedLocalImage(file) {
-    const resp = await fetch(withWs(`/api/upload/reference?filename=${encodeURIComponent(file.name || "ref.png")}`), {
+  async function uploadDroppedLocalFile(file) {
+    const isVid = isVideoFile(file);
+    if (isVid && file.size > 50 * 1024 * 1024) {
+      throw new Error("参考影片超过 50MB，建议剪成 60 秒内小片段再拖入（AI 看节奏更快更准）");
+    }
+    const resp = await fetch(withWs(`/api/upload/reference?filename=${encodeURIComponent(file.name || (isVid ? "ref.mp4" : "ref.png"))}`), {
       method: "POST",
       headers: { "Content-Type": file.type || "application/octet-stream" },
       body: file,
     });
     const data = await resp.json();
-    if (!data?.ok || !data?.ref) throw new Error(data?.error || "上传图片失败");
+    if (!data?.ok || !data?.ref) throw new Error(data?.error || "上传失败");
+    if (data.ref.kind === "video" || isVid) {
+      return {
+        kind: "video",
+        source: "local-video",
+        id: data.ref.id,
+        library: "local-video",
+        title: data.ref.name || file.name,
+        localVideoUrl: data.ref.url,
+        localVideoAbsPath: data.ref.absPath,
+        posterUrl: data.ref.posterUrl || "",
+        posterAbsPath: data.ref.posterAbsPath || "",
+        localThumbUrl: data.ref.posterUrl || "",
+        localThumbAbsPath: data.ref.absPath,
+        durationSec: data.ref.durationSec ?? null,
+        palette: [],
+        craftTags: ["本地拖入参考影片"],
+      };
+    }
     return {
+      kind: "image",
       source: "local-upload",
       id: data.ref.id,
       library: "local",
@@ -251,7 +446,12 @@
     if (!rawRef) return;
     dc.pendingRef = createSmartRefState(rawRef);
     render();
-    toast(`📌 已挂入「${dc.pendingRef.title}」（已自动预选防穿帮胶囊，可直接发送或点「微调」）`);
+    if (dc.pendingRef.kind === "video") {
+      const dTxt = dc.pendingRef.durationSec ? `（${dc.pendingRef.durationSec}s）` : "";
+      toast(`🎬 已挂入参考影片「${dc.pendingRef.title}」${dTxt}，直接按 🎤 口述你想学什么效果即可`);
+    } else {
+      toast(`📌 已挂入「${dc.pendingRef.title}」（已自动预选防穿帮胶囊，可直接发送或点「微调」）`);
+    }
     document.getElementById("dcInput")?.focus();
   }
 
@@ -314,16 +514,28 @@
     }
 
     const target = buildTargetDescriptor();
-    const effShot = shots.find((s) => Number(s.shotNo) === Number(target.shotNo)) || shots[b.state.reelShotIdx] || null;
+    const curPlayShot = shots[b.state.reelShotIdx] || null;
+    const effShot =
+      dc.scopeMode === "auto"
+        ? null
+        : shots.find((s) => Number(s.shotNo) === Number(target.shotNo)) || curPlayShot || null;
     const serializedRef = serializeRefForAnnotation(dc.pendingRef);
 
     const ann = {
       id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       videoId: v.id,
       track: "导演口述",
-      scriptScope: "allow_micro_script",
+      scriptScope: dc.scopeMode === "episode" || dc.scopeMode === "auto" ? "allow_micro_script" : "allow_micro_script",
       scopeMode: dc.scopeMode,
-      targetLabel: target.label,
+      passiveContext:
+        dc.scopeMode === "auto"
+          ? { segNum: v.segNum || null, segTitle: v.title || "", playheadShotNo: curPlayShot?.shotNo || null }
+          : null,
+      shotIntent: target.shotIntent || "edit_split",
+      episodeAction: target.episodeAction || null,
+      insertAtSegNum: target.insertAtSegNum ?? null,
+      targetSegNum: target.targetSegNum ?? null,
+      targetLabel: dc.scopeMode === "auto" ? "✨ 导演直说（AI 自主定位）" : target.label,
       shotNo: target.shotNo,
       shotNos: target.shotNos,
       ioRange: target.ioRange,
@@ -337,7 +549,7 @@
       saveToTaste: false,
       mode: b.state.stageMode || "reel",
       tags: serializedRef ? [...(serializedRef.borrows || []), ...(serializedRef.subjects || [])] : [],
-      note: text || (serializedRef ? `请按「${serializedRef.title}」的预设参考要求调整` : "见画笔涂鸦标注"),
+      note: text || (serializedRef ? `请按「${serializedRef.title}」的参考效果调整` : "见画笔涂鸦标注"),
       attachedRef: serializedRef,
       targetDialogue: effShot?.dialogue || null,
       assetName: null,
@@ -357,6 +569,11 @@
     if (input) input.value = "";
     dc.pendingRef = null;
     dc.wantTwoVariants = false;
+    // 防呆自动复位：发完即自动回到最安全的默认意图，防止下次口述误删/误插！
+    dc.shotIntent = "edit_split";
+    if (dc.scopeMode === "episode" && dc.episodeAction !== "review_all") {
+      dc.episodeAction = "review_all";
+    }
     const twoChk = document.getElementById("dcWantTwoChk");
     if (twoChk) twoChk.checked = false;
     b.state.pendingFrame = null;
@@ -408,7 +625,11 @@
     let finalText = "";
 
     renderMicState();
-    toast(`🎤 已自动暂停并锁定「${buildTargetDescriptor().label}」，请直接口述…`);
+    toast(
+      dc.scopeMode === "auto"
+        ? "🎤 请直接口述你的想法（无需选镜，AI 会自动定位段落并顺手检查前后衔接）…"
+        : `🎤 已自动暂停并锁定「${buildTargetDescriptor().label}」，请直接口述…`
+    );
 
     rec.onresult = (e) => {
       let interim = "";
@@ -477,13 +698,23 @@
     chatRoot.innerHTML = `
       <div class="dc-scope-bar">
         <div class="dc-scope-row">
-          <button class="dc-scope-btn" data-dcs="segment" title="针对当前整段修改">📦 整段</button>
-          <button class="dc-scope-btn active" data-dcs="shots" title="点选本段单个或多个镜头">🎞️ 选镜头</button>
-          <button class="dc-scope-btn" data-dcs="io" title="读取时间线 I 起点 ~ O/Q 终点区间">✂️ I/O划段</button>
-          <button class="dc-scope-btn" data-dcs="cover" title="封面海报或新建资产母图（不锁原资产）">🖼️ 封面</button>
+          <button class="dc-scope-btn active" data-dcs="auto" title="默认模式：不用选镜也不用管焦点，看完直接口述，AI 自己定位段落/决定增镜或插段并顺手接好前后戏">✨直说</button>
+          <button class="dc-scope-btn" data-dcs="episode" title="手动指定整集操作：加楔子/插新段/删段/全局审校/封面">整集</button>
+          <button class="dc-scope-btn" data-dcs="segment" title="手动锁定当前整段修改">整段</button>
+          <button class="dc-scope-btn" data-dcs="shots" title="手动点选特定镜头，支持精确前插/后插/删">选镜</button>
+          <button class="dc-scope-btn" data-dcs="io" title="读取时间线 I 起点 ~ O/Q 终点区间">划段</button>
         </div>
-        <div id="dcTargetPill" class="dc-target-pill">🎯 当前段 · 镜1</div>
+        <div id="dcTargetPill" class="dc-target-pill is-auto">✨ 自由直说 · 说完由 AI 自主定位与判断</div>
+        <div id="dcEpisodeBar" class="dc-ep-bar hidden">
+          <select id="dcEpisodeSelect" class="dc-ep-select" title="选择整集动作或插入新段位置"></select>
+        </div>
         <div id="dcShotPills" class="dc-shot-pills"></div>
+        <div id="dcIntentRow" class="dc-intent-row">
+          <button class="dc-intent-btn active" data-dc-intent="edit_split" title="修改或拆镜（默认最安全）">✏️ 改/拆</button>
+          <button class="dc-intent-btn" data-dc-intent="insert_before" title="在当前选中镜头之前插入新镜头">+前插</button>
+          <button class="dc-intent-btn" data-dc-intent="insert_after" title="在当前选中镜头之后插入新镜头">+后插</button>
+          <button class="dc-intent-btn" data-dc-intent="delete_shot" title="删除当前选中镜头并衔接前后镜">🗑️ 删</button>
+        </div>
         <div id="dcIoBar" class="dc-io-pill-bar hidden">
           <span id="dcIoText">尚未划段：在时间线按 I 设起点，按 O 或 Q 设终点</span>
           <button id="dcJumpIoBtn" class="btn btn-xs btn-ghost" style="padding:1px 6px;">用当前区间</button>
@@ -505,10 +736,14 @@
 
       <div class="dc-composer">
         <div id="dcRefCompact" class="dc-ref-compact hidden"></div>
+        <input id="dcFileInput" type="file" accept="image/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v" hidden />
         <div class="dc-input-row">
-          <textarea id="dcInput" class="dc-textarea" rows="2" placeholder="直接口述或打字说这里怎么改（可从左侧参考库或桌面直接拖图进来）…"></textarea>
+          <textarea id="dcInput" class="dc-textarea" rows="2" placeholder="直接口述或打字说怎么改（可拖入参考图或参考影片 .mp4/.mov）…"></textarea>
           <div class="dc-input-btns">
-            <button id="dcMicBtn" class="btn btn-xs btn-ghost dc-mic-btn" title="点击口述（自动暂停播片并锁定当前镜；快捷键 V）">🎤 口述</button>
+            <div class="dc-input-btn-sub">
+              <button id="dcAttachBtn" class="btn btn-xs btn-ghost dc-attach-btn" title="点选本地参考影片(.mp4/.mov)或参考图">📎</button>
+              <button id="dcMicBtn" class="btn btn-xs btn-ghost dc-mic-btn" title="点击口述（自动暂停播片并锁定当前镜；快捷键 V）">🎤 口述</button>
+            </div>
             <button id="dcSendBtn" class="btn btn-xs btn-primary" title="Enter 发送到待改流（Shift+Enter 换行）">发送 ↵</button>
           </div>
         </div>
@@ -519,7 +754,7 @@
           <label class="micro-chk" title="开启后本条修改要求 AI 提供 A/B 两套实质不同的满血方案供 PK 挑选（默认关闭，不稀释常规小修质量）">
             <input id="dcWantTwoChk" type="checkbox" /> 🔀 出2版PK
           </label>
-          <button id="dcLegacyToggleBtn" class="dc-legacy-toggle">⚙️ 旧版单镜表单</button>
+          <button id="dcLegacyToggleBtn" class="dc-legacy-toggle">⚙️ 旧版表单</button>
         </div>
       </div>
     `;
@@ -540,11 +775,50 @@
         dc.scopeMode = btn.dataset.dcs;
         if (dc.scopeMode === "shots") syncFollowPlayhead(false);
         if (dc.pendingRef) {
-          dc.pendingRef.lockAsset = dc.scopeMode !== "cover";
+          dc.pendingRef.lockAsset = !(dc.scopeMode === "episode" && dc.episodeAction === "cover");
           dc.pendingRef.lockTrans = dc.scopeMode === "shots" || dc.scopeMode === "io";
         }
         render();
       });
+    });
+
+    chatRoot.querySelector("#dcEpisodeSelect")?.addEventListener("change", (e) => {
+      dc.episodeAction = e.target.value || "review_all";
+      if (dc.pendingRef) {
+        dc.pendingRef.lockAsset = dc.episodeAction !== "cover";
+      }
+      render();
+    });
+
+    chatRoot.querySelectorAll("[data-dc-intent]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        dc.shotIntent = btn.dataset.dcIntent || "edit_split";
+        render();
+        document.getElementById("dcInput")?.focus();
+      });
+    });
+
+    const handleLocalPickedOrDroppedFile = async (file) => {
+      if (!file) return;
+      if (!isImageFile(file) && !isVideoFile(file)) {
+        toast("仅支持图片（png/jpg/webp）或参考影片（mp4/mov/webm）");
+        return;
+      }
+      try {
+        toast(isVideoFile(file) ? "⏳ 正在载入参考影片并提取首帧…" : "⏳ 正在上传拖入的参考图…");
+        const ref = await uploadDroppedLocalFile(file);
+        attachReference(ref);
+      } catch (err) {
+        toast((isVideoFile(file) ? "影片载入失败：" : "图片上传失败：") + (err?.message || err));
+      }
+    };
+
+    const fileInputEl = chatRoot.querySelector("#dcFileInput");
+    chatRoot.querySelector("#dcAttachBtn")?.addEventListener("click", () => fileInputEl?.click());
+    fileInputEl?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (f) await handleLocalPickedOrDroppedFile(f);
     });
 
     chatRoot.querySelectorAll("[data-dcv]").forEach((btn) => {
@@ -624,15 +898,9 @@
           return;
         } catch {}
       }
-      const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith("image/"));
+      const file = [...(e.dataTransfer?.files || [])].find((f) => isImageFile(f) || isVideoFile(f));
       if (file) {
-        try {
-          toast("⏳ 正在上传拖入的参考图…");
-          const ref = await uploadDroppedLocalImage(file);
-          attachReference(ref);
-        } catch (err) {
-          toast("图片上传失败：" + (err?.message || err));
-        }
+        await handleLocalPickedOrDroppedFile(file);
       }
     });
 
@@ -659,18 +927,28 @@
     }
     const { v, shots } = getActiveVideoAndShots();
     const subjectOpts = extractSubjectCandidates(v, shots);
-    const thumb = withWs(r.localThumbUrl) || "";
-    const summaryText = `📌 ${r.title} · 用在:${[...r.subjects].join("+")} · 借:${[...r.borrows].map((x) => x.replace(/^[^\s]+\s*/, "")).join("+")} · ${r.lockAsset ? "🛡️防穿帮" : "新建模式"}`;
+    const isVid = r.kind === "video";
+    const thumb = withWs(r.posterUrl || r.localThumbUrl) || "";
+    const durTag = r.durationSec ? ` · ${r.durationSec}s` : "";
+    const summaryText = isVid
+      ? `🎬 ${r.title}${durTag}（点击预览 · 直接口述想学什么）`
+      : `📌 ${r.title} · 用在:${[...r.subjects].join("+")} · 借:${[...r.borrows].map((x) => x.replace(/^[^\s]+\s*/, "")).join("+")} · ${r.lockAsset ? "🛡️防穿帮" : "新建模式"}`;
 
     box.classList.remove("hidden");
     box.innerHTML = `
       <div class="dc-ref-compact-top">
-        ${thumb ? `<img src="${esc(thumb)}" alt="" />` : ""}
-        <div class="dc-ref-summary" title="${esc(summaryText)}">${esc(summaryText)}</div>
-        <button id="dcTogglePillsBtn" class="btn btn-xs btn-ghost" style="padding:1px 6px;">${r.expanded ? "▴ 收起" : "▾ 微调"}</button>
-        <button id="dcClearRefBtn" class="btn btn-xs btn-ghost" style="padding:1px 5px;" title="移除参考图">✕</button>
+        ${
+          thumb
+            ? `<img src="${esc(thumb)}" alt="" class="${isVid ? "dc-vid-preview-trigger" : ""}" style="${isVid ? "cursor:pointer;" : ""}" title="${isVid ? "点击预览参考影片" : ""}" />`
+            : isVid
+            ? `<span class="dc-video-badge dc-vid-preview-trigger" title="点击预览参考影片">🎬</span>`
+            : ""
+        }
+        <div class="dc-ref-summary ${isVid ? "dc-vid-preview-trigger" : ""}" style="${isVid ? "cursor:pointer;" : ""}" title="${esc(summaryText)}">${esc(summaryText)}</div>
+        ${isVid ? "" : `<button id="dcTogglePillsBtn" class="btn btn-xs btn-ghost" style="padding:1px 6px;">${r.expanded ? "▴ 收起" : "▾ 微调"}</button>`}
+        <button id="dcClearRefBtn" class="btn btn-xs btn-ghost" style="padding:1px 5px;" title="移除参考">✕</button>
       </div>
-      <div class="dc-ref-pills-panel ${r.expanded ? "" : "hidden"}">
+      <div class="dc-ref-pills-panel ${!isVid && r.expanded ? "" : "hidden"}">
         <div class="dc-pill-row">
           <span class="dc-pill-label">用在谁：</span>
           ${subjectOpts
@@ -700,6 +978,11 @@
       </div>
     `;
 
+    box.querySelectorAll(".dc-vid-preview-trigger").forEach((el) => {
+      el.addEventListener("click", () => {
+        if (r.localVideoUrl) openVideoPreviewModal(r.localVideoUrl, r.title);
+      });
+    });
     box.querySelector("#dcTogglePillsBtn")?.addEventListener("click", () => {
       r.expanded = !r.expanded;
       renderCompactRefCard();
@@ -754,13 +1037,47 @@
 
     const target = buildTargetDescriptor();
     const pillEl = document.getElementById("dcTargetPill");
-    if (pillEl) pillEl.textContent = target.label;
+    if (pillEl) {
+      pillEl.textContent = target.label;
+      pillEl.className = `dc-target-pill${target.pillTone ? ` ${target.pillTone}` : ""}`;
+    }
 
-    // 2. 镜头胶囊条（支持多选 + 标出已挂参考图的镜头）
+    // 1.5 整集动作下拉条（仅在 🎬 整集 模式显示）
+    const epBar = document.getElementById("dcEpisodeBar");
+    const epSel = document.getElementById("dcEpisodeSelect");
+    const docVids = b.getDocVideos?.() || [];
+    if (epBar && epSel) {
+      epBar.classList.toggle("hidden", dc.scopeMode !== "episode");
+      if (dc.scopeMode === "episode") {
+        const pad2 = (n) => String(n).padStart(2, "0");
+        const curSegN = Number(v?.segNum || 1);
+        const opts = [
+          { val: "review_all", label: "🌐 整集审校（不插段，统调节奏/查伏笔）" },
+          { val: "insert_before_1", label: "➕ 插在第01段前（加楔子 / 新开头）" },
+          ...docVids.slice(0, Math.max(0, docVids.length - 1)).map((seg) => {
+            const n = Number(seg.segNum || 1);
+            return {
+              val: `insert_after_${n}`,
+              label: `➕ 插在第${pad2(n)}段后（变成新第${pad2(n + 1)}段）`,
+            };
+          }),
+          { val: "append_end", label: `➕ 追加到本集末尾（新第${pad2((docVids.length || 1) + 1)}段）` },
+          { val: "delete_current", label: `🗑️ 删除当前段（第${pad2(curSegN)}段）` },
+          { val: "cover", label: "🖼️ 生成本集封面 / 新建资产母图" },
+        ];
+        if (!opts.some((o) => o.val === dc.episodeAction)) dc.episodeAction = "review_all";
+        epSel.innerHTML = opts
+          .map((o) => `<option value="${esc(o.val)}"${o.val === dc.episodeAction ? " selected" : ""}>${esc(o.label)}</option>`)
+          .join("");
+      }
+    }
+
+    // 2. 镜头胶囊条（支持多选 + 标出已挂参考图的镜头）+ 单镜迷你意图条
     const shotPillsEl = document.getElementById("dcShotPills");
-    const docVidSet = new Set((b.getDocVideos?.() || []).map((x) => x.id));
+    const intentRowEl = document.getElementById("dcIntentRow");
+    const docVidSet = new Set(docVids.map((x) => x.id));
     const allAnns = (b.state.draft.annotations || []).filter((a) => !docVidSet.size || docVidSet.has(a.videoId));
-    const segAnns = v ? allAnns.filter((a) => a.videoId === v.id) : [];
+    const segAnns = v ? allAnns.filter((a) => a.videoId === v.id || a.scopeMode === "episode" || a.scopeMode === "auto") : allAnns;
     const isPending = (a) =>
       b.isAnnotationPendingForAi
         ? b.isAnnotationPendingForAi(a)
@@ -795,6 +1112,19 @@
           if (idx >= 0) b.jumpToShotIndex?.(idx);
           render();
         });
+      });
+    }
+    if (intentRowEl) {
+      intentRowEl.classList.toggle("hidden", dc.scopeMode !== "shots");
+      const multiSelected = dc.selectedShots.size > 1;
+      if (multiSelected && (dc.shotIntent === "insert_before" || dc.shotIntent === "insert_after")) {
+        dc.shotIntent = "edit_split";
+      }
+      intentRowEl.querySelectorAll("[data-dc-intent]").forEach((btn) => {
+        const k = btn.dataset.dcIntent;
+        const hideForMulti = multiSelected && (k === "insert_before" || k === "insert_after");
+        btn.classList.toggle("hidden", hideForMulti);
+        btn.classList.toggle("active", k === dc.shotIntent);
       });
     }
 
@@ -834,10 +1164,10 @@
     if (stream) {
       if (!visibleList.length) {
         stream.innerHTML = `<div class="dc-empty">
-          <strong>逐段口述改稿 · 像聊天一样直接说</strong><br/>
-          ① 上方锁定范围（整段 / 选镜头 / I-O 划段）<br/>
-          ② 点 <strong>🎤 口述</strong>（自动暂停播片）或打字，支持从左侧 <strong>参考库</strong> 直接拖图进来<br/>
-          ③ 按 <strong>发送</strong> 攒好本集修改，最后点右上角 <strong>🚀 让 AI 开始改</strong>
+          <strong>看完直接口述 · AI 自主定位并先亮判断书</strong><br/>
+          ① 默认 <strong>✨直说</strong>：不用选镜、不用管焦点，想到哪说到哪（偶尔想强锁再点右方 整集/整段/选镜/划段）<br/>
+          ② 点 <strong>🎤 口述</strong> 或拖入 <strong>参考图 / 参考影片(.mp4/.mov)</strong><br/>
+          ③ AI 会先在对比弹窗置顶汇报 <strong>「🤖 我的自动判断」</strong>，你点拍板才真正落盘
         </div>`;
       } else {
         stream.innerHTML = visibleList
@@ -853,8 +1183,25 @@
             const ai = a.aiResponse || null;
             const variants = Array.isArray(ai?.variants) && ai.variants.length >= 2 ? ai.variants : null;
             const splitInfo = ai?.splitShot?.shots?.length >= 2 ? ai.splitShot : null;
+            const shotOpsList = Array.isArray(ai?.shotOps) && ai.shotOps.length ? ai.shotOps : null;
+            const insSeg = ai?.insertSegment?.shots?.length ? ai.insertSegment : null;
+            const delSeg = ai?.deleteSegment?.targetSegNum ? ai.deleteSegment : null;
             const multiNos = variants
               ? variants.map((vr, i) => `${i === 0 ? "🅰️" : "🅱️"}${vr.label || `方案${i + 1}`}`)
+              : insSeg
+              ? [`🟣 插入新第${String(insSeg.insertAtSegNum || 1).padStart(2, "0")}段（${insSeg.shots.length}镜）`]
+              : delSeg
+              ? [`🔴 删除第${String(delSeg.targetSegNum).padStart(2, "0")}段`]
+              : shotOpsList
+              ? shotOpsList.map((op) =>
+                  op.op === "insert"
+                    ? `🟢+${op.position === "before" ? `镜${op.anchorShotNo || 1}前` : `镜${op.anchorShotNo || 1}后`}插镜`
+                    : op.op === "delete"
+                    ? `🔴删镜${op.shotNo}`
+                    : op.op === "split"
+                    ? `🟡拆镜${op.shotNo}`
+                    : `🔵改镜${op.shotNo}`
+                )
               : splitInfo
               ? [`✂️ 原镜${splitInfo.targetShotNo}拆为${splitInfo.shots.length}镜`]
               : Array.isArray(ai?.multiShotChanges)
@@ -880,14 +1227,22 @@
               ${a.frameUrl ? `<img class="ann-thumb" src="${esc(withWs(a.frameUrl))}" alt="涂鸦帧" style="max-height:110px;object-fit:cover;border-radius:5px;" />` : ""}
               ${
                 ref
-                  ? `<div class="dc-msg-ref">
-                      ${thumb ? `<img src="${esc(thumb)}" alt="" />` : ""}
-                      <div class="dc-msg-ref-info">
-                        <div class="dc-msg-ref-title">${esc(ref.title)} ${ref.localDepthUrl ? "· ✓Depth" : ""}</div>
-                        <div class="dc-msg-ref-meta">用在：${esc((ref.subjects || []).join("+"))} ｜ 借：${esc((ref.borrows || []).map((x) => x.replace(/^[^\s]+\s*/, "")).join("+"))}</div>
-                        <div class="dc-msg-ref-meta" style="color:var(--accent-text);">→ ${esc(ref.actionLabel || "改分镜提示词")}</div>
-                      </div>
-                    </div>`
+                  ? ref.kind === "video"
+                    ? `<div class="dc-msg-ref dc-msg-vid-ref" data-vid-url="${esc(ref.localVideoUrl || "")}" data-vid-title="${esc(ref.title || "参考影片")}" style="cursor:pointer;" title="点击播放参考影片">
+                        ${thumb ? `<img src="${esc(thumb)}" alt="" />` : `<span class="dc-video-badge">🎬</span>`}
+                        <div class="dc-msg-ref-info">
+                          <div class="dc-msg-ref-title">🎬 ${esc(ref.title)}${ref.durationSec ? ` · ${ref.durationSec}s` : ""}</div>
+                          <div class="dc-msg-ref-meta" style="color:var(--accent-text);">▶ 点击预览 · AI 将直接观片吸收运镜与节奏</div>
+                        </div>
+                      </div>`
+                    : `<div class="dc-msg-ref">
+                        ${thumb ? `<img src="${esc(thumb)}" alt="" />` : ""}
+                        <div class="dc-msg-ref-info">
+                          <div class="dc-msg-ref-title">${esc(ref.title)} ${ref.localDepthUrl ? "· ✓Depth" : ""}</div>
+                          <div class="dc-msg-ref-meta">用在：${esc((ref.subjects || []).join("+"))} ｜ 借：${esc((ref.borrows || []).map((x) => x.replace(/^[^\s]+\s*/, "")).join("+"))}</div>
+                          <div class="dc-msg-ref-meta" style="color:var(--accent-text);">→ ${esc(ref.actionLabel || "改分镜提示词")}</div>
+                        </div>
+                      </div>`
                   : ""
               }
               ${
@@ -898,6 +1253,11 @@
                         ${ccTag ? `<span class="dc-safe-badge">${esc(ccTag)}</span>` : ""}
                         ${qaWarns.length ? `<span class="dc-safe-badge" style="background:rgba(245,158,11,0.22);color:#fcd34d;" title="${esc(qaWarns.join("；"))}">⚠️ 质检${qaWarns.length}项</span>` : ""}
                       </div>
+                      ${
+                        ai.autoJudgment?.chosenAction
+                          ? `<div class="dc-ai-reply-txt" style="color:#fde68a;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.32);border-radius:5px;padding:4px 6px;"><strong>🤖 自动判断：</strong>${esc(ai.autoJudgment.chosenAction)}${ai.autoJudgment.detectedTarget ? `（${esc(ai.autoJudgment.detectedTarget)}）` : ""}${ai.autoJudgment.rippleCheck ? `<br><span style="color:#cbd5e1;">🔗 前后衔接：${esc(ai.autoJudgment.rippleCheck)}</span>` : ""}</div>`
+                          : ""
+                      }
                       ${ai.understoodIntent ? `<div class="dc-ai-reply-txt"><strong>理解：</strong>${esc(ai.understoodIntent)}</div>` : ""}
                       ${
                         variants
@@ -978,6 +1338,12 @@
           });
         });
 
+        stream.querySelectorAll(".dc-msg-vid-ref").forEach((el) => {
+          el.addEventListener("click", () => {
+            if (el.dataset.vidUrl) openVideoPreviewModal(el.dataset.vidUrl, el.dataset.vidTitle || "参考影片");
+          });
+        });
+
         stream.querySelectorAll("[data-dc-cmp]").forEach((btn) => {
           btn.addEventListener("click", () => b.openCompareModal?.(btn.dataset.dcCmp));
         });
@@ -1035,13 +1401,13 @@
                 return;
               } catch {}
             }
-            const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith("image/"));
+            const file = [...(e.dataTransfer?.files || [])].find((f) => isImageFile(f) || isVideoFile(f));
             if (file) {
               try {
-                const ref = await uploadDroppedLocalImage(file);
+                const ref = await uploadDroppedLocalFile(file);
                 appendReferenceToMessage(annId, ref);
               } catch (err) {
-                toast("图片上传失败：" + (err?.message || err));
+                toast("附件上传失败：" + (err?.message || err));
               }
             }
           });

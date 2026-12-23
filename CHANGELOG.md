@@ -1,5 +1,24 @@
 # 版本更新记录（CHANGELOG）
 
+## v2.4.5（2026-12-23）
+- **默认「✨直说」无焦点自由口述模式 ＋ AI 先亮判断书再落盘（[director_chat_panel.js](tools/review_ui/director_chat_panel.js) / [review_server.mjs](tools/review_server.mjs) / [app.js](tools/review_ui/app.js)）**：
+  - 聊天栏默认停在 **`✨直说`**（无需先选镜、无需跟播焦点，看完直接说人话）；原 `整集 / 整段 / 选镜 / 划段` 缩为紧凑单排备选锁，仅在导演想手动强锁时使用；
+  - 审片包永久常驻「本集全段鸟瞰目录与首尾锚点」，且在 `✨直说` 模式下自动按口述里的段号/人物/场景关键词抓取跨段完整分镜切片，实现真正跨段自由口述；
+  - 升级 AI 协议为 **3 步自主裁决**：① 根据口述自主定位目标段/镜并决定层级（单镜微调 / `shotOps` 段内增删拆改 / `insertSegment` 插新段，两条路都成立自动出 A/B 双版 PK）；② 自动前瞻后顾检查前后镜与相邻段衔接（无需导演提醒）；③ 强制先在气泡与对比弹窗第一条亮出 **`🤖 我的自动判断（判断书）`**（自动定位、采用策略、理由、前后衔接自检），拍板时自动按 AI 定位的 `targetSegNum` 跨段精准落盘；
+  - **4 轮实机沙箱盲测闭环修复（[review_server.mjs](tools/review_server.mjs) / [moyuwan_adapter.mjs](tools/moyuwan_adapter.mjs)）**：升级跨段口述匹配为滑动 2/3 字词组打分引擎、修复 [moyuwan_adapter.mjs](tools/moyuwan_adapter.mjs) 分镜时长正则兼容中文 `秒`（彻底修复写 `3.6秒` 被吞镜的历史隐患）、修复跨段拍板幂等防连点锁、修复插/删段后大纲全集规模行重算。
+
+## v2.4.4（2026-12-23）
+- **右侧导演聊天框全层级 4 钮重构 + 防呆自动复位（[director_chat_panel.js](tools/review_ui/director_chat_panel.js) / [director_chat_panel.css](tools/review_ui/director_chat_panel.css)）**：
+  - 顶部主排统一精简为从大到小 4 个层级按钮：**`🎬 整集` ｜ `📦 整段` ｜ `🎯 选镜` ｜ `✂️ 划段`**（单行不换行，原「🖼️ 封面」收纳进 `🎬 整集` 下拉末尾）；
+  - **`🎬 整集` 动态位置下拉**：默认安全停在 `🌐 整集审校（不插段）`，紧随最常用的 `➕ 插在第01段前（加楔子 / 新开头）`、任意 `插在第0X段后`、`追加集尾`、`🗑️ 删除当前段（第0X段）` 与 `🖼️ 生成封面`；
+  - **`🎯 选镜` 动态意图条**：紧凑 4 钮 **`✏️ 改/拆` ｜ `+前插` ｜ `+后插` ｜ `🗑️ 删`**，多选多镜时自动隐藏模糊的前/后插按钮，且**每次发送后自动复位回 `✏️ 改/拆`**，彻底防误删/误插；确认胶囊随意图自动变色（紫=插段 / 绿=增镜 / 红=删除）。
+- **聊天框直拖参考影片（`.mp4/.mov/.webm`）＋ 口述零表单（[director_chat_panel.js](tools/review_ui/director_chat_panel.js) / [review_server.mjs](tools/review_server.mjs)）**：
+  - 支持直接从桌面拖入参考影片或点击 `📎` 选文件（内置 50MB 防卡保护），后端 `POST /api/upload/reference` 自动通过 `ffprobe/ffmpeg` 提取时长与封面首帧，聊天框挂成 1 行极简视频小卡（点击可弹出预览播放器），审片包直传本地影片路径供 AI 通过 `read_file` 真实观片提取运镜与剪辑节奏。
+- **两层对称底层编辑引擎与四色对比验收（[review_server.mjs](tools/review_server.mjs) / [app.js](tools/review_ui/app.js)）**：
+  - **段内统一原子镜操作 `POST /api/apply-shot-ops`**：统一支持单轮组合 `insert`（前插/后插）、`delete`（删镜）、`split`（拆镜）、`update`（改镜），基于精确 `oldNo → newNo` 映射表一次性同步重排 `03_分镜成品`、段头总时长/计算器与 5 处草稿索引（分镜图/哈希/时长覆盖/锁定镜/批注），确保未改好镜头绝不串图；
+  - **整集插段/删段引擎 `POST /api/insert-segment` & `POST /api/delete-segment`**：自动继承全集画风头与负面提示，双轨同步写入并自动顺延 `02_拆段大纲`（大纲表＋分集剧本＋人物出场段号＋全集规模）与 `03_分镜成品`，自动检测墨鱼丸云端绑定并给出温和提示；
+  - 对比弹窗与气泡新增完整四色 Diff 验收视图（🟣 插新段 ｜ 🟢 +新增镜 ｜ 🔴 -删镜/删段 ｜ 🟡 ✂️拆镜 ｜ 🔵 ~改镜）并支持一键幂等拍板落盘。
+
 ## v2.4.3（2026-12-23）
 - **深度精审反偷懒协议 + 15~45s 弹性顺延 + 真正的一镜拆多镜安全落盘（[review_server.mjs](tools/review_server.mjs) / [taste_storyboard.md](rules_and_guides/taste_storyboard.md) / [app.js](tools/review_ui/app.js)）**：
   - 彻底移除诱发偷懒的“极速/提速”暗示词，升级为「质量绝对优先于速度」反偷懒深审声明；强制回写 `contextAudit`（前镜尾帧、后镜首帧、服化道/眼镜/光影状态举证）与 `pacingBudget`（物理动作耗时账单＋`[0.0-1.2s]` 分秒卡点），并新增服务端静默防偷懒质检（`qualityWarnings`：敷衍过短、净语速 `>4.5字/秒`、单镜 `>4.8s`、双版雷同）；
