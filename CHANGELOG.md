@@ -1,5 +1,9 @@
 # 版本更新记录（CHANGELOG）
 
+## v2.4.9（2026-12-23）
+- **▶ 审片式快播（[quick_screening.js](tools/review_ui/quick_screening.js)）**：AI 改完的剧本重写 / 插新段 / 多镜联动 / 单镜微调，一键变成可听可看的动态预演——逐拍字幕卡（段落·人物·动作·台词）＋多角色 edge-tts 配音＋按剧本段时长收紧动作拍＋可点跳节拍时间轴＋倍速＋A/B 方案一键切换；看完直接「✅ 用这版」拍板或「↩ 退回」。大改方案首次打开自动进入快播；「② 剧本分镜」新增「▶ 快播本集」整集预演。
+- **墨鱼丸换装别名吞并修复（[repair_moyuwan_variants.py](scripts/repair_moyuwan_variants.py)）**：换装先出场时常服角色被吞成别名的问题，可体检并一键拆分迁移 refs、灌入出卡提示词；project_doctor 新增 ⑥ 本地分镜与墨鱼丸逐段一致校验。
+
 ## v2.4.8（2026-12-23）
 - **生产节奏定案：一条龙 + 错峰流水线（[multi_agent_workflow.md](rules_and_guides/multi_agent_workflow.md) 第六节）**：只保留「每 5 集拍板单元大纲」与「分镜层看片改稿」两个人工节点；单集剧本写完不停顿，直接剧本→分镜→质检→双轨资产卡→同步墨鱼丸；第 2 集起剧本与上一集分镜错峰并行（每环节仍单棒顺写）；大改自动复核三端接口；审片修改自动沉淀品味库；总控每 2～3 集换窗接力。
 - **审片台一键交棒（[review_server.mjs](tools/review_server.mjs) / [wait_gate.py](scripts/wait_gate.py)）**：导演点「✅ 没问题，拍板 · 继续下一步」或「点此定稿」→ 写入 `05_审片复盘/gate_queue.json` → 当前总控对话直接接力（总控不在线时自动兜底新开 AI 对话）；拍板卡显示「🟢 总控 AI 在线接棒中」。

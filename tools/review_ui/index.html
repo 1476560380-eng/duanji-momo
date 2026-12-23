@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/framethrower_drawer.css?v=2.4.6" />
   <link rel="stylesheet" href="/director_chat_panel.css?v=2.4.6" />
   <link rel="stylesheet" href="/novel_studio.css?v=2.4.6" />
+  <link rel="stylesheet" href="/quick_screening.css?v=2.4.9" />
 </head>
 <body>
   <!-- 统一线性 SVG 图标库（1.7px 精细描边，Retina 锐利清晰，深色/简白双主题自动随文字变色） -->
@@ -583,6 +584,7 @@
           </div>
           <span id="sbMetaInfo" class="muted-xs"></span>
           <div class="spacer"></div>
+          <button id="sbQuickScreenBtn" class="btn btn-xs btn-accent" title="把本集剧本/分镜变成可听可看的动态预演：逐拍字幕＋多角色配音＋节拍时间轴">▶ 快播本集</button>
           <button id="sbEpisodeLockBtn" class="btn btn-xs btn-ghost" title="先审大纲、人物与剧本，满意后点此标记本集剧本定稿（后续新集未定稿不跳步拆分镜）">🟡 剧本审定中</button>
           <button id="sbQuickScriptAnnBtn" class="btn btn-xs btn-ghost">＋ 给本段剧本提意见</button>
         </div>
@@ -1140,7 +1142,7 @@
       <div id="cmpModalBody" class="cmp-modal-body"></div>
       <div class="cmp-modal-ft">
         <div class="cmp-ft-left">
-          <button id="cmpPlayAfterBtn" class="btn btn-sm btn-accent"><svg class="ic ic-xs"><use href="#ic-play"/></svg> 试播改后节奏</button>
+          <button id="cmpPlayAfterBtn" class="btn btn-sm btn-accent"><svg class="ic ic-xs"><use href="#ic-play"/></svg> ▶ 审片式快播</button>
           <button id="cmpPlayNeighborBtn" class="btn btn-sm btn-ghost" title="串联试听：前一镜 → 改后/拆镜 → 后一镜，用耳朵直接验硬切脆度">🎧 邻镜连播</button>
           <button id="cmpAdoptImgBtn" class="btn btn-sm btn-success hidden"><svg class="ic ic-xs"><use href="#ic-check"/></svg> 采纳新图嵌入时间线</button>
           <button id="cmpDemoBtn" class="btn btn-xs btn-ghost">预览右按钮示例</button>
@@ -1696,5 +1698,6 @@
   <script src="/framethrower_drawer.js?v=2.4.6"></script>
   <script src="/director_chat_panel.js?v=2.4.6"></script>
   <script src="/novel_studio.js?v=2.4.6"></script>
+  <script src="/quick_screening.js?v=2.4.9"></script>
 </body>
 </html>

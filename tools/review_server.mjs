@@ -597,12 +597,75 @@ const NEURAL_VOICES = [
   { id: "zh-HK-WanLungNeural", label: "云龙 · 港风沉稳男声（粤语）", gender: "male" },
 ];
 
+// v2.4.9: 按当前项目剧本「## 二、角色资产」自动推断角色性别/年龄并分配不撞车的声线（防新剧角色全落女声）
+const _voiceProfileCache = new Map();
+function getProjectVoiceProfile() {
+  let ws;
+  try {
+    ws = getWs();
+  } catch {
+    return {};
+  }
+  const dir = ws?.scriptDir;
+  if (!dir || !fs.existsSync(dir)) return {};
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith(".md") && !f.startsWith("_")).sort();
+  const sig = files.map((f) => `${f}:${fs.statSync(path.join(dir, f)).mtimeMs}`).join("|");
+  const hit = _voiceProfileCache.get(dir);
+  if (hit && hit.sig === sig) return hit.profile;
+  const profile = {};
+  const maleYoung = [
+    { voice: "zh-CN-YunxiNeural", rate: "+4%", pitch: "+0Hz" },
+    { voice: "zh-CN-YunyangNeural", rate: "+4%", pitch: "+0Hz" },
+    { voice: "zh-TW-YunJheNeural", rate: "+6%", pitch: "+2Hz" },
+    { voice: "zh-CN-YunxiNeural", rate: "+10%", pitch: "+6Hz" },
+    { voice: "zh-CN-YunyangNeural", rate: "+8%", pitch: "-3Hz" },
+  ];
+  const female = [
+    { voice: "zh-CN-XiaoyiNeural", rate: "+2%", pitch: "+0Hz" },
+    { voice: "zh-CN-XiaoxiaoNeural", rate: "+4%", pitch: "+0Hz" },
+    { voice: "zh-TW-HsiaoYuNeural", rate: "+4%", pitch: "+0Hz" },
+  ];
+  let mi = 0;
+  let fi = 0;
+  for (const f of files) {
+    const raw = fs.readFileSync(path.join(dir, f), "utf8");
+    const re = /^-\s+\*\*`?C\d+(?:-\d+)?\s*[·\-]\s*([^`*（(]+?)`?\s*(?:[（(][^）)]*[）)])?`?\*\*\s*[：:]\s*(.+)$/gm;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const name = m[1].trim().split("·")[0].trim();
+      const desc = m[2];
+      if (!name || profile[name]) continue;
+      if (/系统|音轨|AI|电子/.test(name)) continue;
+      if (/女|少女|姑娘|妹|姐|妈|母亲|她|太太|夫人/.test(desc)) {
+        profile[name] = female[fi++ % female.length];
+      } else if (/老者|老人|苍老|老年|大爷|爷爷|老头|驼背|沙哑/.test(desc)) {
+        profile[name] = { voice: "zh-CN-YunjianNeural", rate: "-6%", pitch: "-8Hz" };
+      } else if (/大叔|中年|壮汉|经理|老板/.test(desc)) {
+        profile[name] = { voice: "zh-CN-YunjianNeural", rate: "+4%", pitch: "-2Hz" };
+      } else {
+        profile[name] = maleYoung[mi++ % maleYoung.length];
+      }
+    }
+  }
+  _voiceProfileCache.set(dir, { sig, profile });
+  return profile;
+}
+
 function resolveNeuralVoice(speaker = "", tone = "", voiceOverride = "", rateOverride = "", pitchOverride = "") {
   const sp = String(speaker || "").trim();
   const tn = String(tone || "").trim();
   let voice = voiceOverride || "";
   let rate = rateOverride || "";
   let pitch = pitchOverride || "";
+
+  if (!voice && !/系统|音轨|电子|童声|AI|提示/.test(`${sp} ${tn}`)) {
+    const prof = getProjectVoiceProfile()[sp.replace(/[（(].*$/, "").split("·")[0].trim()];
+    if (prof) {
+      voice = prof.voice;
+      if (!rate) rate = prof.rate;
+      if (!pitch) pitch = prof.pitch;
+    }
+  }
 
   if (!voice) {
     if (/系统|音轨|电子|童声|AI|提示/.test(`${sp} ${tn}`)) {

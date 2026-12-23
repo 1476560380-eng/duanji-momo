@@ -103,6 +103,39 @@ def main():
                   f"原著章数={nv.get('totalChapters') if nv else '-'} · 单元大纲={len(nv.get('unitOutlines') or []) if nv else '-'}",
                   "检查 01_原著小说/ 与 02_拆段大纲/")
 
+    # ⑥ 本地分镜与墨鱼丸视频提示词逐段一致（防边写边改时热同步只合入中间版本）
+    import glob
+    import re
+    sb_dir = os.path.join(root, "03_分镜成品")
+    sb_files = sorted(f for f in glob.glob(os.path.join(sb_dir, "*.md")) if not os.path.basename(f).startswith("_"))
+    if sb_files and drama_id:
+        ddir = os.path.join(APP_DATA, "dramas", drama_id, "project-parts")
+        vparts = sorted(glob.glob(os.path.join(ddir, "videos-*.json")), key=os.path.getmtime)
+        dparts = sorted(glob.glob(os.path.join(ddir, "documents-*.json")), key=os.path.getmtime)
+        videos = load_json(vparts[-1], []) if vparts else []
+        videos = videos if isinstance(videos, list) else videos.get("videos", [])
+        docs = load_json(dparts[-1], []) if dparts else []
+        docs = docs if isinstance(docs, list) else docs.get("documents", [])
+        doc_id_by_name = {d.get("name"): d.get("id") for d in docs}
+        strip = lambda s: re.sub(r"^[ \t]*【信息音频(?:】\s*[：:]|[：:])[^\n]+\r?\n", "", s, flags=re.M).strip()
+        mismatched, missing = [], []
+        for sf in sb_files:
+            name = os.path.basename(sf)
+            did = doc_id_by_name.get(name)
+            if not did:
+                missing.append(name)
+                continue
+            src = open(sf, encoding="utf-8").read()
+            blocks = re.findall(r"##\s+第\d+集\s*·\s*第0?(\d+)段.*?```text\s*\n(.*?)\n```", src, re.S)
+            local = {int(n): strip(b) for n, b in blocks if "全局核心要求" in b}
+            live = {int(v.get("number") or 0): (v.get("content") or "").strip() for v in videos if v.get("docId") == did}
+            for n, txt in local.items():
+                if live.get(n) != txt:
+                    mismatched.append(f"{name}#第{n:02d}段")
+        check("⑥ 本地分镜已完整同步进墨鱼丸（逐段一致）", not missing and not mismatched,
+              f"未导入={missing or '无'} · 内容不一致={mismatched[:6] or '无'}",
+              "touch 对应分镜文件触发热同步重扫，或在墨鱼丸「双开与更新」合入候选版本")
+
     failed = [r for r in results if not r[1]]
     print(f"\n🩺 项目联通体检：{root}\n")
     for name, ok, detail, fix in results:
