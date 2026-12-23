@@ -1,5 +1,17 @@
 # 版本更新记录（CHANGELOG）
 
+## v2.4.3（2026-12-23）
+- **深度精审反偷懒协议 + 15~45s 弹性顺延 + 真正的一镜拆多镜安全落盘（[review_server.mjs](tools/review_server.mjs) / [taste_storyboard.md](rules_and_guides/taste_storyboard.md) / [app.js](tools/review_ui/app.js)）**：
+  - 彻底移除诱发偷懒的“极速/提速”暗示词，升级为「质量绝对优先于速度」反偷懒深审声明；强制回写 `contextAudit`（前镜尾帧、后镜首帧、服化道/眼镜/光影状态举证）与 `pacingBudget`（物理动作耗时账单＋`[0.0-1.2s]` 分秒卡点），并新增服务端静默防偷懒质检（`qualityWarnings`：敷衍过短、净语速 `>4.5字/秒`、单镜 `>4.8s`、双版雷同）；
+  - 恢复并严格对齐 `15～45s` 单段弹性顺延规范（严禁克扣同段其他正常镜头呼吸留白）；新增 `POST /api/split-shot` 支持一镜拆多镜幂等安全落盘，自动顺延后续镜号、同步迁移 5 处草稿索引（分镜图/哈希/时长覆盖/锁定镜/同段历史与待办批注）并自动重算段头总时长、总镜数、`【时长核算计算器】` 与全集表头；
+  - 时间线新增 **「🎬 AI节奏终审」**（按戏剧重音与悬疑留白终审收整或超 45s 气口切段，绝不机械平均）；对比弹窗新增 **「🎧 邻镜连播」**（串播 `前1镜 → 改后/拆镜 → 后1镜`）。
+- **按需 A/B 双版 PK（质量零稀释）（[director_chat_panel.js](tools/review_ui/director_chat_panel.js) / [app.js](tools/review_ui/app.js) / [review_server.mjs](tools/review_server.mjs)）**：
+  - 导演聊天框新增默认关闭的 **`🔀 出2版PK`** 开关（发送后自动复位，支持口述自动识别，节奏终审默认开启）；双版独立质检＋防雷同检查；对比弹窗支持 **方案 A / 方案 B 切换、`⚖️ A/B并排PK` 同屏直面对比、动态锁版拍板**，气泡列表防误点强制选版后再落盘。
+- **「② 剧本分镜」重构为导演先审剧本专房 + 专属角色档案框（[moyuwan_adapter.mjs](tools/moyuwan_adapter.mjs) / [script_adaptation_guide.md](rules_and_guides/script_adaptation_guide.md) / [index.html](tools/review_ui/index.html) / [styles.css](tools/review_ui/styles.css) / [app.js](tools/review_ui/app.js)）**：
+  - 顶部精简为 4 格主视图：**`📋 全集总览`（大纲主线＋钩子＋7段节拍直跳＋人物任务卡）｜ `📖 剧本`（支持 `全集通读 / 仅本段` 卡片流＋角色视角高亮）｜ `⚖️ 剧本×分镜` ｜ `🎞️ 仅分镜卡`**，并新增 **`🟡 剧本审定中 / 🟢 剧本已定稿`** 闸门及非引号剧情改写后的 `⚠️ 剧本已改·待核对分镜` 黄标提醒；
+  - 点击任意角色高光胶囊，立即在上方展开**精简版专属角色档案框**（自动挂角色资产立绘＋外貌气质＋干什么/关系＋本集做了哪些事＋结局状态＋跳看戏份、`[仅看TA的段]`、`[↗ 弹窗看]`）；
+  - 同步修复 [workspace_context.mjs](tools/workspace_context.mjs) 同路径工作区重复显示、修复 `.sb-full-seg-card` 纵向 flex 压缩无法滚动、修复 `scriptPatch` 落盘接口路径拼写，并在审片包切片注入本集人物动机防 OOC。
+
 ## v2.3.3（2026-12-22）
 - **FrameThrower 电影/动画/广告摄影参考库集成（[framethrower_client.mjs](tools/framethrower_client.mjs) / [framethrower_drawer.js](tools/review_ui/framethrower_drawer.js)）**：
   - 审片台与对话共用本地省分缓存引擎，单次检索默认拉满 24 张免费缩略图并永久落盘至 `05_审片复盘/refs/framethrower/`（重复查看 0 积分、不受 1 小时签名过期影响）；代码级禁用 `full`/`large` 原图下载，仅支持按需手动提取 `Depth` 深度图（2 分）与动画 5 帧连镜（5 分，MP4 按需加点）；

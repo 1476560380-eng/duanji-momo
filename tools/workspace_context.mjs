@@ -83,11 +83,13 @@ function saveRegistryRaw(list) {
 export function listWorkspaces() {
   const def = buildDefaultEntry();
   const seenRoots = new Set([path.resolve(def.root)]);
-  const extras = loadRegistryRaw().map((w, idx) => {
+  const extras = [];
+  for (const [idx, w] of loadRegistryRaw().entries()) {
     const resolved = path.resolve(w.root);
+    if (seenRoots.has(resolved)) continue;
     seenRoots.add(resolved);
     const meta = fs.existsSync(resolved) ? readMetaFile(resolved) : null;
-    return {
+    extras.push({
       id: w.id,
       name: meta?.label || meta?.name || meta?.moyuwanDramaName || w.name || w.id,
       root: resolved,
@@ -100,8 +102,8 @@ export function listWorkspaces() {
       quickTags: meta?.quickTags || w.quickTags || null,
       exists: fs.existsSync(resolved),
       isDefault: false,
-    };
-  });
+    });
+  }
   // Auto-discover Moyuwan-managed drama folders in <parent>/剧目工作区/*
   const managedDir = path.join(path.dirname(TOOL_ROOT), "剧目工作区");
   if (fs.existsSync(managedDir)) {

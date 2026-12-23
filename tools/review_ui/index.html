@@ -543,14 +543,21 @@
       <section id="pageScriptBoard" class="page-view hidden">
         <div class="sb-toolbar">
           <div class="seg-group">
-            <button id="sbViewBothBtn" class="seg-btn active" data-sbview="both">双栏对照</button>
-            <button id="sbViewScriptBtn" class="seg-btn" data-sbview="script">仅剧本</button>
-            <button id="sbViewShotsBtn" class="seg-btn" data-sbview="shots">仅分镜卡</button>
+            <button id="sbViewOverviewBtn" class="seg-btn" data-sbview="overview" title="先看全集大纲主线、7段节拍与全员人物任务卡">📋 全集总览</button>
+            <button id="sbViewScriptBtn" class="seg-btn" data-sbview="script" title="沉浸审剧本（支持全集通读 / 仅本段 + 角色视角高亮）">📖 剧本</button>
+            <button id="sbViewBothBtn" class="seg-btn active" data-sbview="both" title="左栏剧本正文与右栏分镜卡并排核对">⚖️ 剧本×分镜</button>
+            <button id="sbViewShotsBtn" class="seg-btn" data-sbview="shots" title="纯看逐镜分镜卡">🎞️ 仅分镜卡</button>
+          </div>
+          <div id="sbScopeToggleWrap" class="seg-group hidden" style="margin-left:4px;">
+            <button id="sbScopeFullBtn" class="seg-btn active" data-sbscope="full" title="一口气从第01段滑到末段通读全集">全集通读</button>
+            <button id="sbScopeSegBtn" class="seg-btn" data-sbscope="seg" title="仅聚焦当前选中的这一段">仅本段</button>
           </div>
           <span id="sbMetaInfo" class="muted-xs"></span>
           <div class="spacer"></div>
+          <button id="sbEpisodeLockBtn" class="btn btn-xs btn-ghost" title="先审大纲、人物与剧本，满意后点此标记本集剧本定稿（后续新集未定稿不跳步拆分镜）">🟡 剧本审定中</button>
           <button id="sbQuickScriptAnnBtn" class="btn btn-xs btn-ghost">＋ 给本段剧本提意见</button>
         </div>
+        <div id="sbOverviewPane" class="sb-overview-pane hidden"></div>
         <div id="sbColumns" class="sb-columns">
           <div id="sbScriptPane" class="sb-pane">
             <div class="sb-pane-hd sb-pane-hd-flex">
@@ -818,6 +825,7 @@
               <input id="tlHoverScrubChk" type="checkbox" /> 悬停快扫
             </label>
             <button id="tlQuickFlagBtn" class="btn btn-xs btn-ghost" title="在当前红线位置立即插旗打标 (快捷键 M)">🚩 打标(M)</button>
+            <button id="tlRhythmReviewBtn" class="btn btn-xs btn-ghost" title="整段戏都定稿后，让 AI 按戏剧节奏与呼吸留白统审秒数（绝不机械平均）">🎬 AI节奏终审</button>
             <button id="tlMarkInBtn" class="btn btn-xs btn-ghost" title="设循环复审起点 (快捷键 I)">I 起点</button>
             <button id="tlMarkOutBtn" class="btn btn-xs btn-ghost" title="设循环复审终点 (快捷键 O)">O 终点</button>
             <button id="tlClearRangeBtn" class="btn btn-xs btn-ghost hidden" title="清除 I/O 区间">✕ 清区间</button>
@@ -1095,6 +1103,7 @@
           <button id="cmpLeftBtn" class="lr-btn active">左 · 我的讲述（改前）</button>
           <button id="cmpRightBtn" class="lr-btn">右 · AI 理解与处理（改后）</button>
           <button id="cmpBothBtn" class="lr-btn">并排双看</button>
+          <button id="cmpAbPkBtn" class="lr-btn hidden" title="左栏方案A / 右栏方案B 同屏直面 PK">⚖️ A/B并排PK</button>
         </div>
         <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
       </div>
@@ -1102,6 +1111,7 @@
       <div class="cmp-modal-ft">
         <div class="cmp-ft-left">
           <button id="cmpPlayAfterBtn" class="btn btn-sm btn-accent"><svg class="ic ic-xs"><use href="#ic-play"/></svg> 试播改后节奏</button>
+          <button id="cmpPlayNeighborBtn" class="btn btn-sm btn-ghost" title="串联试听：前一镜 → 改后/拆镜 → 后一镜，用耳朵直接验硬切脆度">🎧 邻镜连播</button>
           <button id="cmpAdoptImgBtn" class="btn btn-sm btn-success hidden"><svg class="ic ic-xs"><use href="#ic-check"/></svg> 采纳新图嵌入时间线</button>
           <button id="cmpDemoBtn" class="btn btn-xs btn-ghost">预览右按钮示例</button>
         </div>

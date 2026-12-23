@@ -332,6 +332,7 @@
         ? `${b.fmtSec(target.ioRange.inSec)}~${b.fmtSec(target.ioRange.outSec)}`
         : b.fmtSec(b.state.currentTimeSec || 0),
       p0: false,
+      wantTwoVariants: Boolean(dc.wantTwoVariants || /两版|两个版本|2个版本|2版|AB版|A\/B/i.test(text)),
       wantPreviewImage: Boolean(serializedRef?.action === "preview"),
       saveToTaste: false,
       mode: b.state.stageMode || "reel",
@@ -355,6 +356,9 @@
     b.state.draft.annotations.push(ann);
     if (input) input.value = "";
     dc.pendingRef = null;
+    dc.wantTwoVariants = false;
+    const twoChk = document.getElementById("dcWantTwoChk");
+    if (twoChk) twoChk.checked = false;
     b.state.pendingFrame = null;
 
     b.scheduleSave();
@@ -512,6 +516,9 @@
           <label class="micro-chk" title="开启后语音停顿结束直接发进对话流，像发微信语音一样">
             <input id="dcAutoSendChk" type="checkbox" checked /> ⚡ 语音说完即发
           </label>
+          <label class="micro-chk" title="开启后本条修改要求 AI 提供 A/B 两套实质不同的满血方案供 PK 挑选（默认关闭，不稀释常规小修质量）">
+            <input id="dcWantTwoChk" type="checkbox" /> 🔀 出2版PK
+          </label>
           <button id="dcLegacyToggleBtn" class="dc-legacy-toggle">⚙️ 旧版单镜表单</button>
         </div>
       </div>
@@ -557,6 +564,9 @@
     chatRoot.querySelector("#dcMicBtn")?.addEventListener("click", toggleVoiceDictation);
     chatRoot.querySelector("#dcAutoSendChk")?.addEventListener("change", (e) => {
       dc.autoSendVoice = Boolean(e.target.checked);
+    });
+    chatRoot.querySelector("#dcWantTwoChk")?.addEventListener("change", (e) => {
+      dc.wantTwoVariants = Boolean(e.target.checked);
     });
 
     const inp = chatRoot.querySelector("#dcInput");
@@ -841,7 +851,16 @@
             const isEditable = !a.aiResponse && a.aiStatus !== "processing";
 
             const ai = a.aiResponse || null;
-            const multiNos = Array.isArray(ai?.multiShotChanges) ? ai.multiShotChanges.map((m) => `镜${m.shotNo}`).filter(Boolean) : [];
+            const variants = Array.isArray(ai?.variants) && ai.variants.length >= 2 ? ai.variants : null;
+            const splitInfo = ai?.splitShot?.shots?.length >= 2 ? ai.splitShot : null;
+            const multiNos = variants
+              ? variants.map((vr, i) => `${i === 0 ? "🅰️" : "🅱️"}${vr.label || `方案${i + 1}`}`)
+              : splitInfo
+              ? [`✂️ 原镜${splitInfo.targetShotNo}拆为${splitInfo.shots.length}镜`]
+              : Array.isArray(ai?.multiShotChanges)
+              ? ai.multiShotChanges.map((m) => `镜${m.shotNo}`).filter(Boolean)
+              : [];
+            const qaWarns = Array.isArray(ai?.qualityWarnings) ? ai.qualityWarnings : [];
             const cc = ai?.continuityCheck || null;
             const ccTag = cc
               ? cc.status === "conflict"
@@ -875,11 +894,18 @@
                 ai
                   ? `<div class="dc-ai-reply">
                       <div class="dc-ai-reply-hd">
-                        <span>🤖 AI 回填方案${multiNos.length ? `（涉及 ${esc(multiNos.join(" / "))}）` : ""}</span>
+                        <span>🤖 AI 回填方案${multiNos.length ? `（${esc(multiNos.join(" / "))}）` : ""}</span>
                         ${ccTag ? `<span class="dc-safe-badge">${esc(ccTag)}</span>` : ""}
+                        ${qaWarns.length ? `<span class="dc-safe-badge" style="background:rgba(245,158,11,0.22);color:#fcd34d;" title="${esc(qaWarns.join("；"))}">⚠️ 质检${qaWarns.length}项</span>` : ""}
                       </div>
                       ${ai.understoodIntent ? `<div class="dc-ai-reply-txt"><strong>理解：</strong>${esc(ai.understoodIntent)}</div>` : ""}
-                      ${ai.howToRealize ? `<div class="dc-ai-reply-txt"><strong>改法：</strong>${esc(ai.howToRealize)}</div>` : ""}
+                      ${
+                        variants
+                          ? `<div class="dc-ai-reply-txt" style="color:#fde68a;"><strong>🔀 双版差异：</strong>${variants.map((vr, i) => `${i === 0 ? "🅰️" : "🅱️"}${esc(vr.label || `方案${i + 1}`)}（${esc(vr.diffSummary || "独立方案")}）`).join(" ｜ ")}</div>`
+                          : ai.howToRealize
+                          ? `<div class="dc-ai-reply-txt"><strong>改法：</strong>${esc(ai.howToRealize)}</div>`
+                          : ""
+                      }
                     </div>`
                   : ""
               }
@@ -890,15 +916,16 @@
                     : `<span style="color:var(--text-muted);">${ai ? (ai.status === "approved" ? (ai.dismissedAsMerged ? "✓ 已合并关闭（不再重复发AI）" : "✅ 已拍板落盘（不再重复发AI）") : "点击右侧对比并拍板落盘") : ref ? "新建/封面模式" : "可拖参考图到此气泡追加"}</span>`
                 }
                 <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+                  ${!ai && a.wantTwoVariants ? `<span class="dc-safe-badge" style="background:rgba(139,92,246,0.22);color:#ddd6fe;">🔀 2版PK</span>` : ""}
                   ${
-                    ai && ai.status !== "approved"
+                    ai && ai.status !== "approved" && !variants
                       ? `<button class="btn btn-xs btn-success" data-dc-approve="${esc(a.id)}">✅ 拍板落盘</button>
                          <button class="btn btn-xs btn-ghost" data-dc-dismiss="${esc(a.id)}" title="若本条改法已被同段另一条拍板方案涵盖，点此直接归并关闭（不覆写磁盘）">✓ 已合并</button>`
                       : ""
                   }
                   ${
                     ai
-                      ? `<button class="btn btn-xs btn-accent" data-dc-cmp="${esc(a.id)}">🔀 原/新版对比</button>`
+                      ? `<button class="btn btn-xs btn-accent" data-dc-cmp="${esc(a.id)}">${variants && ai.status !== "approved" ? "🔀 选版对比并拍板" : "🔀 原/新版对比"}</button>`
                       : `<button class="btn btn-xs btn-ghost" data-dc-del="${esc(a.id)}">↩ 撤回</button>`
                   }
                 </div>

@@ -415,6 +415,15 @@ const reviewApi = {
       })
     ).json();
   },
+  async splitShot(payload) {
+    return (
+      await fetch("/api/split-shot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      })
+    ).json();
+  },
   async listTtsVoices() {
     return (await fetch("/api/tts/voices")).json();
   },
@@ -543,7 +552,10 @@ const state = {
   rightPanelOpen: true,
   dualViewerOpen: false,
   popoutOpen: false,
-  sbViewMode: "both", // both | script | shots
+  sbViewMode: "both", // overview | script | both | shots
+  sbScriptScope: "full", // full | seg (used in 'script' mode)
+  sbFilterChar: "", // character name highlight filter in overview/script
+  sbCharOnlyMode: false, // when true in full-script mode, hide segments without active character
 
   // Track & Composer
   selectedTrack: "分镜",
@@ -1113,19 +1125,19 @@ function updateSegmentHudBadges(v) {
       durPill.classList.remove("hidden", "warn", "danger");
       if (!isInt) {
         durPill.classList.add("warn");
-        durPill.textContent = `⚠️ 本段 ${total.toFixed(1)}s（差 ${diff > 0 ? "+" : ""}${diff.toFixed(1)}s 凑整）`;
-        durPill.title = "建议微调某个镜头时长凑成整数秒，避免上游切段或墨鱼丸对齐误差";
-      } else if (total > 35) {
+        durPill.textContent = `⏱️ 本段 ${total.toFixed(1)}s（自然顺延中 · 差 ${diff > 0 ? "+" : ""}${diff.toFixed(1)}s 凑整）`;
+        durPill.title = "先按节拍改戏不强压，整段戏全定稿后可手动调或点「🎬 AI节奏终审」按戏剧节奏收成整数秒";
+      } else if (total > 45) {
         durPill.classList.add("danger");
-        durPill.textContent = `🔴 本段 ${nearest}s（超 35s 建议拆分）`;
-        durPill.title = "超过墨鱼丸单段舒适时长（15~35s），建议精简台词或拆段";
-      } else if (total < 12) {
+        durPill.textContent = `🔴 本段 ${nearest}s（超 45s 建议按气口切两段）`;
+        durPill.title = "超过 15~45s 单段安全上限，建议点「🎬 AI节奏终审」在自然气口处切一刀分为两段";
+      } else if (total < 15) {
         durPill.classList.add("warn");
-        durPill.textContent = `⚠️ 本段 ${nearest}s（偏短）`;
-        durPill.title = "单段时长偏短，可检查是否缺过渡或反应镜";
+        durPill.textContent = `⚠️ 本段 ${nearest}s（偏短 <15s）`;
+        durPill.title = "单段时长低于 15s 弹性区间下限，可检查是否缺过渡或反应留白";
       } else {
         durPill.textContent = `✓ 本段 ${nearest}s`;
-        durPill.title = "整数秒且在墨鱼丸单段舒适区间（12~35s）内";
+        durPill.title = "整数秒且在 15~45s 弹性安全区间内";
       }
     } else {
       durPill.classList.add("hidden");
@@ -2184,25 +2196,249 @@ function toggleShotLock(shotNo) {
   renderTimelineShots(v);
 }
 
-function renderScriptHtmlInto(container, v) {
+function getEpisodeOverviewForDoc(docVideos) {
+  for (const x of docVideos || []) {
+    if (x?.scriptOverview) return x.scriptOverview;
+  }
+  return null;
+}
+
+function matchCharInText(charName, text) {
+  if (!charName || !text) return false;
+  const base = String(charName).replace(/[（(][^）)]*[）)]/g, "").trim();
+  if (!base) return false;
+  return String(text).includes(base);
+}
+
+function getBaseCharName(charName) {
+  return String(charName || "").replace(/[（(][^）)]*[）)]/g, "").trim();
+}
+
+function findCharExtraInfo(charObj) {
+  const baseNm = getBaseCharName(charObj?.name);
+  const assets = state.drama?.allAssets || [];
+  const matchedAsset =
+    assets.find((a) => baseNm && getBaseCharName(a.name) === baseNm) ||
+    assets.find((a) => baseNm && String(a.name || "").includes(baseNm)) ||
+    null;
+
+  const rawMission = String(charObj?.mission || "").trim();
+  const steps = rawMission
+    ? rawMission
+        .split(/\s*→\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
+  return {
+    baseNm,
+    imageUrl: matchedAsset?.imageUrl || null,
+    appearance: charObj?.appearance || matchedAsset?.description || "",
+    steps,
+  };
+}
+
+function buildCharFocusBoxHtml(charObj, docVids, opts = {}) {
+  if (!charObj) return "";
+  const { inModal = false, showOnlyToggle = false } = opts;
+  const extra = findCharExtraInfo(charObj);
+  const segNums = Array.isArray(charObj.segNums) ? charObj.segNums : [];
+  const missionHtml = extra.steps.length
+    ? `<div style="margin-top:2px;padding-left:4px;display:flex;flex-direction:column;gap:2px;color:#f3f4f6;">
+        ${extra.steps.map((st) => `<div>${escapeHtml(st)}</div>`).join("")}
+      </div>`
+    : charObj.mission
+    ? `<div>${escapeHtml(charObj.mission)}</div>`
+    : "";
+
+  return `<div class="sb-char-focus-box" data-char-focus-root="1">
+    <div class="sb-char-focus-avatar" ${!inModal ? `data-cf-open-modal="1" title="点击放大查看完整角色档案与大图"` : ""}>
+      ${extra.imageUrl ? `<img src="${escapeHtml(extra.imageUrl)}" alt="${escapeHtml(charObj.name)}" />` : `<span>${escapeHtml((extra.baseNm || "?").slice(0, 2))}</span>`}
+    </div>
+    <div class="sb-char-focus-main">
+      <div class="sb-char-focus-hd">
+        <span class="sb-char-name" style="font-size:15px;">${escapeHtml(charObj.name)}</span>
+        <span class="sb-char-role">${escapeHtml(charObj.role || "出场角色")}</span>
+        <div class="sb-char-focus-actions">
+          ${
+            showOnlyToggle && !inModal
+              ? `<button type="button" class="btn btn-xs ${state.sbCharOnlyMode ? "btn-primary" : "btn-ghost"}" data-cf-only-toggle="1" title="只显示该角色出场的段落，隐藏其余段落">${state.sbCharOnlyMode ? "✓ 仅看TA的段" : "仅看TA的段"}</button>`
+              : ""
+          }
+          ${!inModal ? `<button type="button" class="btn btn-xs btn-ghost" data-cf-open-modal="1" title="在居中大框里完整查看">↗ 弹窗看</button>` : ""}
+          <button type="button" class="btn btn-xs btn-ghost" data-cf-close="1" title="${inModal ? "关闭弹窗" : "收起角色档案并取消高亮"}">✕</button>
+        </div>
+      </div>
+      ${extra.appearance ? `<div><span class="muted-xs">🎭 是什么样的：</span>${escapeHtml(extra.appearance)}</div>` : ""}
+      ${charObj.relation ? `<div><span class="muted-xs">🔗 干什么 / 关系：</span>${escapeHtml(charObj.relation)}</div>` : ""}
+      ${missionHtml ? `<div><span class="muted-xs">🎯 本集做了哪些事：</span>${missionHtml}</div>` : ""}
+      ${charObj.outcome ? `<div><span class="muted-xs">🏁 结局状态：</span>${escapeHtml(charObj.outcome)}</div>` : ""}
+      ${
+        segNums.length
+          ? `<div class="sb-char-segs" style="margin-top:4px;align-items:center;">
+              <span class="muted-xs">🎬 点击跳看戏份：</span>
+              ${segNums.map((sn) => `<button type="button" class="sb-seg-jump" data-cf-jump-seg="${sn}">第${String(sn).padStart(2, "0")}段</button>`).join("")}
+            </div>`
+          : ""
+      }
+    </div>
+  </div>`;
+}
+
+function bindCharFocusEvents(rootEl, charObj, docVids, { inModal = false, onClose = null } = {}) {
+  if (!rootEl || !charObj) return;
+  rootEl.querySelectorAll("[data-cf-only-toggle]").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      state.sbCharOnlyMode = !state.sbCharOnlyMode;
+      renderScriptBoardPage();
+    };
+  });
+  rootEl.querySelectorAll("[data-cf-open-modal]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      openCharDossierModal(charObj, docVids);
+    };
+  });
+  rootEl.querySelectorAll("[data-cf-close]").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      if (onClose) onClose();
+      else {
+        state.sbFilterChar = "";
+        state.sbCharOnlyMode = false;
+        renderScriptBoardPage();
+      }
+    };
+  });
+  rootEl.querySelectorAll("[data-cf-jump-seg]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const targetSeg = Number(el.dataset.cfJumpSeg);
+      const hitV = (docVids || []).find((x) => Number(x.segNum) === targetSeg);
+      if (!hitV) return;
+      if (inModal && onClose) onClose();
+      selectSegment(hitV.id);
+      if (state.sbViewMode === "script" && state.sbScriptScope === "full") {
+        const card = document.querySelector(`[data-full-card="${CSS.escape(hitV.id)}"]`);
+        if (card) {
+          card.scrollIntoView({ behavior: "smooth", block: "start" });
+          card.classList.add("flash-focus");
+          setTimeout(() => card.classList.remove("flash-focus"), 1400);
+          return;
+        }
+      }
+      renderScriptBoardPage();
+    };
+  });
+}
+
+function openCharDossierModal(charObj, docVids) {
+  document.getElementById("sbCharDossierModal")?.remove();
+  const backdrop = document.createElement("div");
+  backdrop.id = "sbCharDossierModal";
+  backdrop.className = "sb-char-modal-backdrop";
+  backdrop.innerHTML = `<div class="sb-char-modal-card">${buildCharFocusBoxHtml(charObj, docVids, { inModal: true })}</div>`;
+  document.body.appendChild(backdrop);
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener("keydown", onEsc);
+  };
+  const onEsc = (e) => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", onEsc);
+  backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
+  bindCharFocusEvents(backdrop, charObj, docVids, { inModal: true, onClose: close });
+}
+
+function renderScriptHtmlInto(container, v, opts = {}) {
+  const { showQuickStrip = true, filterChar = "" } = opts;
   const heading = v?.script?.heading || "";
   const body = v?.script?.text || v?.scriptText || "";
+  const ov = v?.scriptOverview || getEpisodeOverviewForDoc(getDocVideos());
+  const segOutline = ov?.outlineRows?.find((r) => Number(r.segNum) === Number(v?.segNum)) || null;
+  const segChars = (ov?.characters || []).filter(
+    (c) =>
+      (Array.isArray(c.segNums) && c.segNums.includes(Number(v?.segNum))) ||
+      matchCharInText(c.name, v?.outerMeta?.characters || "") ||
+      matchCharInText(c.name, body)
+  );
+  const segSt = v ? getSegState(v.id) : null;
+
+  const quickStripHtml = showQuickStrip && (segOutline || segChars.length || segSt?.scriptUpdatedAhead)
+    ? `<div class="sb-quick-strip">
+        ${segOutline ? `<span><strong>📍 本段节拍：</strong>${escapeHtml(segOutline.summary)}</span>` : ""}
+        ${
+          segChars.length
+            ? `<span style="display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;"><strong>👥 出场：</strong>${segChars
+                .map(
+                  (c) =>
+                    `<span class="sb-char-pill ${filterChar === c.name ? "active" : ""}" data-sb-char="${escapeHtml(c.name)}" title="${escapeHtml(`${c.role}｜${c.relation}\n本集任务：${c.mission}`)}">${escapeHtml(c.name)}</span>`
+                )
+                .join("")}</span>`
+            : ""
+        }
+        ${
+          segSt?.scriptUpdatedAhead
+            ? `<button type="button" class="btn btn-xs btn-warn-ghost" data-clear-script-ahead="1" title="上游剧本已更新，点击确认已核对分镜后清除提醒">⚠️ 剧本已改·待核对分镜 ✕</button>`
+            : ""
+        }
+      </div>`
+    : "";
+
   if (!heading && !body.trim()) {
-    container.innerHTML = `<div class="muted-note">未匹配到本段剧本，可在「🗂️ 媒体页」上传剧本 .md</div>`;
+    // 永不空白兜底：若尚无正文剧本，自动展示该段大纲节拍与出场人物任务卡
+    const fallbackHtml = segOutline || segChars.length
+      ? `${quickStripHtml}
+        <div class="sb-ov-card" style="margin-top:6px;">
+          <div class="sb-ov-title"><span>📋 本段大纲兜底（尚未补写正文剧本）</span></div>
+          ${segOutline ? `<div style="font-size:12.5px;color:#e5e7eb;line-height:1.65;"><strong>场景：</strong>${escapeHtml(segOutline.scene || "—")}<br><strong>核心事件：</strong>${escapeHtml(segOutline.summary)}<br><strong>衔接下段：</strong>${escapeHtml(segOutline.hook || "—")}</div>` : ""}
+          <div class="muted-xs" style="margin-top:8px;">提示：可在上方点「✏️ 整段编辑」直接补写剧本，或在右侧让 AI 先补全本集剧本正文。</div>
+        </div>`
+      : `<div class="muted-note">未匹配到本段剧本，可在「🗂️ 媒体页」上传剧本 .md</div>`;
+    container.innerHTML = fallbackHtml;
     return;
   }
   const paragraphs = body.split(/\r?\n\s*\r?\n/).map((p) => p.trim()).filter(Boolean);
   const parts = [];
+  if (quickStripHtml) parts.push(quickStripHtml);
+  const activeCharObj = filterChar ? (ov?.characters || []).find((c) => c.name === filterChar) : null;
+  if (activeCharObj) {
+    parts.push(buildCharFocusBoxHtml(activeCharObj, getDocVideos(), { inModal: false, showOnlyToggle: false }));
+  }
   if (heading) parts.push(`<div class="script-heading">${escapeHtml(heading.replace(/^#+\s*/, ""))}</div>`);
   paragraphs.forEach((p, idx) => {
     const isDlg = /[「“"].+[」”"]/.test(p) || /^[^：:]{1,14}[（(][^）)]+[）)][：:]/.test(p);
+    const hlCls = filterChar && matchCharInText(filterChar, p) ? " is-char-hl" : "";
     if (isDlg) {
-      parts.push(`<div class="script-dialogue-box" data-pidx="${idx}" data-dlg="${escapeHtml(p)}" title="单击：带入右侧「① 剧本改进」｜ 双击：直接原地修改并同步保存">${escapeHtml(p)}</div>`);
+      parts.push(`<div class="script-dialogue-box${hlCls}" data-pidx="${idx}" data-dlg="${escapeHtml(p)}" title="单击：锁定本段并带入右侧导演聊天框｜双击：直接原地修改并同步保存">${escapeHtml(p)}</div>`);
     } else {
-      parts.push(`<div class="script-line" data-pidx="${idx}" title="双击直接原地修改本段文字并同步保存">${escapeHtml(p)}</div>`);
+      parts.push(`<div class="script-line${hlCls}" data-pidx="${idx}" title="双击直接原地修改本段文字并同步保存">${escapeHtml(p)}</div>`);
     }
   });
   container.innerHTML = parts.join("");
+
+  if (activeCharObj) {
+    const fRoot = container.querySelector("[data-char-focus-root]");
+    if (fRoot) bindCharFocusEvents(fRoot, activeCharObj, getDocVideos(), { inModal: false });
+  }
+
+  container.querySelectorAll("[data-sb-char]").forEach((el) => {
+    el.onclick = () => {
+      const nm = el.dataset.sbChar || "";
+      state.sbFilterChar = state.sbFilterChar === nm ? "" : nm;
+      renderScriptBoardPage();
+    };
+  });
+  container.querySelectorAll("[data-clear-script-ahead]").forEach((btn) => {
+    btn.onclick = () => {
+      if (segSt) {
+        segSt.scriptUpdatedAhead = false;
+        scheduleSave();
+        renderScriptBoardPage();
+        showToast("✓ 已清除上游剧本变动提醒");
+      }
+    };
+  });
 
   const openInlineParaEdit = (el) => {
     const pIdx = Number(el.dataset.pidx);
@@ -2245,13 +2481,23 @@ function renderScriptHtmlInto(container, v) {
       if (el.querySelector("textarea")) return;
       clearTimeout(clickTimer);
       clickTimer = setTimeout(() => {
-        selectTrack("剧本");
-        state.selectedScope = "rewrite_script_first";
-        syncScopeButtons();
-        state.pendingDialogue = el.dataset.dlg;
-        renderPendingAttach();
-        $("annNoteInput").focus();
-        showToast("已带入台词至右侧「① 剧本改进」（双击可直接修改原文）");
+        const dcInp = document.getElementById("dcInput");
+        if (dcInp) {
+          if (v && v.id !== state.currentVideoId) selectSegment(v.id);
+          const pre = dcInp.value.trim();
+          const quote = `关于「${el.dataset.dlg.slice(0, 48)}」：`;
+          dcInp.value = pre ? `${pre}\n${quote}` : quote;
+          dcInp.focus();
+          showToast("已锁定本段并带入台词至右侧导演聊天框（双击可直接原地改字）");
+        } else {
+          selectTrack("剧本");
+          state.selectedScope = "rewrite_script_first";
+          syncScopeButtons();
+          state.pendingDialogue = el.dataset.dlg;
+          renderPendingAttach();
+          $("annNoteInput")?.focus();
+          showToast("已带入台词至右侧「① 剧本改进」（双击可直接修改原文）");
+        }
       }, 210);
     };
     el.ondblclick = (e) => {
@@ -2289,6 +2535,11 @@ async function saveSegmentScriptText(v, oldText, newText) {
     const fresh = await reviewApi.loadDrama(state.currentDramaId);
     const freshV = (fresh.drama?.videos || []).find((x) => x.id === v.id);
     if (freshV) v.shots = freshV.shots;
+  } else if ((v.shots || []).length > 0) {
+    // 风险2防护：改动了非引号动作/剧情时，给下游分镜亮黄灯提示核对同步
+    const segSt = getSegState(v.id);
+    segSt.scriptUpdatedAhead = true;
+    scheduleSave();
   }
   setScriptFullEditMode(false);
   renderCurrentSegment();
@@ -3367,11 +3618,42 @@ function openCompareModal(annId) {
   $("compareAnnModal").classList.remove("hidden");
 }
 
+function getActiveVariantView(ann, overrideIdx = null) {
+  const ai = ann?.aiResponse || null;
+  if (!ai) return null;
+  const vars = Array.isArray(ai.variants) && ai.variants.length >= 2 ? ai.variants : null;
+  if (!vars) return ai;
+  const rawIdx = overrideIdx != null ? overrideIdx : ai.selectedVariantIdx ?? ai.recommendedIdx ?? 0;
+  const idx = Math.max(0, Math.min(vars.length - 1, Number(rawIdx) || 0));
+  const vr = vars[idx];
+  return {
+    ...ai,
+    ...vr,
+    _variantIdx: idx,
+    _variantLabel: vr.label || `方案${String.fromCharCode(65 + idx)}`,
+    _variantsCount: vars.length,
+    understoodIntent: ai.understoodIntent || vr.understoodIntent || "",
+    visualDiagnosis: ai.visualDiagnosis || vr.visualDiagnosis || "",
+    contextAudit: ai.contextAudit || vr.contextAudit || null,
+    qualityWarnings: ai.qualityWarnings || [],
+    continuityCheck: vr.continuityCheck || ai.continuityCheck || null,
+    splitShot: vr.splitShot || null,
+    multiShotChanges: Array.isArray(vr.multiShotChanges) ? vr.multiShotChanges : [],
+    proposedChanges: vr.proposedChanges || {},
+    beforeAfter: vr.beforeAfter || {},
+    neighborPatch: vr.neighborPatch || null,
+    scriptPatch: vr.scriptPatch || null,
+  };
+}
+
 function renderCompareModal() {
   const ann = (state.draft?.annotations || []).find((a) => a.id === state.activeCompareAnnId);
   if (!ann) return;
   const v = (state.drama?.videos || []).find((x) => x.id === ann.videoId);
   const st = getAnnDisplayStatus(ann);
+  const ai = ann.aiResponse;
+  const variants = Array.isArray(ai?.variants) && ai.variants.length >= 2 ? ai.variants : null;
+  if (state.compareMode === "ab_pk" && !variants) state.compareMode = "both";
 
   $("cmpModalTitle").textContent = `${v ? v.title : ""} · ${ann.shotNo ? `镜${ann.shotNo}` : "整段"} [${ann.track}]`;
   const pill = $("cmpModalStatusPill");
@@ -3382,9 +3664,13 @@ function renderCompareModal() {
   $("cmpRightBtn").classList.toggle("active", state.compareMode === "right");
   $("cmpRightBtn").classList.toggle("right-ready", Boolean(ann.aiResponse));
   $("cmpBothBtn").classList.toggle("active", state.compareMode === "both");
+  if ($("cmpAbPkBtn")) {
+    $("cmpAbPkBtn").classList.toggle("hidden", !variants);
+    $("cmpAbPkBtn").classList.toggle("active", state.compareMode === "ab_pk");
+  }
 
   const body = $("cmpModalBody");
-  body.classList.toggle("side-by-side", state.compareMode === "both");
+  body.classList.toggle("side-by-side", state.compareMode === "both" || state.compareMode === "ab_pk");
 
   const orig = ann.origSnapshot || {};
   const leftHtml = `<div class="cmp-pane">
@@ -3415,7 +3701,8 @@ function renderCompareModal() {
   </div>`;
 
   let rightHtml = "";
-  const ai = ann.aiResponse;
+  let pkLeftHtml = "";
+  let pkRightHtml = "";
   if (!ai) {
     const isSpinning = ann.aiStatus === "processing";
     rightHtml = `<div class="cmp-pane">
@@ -3435,19 +3722,7 @@ function renderCompareModal() {
       </div>
     </div>`;
   } else {
-    const pc = ai.proposedChanges || {};
-    const rawBa = ai.beforeAfter || {};
     const fmtD = (d) => (d == null || d === "" ? "" : String(d).endsWith("s") ? String(d) : `${d}s`);
-    const ba = {
-      duration: rawBa.duration || (pc.duration != null ? [fmtD(orig.duration ?? "?"), fmtD(pc.duration)] : null),
-      camera: rawBa.camera || (pc.camera ? [orig.camera || "—", pc.camera] : null),
-      action: rawBa.action || (pc.action ? [orig.action || "—", pc.action] : null),
-      dialogue: rawBa.dialogue || (pc.dialogue ? [orig.dialogue || "无", pc.dialogue] : null),
-    };
-    const intentTxt = ai.understoodIntent || ai.echoUnderstanding || ai.summary || "—";
-    const realizeTxt = ai.howToRealize || [ai.rootCause, pc.scriptDiff].filter(Boolean).join("；") || "—";
-    const diagTxt = ai.visualDiagnosis || ai.imageCheck || "";
-    const avoidedTxt = ai.avoided || ai.preserved || "";
     const renderDiffRow = (lbl, oldVal, newVal, keepLabel = "保持") => {
       const o = String(oldVal ?? "—");
       const n = newVal == null || newVal === "" ? "" : String(newVal);
@@ -3456,122 +3731,259 @@ function renderCompareModal() {
         `<div class="${isUnchanged ? "diff-same" : "diff-old"}">${escapeHtml(o)}</div>` +
         `<div class="${isUnchanged ? "diff-keep" : "diff-new"}">${escapeHtml(isUnchanged ? (n || keepLabel) : n)}</div>`;
     };
-    const scopeTxt =
-      ai.scriptImpact === "none"
-        ? "✅ 剧本一字未动（严格遵守仅改分镜）"
-        : ai.scriptImpact === "micro"
-        ? "🟡 已微调台词配合镜头节奏（见下方对照）"
-        : "🔴 已同步上游改写剧本与分镜";
-    rightHtml = `<div class="cmp-pane">
-      <div class="cmp-pane-title">
-        <span>👉 AI 的理解与处理方案（改后）</span>
-        <span class="muted-xs">${ai.isDemo ? "示例预览" : "实时回执"}</span>
-      </div>
-      <div class="cmp-preview-box">
-        ${
-          ai.previewImageUrl
-            ? `<img src="${escapeHtml(ai.previewImageUrl)}" alt="AI 改后分镜图" /><div class="reel-ai-badge">✨ AI 改后单镜分镜图</div>`
-            : `<div style="padding:16px;text-align:center;">
-                <div style="color:#6ee7b7;font-weight:600;margin-bottom:6px;">🎬 改后运镜：${escapeHtml(ba.camera?.[1] || orig.camera || "")}</div>
-                <div style="color:#e5e7eb;font-size:13px;margin-bottom:8px;">${escapeHtml(ba.dialogue?.[1] || orig.dialogue || "（无对白）")}</div>
-                <div class="muted-xs">目标时长：${escapeHtml(ba.duration?.[1] || `${orig.duration || 2.5}s`)} · 可点左下「▶ 试播改后节奏」直接听效果</div>
-              </div>`
-        }
-      </div>
-      <div class="cmp-info-card">
-        <div class="cmp-info-lbl">🎯 我理解的戏眼（为什么这样改）</div>
-        <div class="cmp-info-txt">${escapeHtml(intentTxt)}</div>
-      </div>
-      ${
-        diagTxt
-          ? `<div class="cmp-info-card">
-              <div class="cmp-info-lbl">👀 读图 / 看片点名核验</div>
-              <div class="cmp-info-txt">${escapeHtml(diagTxt)}</div>
+
+    const buildPlanPaneHtml = (view, opts = {}) => {
+      const { showVariantBar = false, pkSlotIdx = null } = opts;
+      const pc = view.proposedChanges || {};
+      const rawBa = view.beforeAfter || {};
+      const ba = {
+        duration: rawBa.duration || (pc.duration != null ? [fmtD(orig.duration ?? "?"), fmtD(pc.duration)] : null),
+        camera: rawBa.camera || (pc.camera ? [orig.camera || "—", pc.camera] : null),
+        action: rawBa.action || (pc.action ? [orig.action || "—", pc.action] : null),
+        dialogue: rawBa.dialogue || (pc.dialogue ? [orig.dialogue || "无", pc.dialogue] : null),
+      };
+      const intentTxt = view.understoodIntent || view.echoUnderstanding || view.summary || "—";
+      const realizeTxt = view.howToRealize || [view.rootCause, pc.scriptDiff].filter(Boolean).join("；") || "—";
+      const diagTxt = view.visualDiagnosis || view.imageCheck || "";
+      const avoidedTxt = view.avoided || view.preserved || "";
+      const scopeTxt =
+        view.scriptImpact === "none"
+          ? "✅ 剧本一字未动（严格遵守仅改分镜）"
+          : view.scriptImpact === "micro"
+          ? "🟡 已微调台词配合镜头节奏（见下方对照）"
+          : "🔴 已同步上游改写剧本与分镜";
+
+      const curSelIdx = Math.max(0, Math.min((variants?.length || 1) - 1, Number(ai.selectedVariantIdx ?? ai.recommendedIdx ?? 0)));
+      const variantSwitcherHtml =
+        showVariantBar && variants
+          ? `<div style="margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.35);">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                ${variants
+                  .map((vr, idx) => {
+                    const active = idx === curSelIdx;
+                    const badge = idx === 0 ? "🅰️" : idx === 1 ? "🅱️" : "🅲";
+                    const recTag = vr.recommended || Number(ai.recommendedIdx) === idx ? " ★推荐" : "";
+                    return `<button type="button" class="btn btn-xs ${active ? "btn-primary" : "btn-ghost"}" data-pick-variant="${idx}" style="${active ? "box-shadow:0 0 0 1px rgba(255,255,255,0.25);" : ""}">${badge} ${escapeHtml(vr.label || `方案${idx + 1}`)}${recTag}</button>`;
+                  })
+                  .join("")}
+              </div>
+              <div style="font-size:11.5px;color:#e9d5ff;margin-top:6px;line-height:1.5;">
+                ${variants.map((vr, idx) => `<strong>${idx === 0 ? "🅰️" : "🅱️"}${escapeHtml(vr.label || `方案${idx + 1}`)}</strong>：${escapeHtml(vr.diffSummary || "独立满血方案")}`).join("<br>")}
+              </div>
             </div>`
-          : ""
-      }
-      <div class="cmp-info-card">
-        <div class="cmp-info-lbl">🎬 视听实现与节奏方案 ｜ 🚫 刻意保留/避开</div>
-        <div class="cmp-info-txt">${escapeHtml(realizeTxt)}${avoidedTxt ? `<br><span style="color:#fcd34d;">🚫 避开/保留：${escapeHtml(avoidedTxt)}</span>` : ""}</div>
-      </div>
-      ${
-        ai.continuityCheck
-          ? (() => {
-              const cc = ai.continuityCheck;
-              const isRipple = cc.status === "ripple_adapt";
-              const isConflict = cc.status === "conflict";
-              const bg = isConflict
-                ? "rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.45);"
-                : isRipple
-                ? "rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);"
-                : "rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.4);";
-              const title = isConflict
-                ? "🔴 跨段连戏预警：存在未消解的时空/场景冲突"
-                : isRipple
-                ? "🟡 跨段联动已适配：已按导演新意修改，并附带邻段过渡补丁"
-                : "🟢 跨段连戏体检通过：入口/出口严丝合缝，零瞬移穿帮";
-              const np = ai.neighborPatch;
-              return `<div class="cmp-info-card" style="background:${bg}">
-                <div class="cmp-info-lbl">${title}</div>
-                <div class="cmp-info-txt">
-                  ${cc.entryNote ? `⬅️ 入口接上段：${escapeHtml(cc.entryNote)}<br>` : ""}
-                  ${cc.exitNote ? `➡️ 出口接下段：${escapeHtml(cc.exitNote)}` : ""}
-                  ${cc.rippleWarning ? `<br><span style="color:#fcd34d;">⚠️ ${escapeHtml(cc.rippleWarning)}</span>` : ""}
-                  ${
-                    np?.shotNo && (np.camera || np.action || np.dialogue)
-                      ? `<div style="margin-top:6px;padding:6px 8px;border-radius:5px;background:rgba(0,0,0,0.22);">
-                          <strong>🔗 附带邻段过渡补丁（拍板将自动一并写入 ${escapeHtml(np.targetSegTitle || `第${np.targetSegNum}段`)} · 镜${np.shotNo}）：</strong><br>
-                          ${np.reason ? `原因：${escapeHtml(np.reason)}<br>` : ""}
-                          ${np.camera ? `运镜：${escapeHtml(np.camera)}<br>` : ""}
-                          ${np.action ? `动作：${escapeHtml(np.action)}` : ""}
+          : "";
+
+      const isThisPkSelected = pkSlotIdx != null && pkSlotIdx === curSelIdx;
+      const paneTitleHtml =
+        pkSlotIdx != null
+          ? `<div class="cmp-pane-title" style="${isThisPkSelected ? "color:#6ee7b7;" : ""}">
+              <span>${pkSlotIdx === 0 ? "🅰️" : "🅱️"} ${escapeHtml(view._variantLabel || `方案${pkSlotIdx + 1}`)}${view.recommended ? " ★AI推荐" : ""}</span>
+              <button type="button" class="btn btn-xs ${isThisPkSelected ? "btn-success" : "btn-ghost"}" data-pick-variant="${pkSlotIdx}">${isThisPkSelected ? "✓ 当前已选中" : "选中此版"}</button>
+            </div>`
+          : `<div class="cmp-pane-title">
+              <span>👉 ${variants ? `AI 方案二选一（当前：${escapeHtml(view._variantLabel)}）` : "AI 的理解与处理方案（改后）"}</span>
+              <span class="muted-xs">${ai.isDemo ? "示例预览" : "实时回执"}</span>
+            </div>`;
+
+      return `<div class="cmp-pane" style="${isThisPkSelected ? "outline:1.5px solid rgba(16,185,129,0.55);border-radius:10px;" : ""}">
+        ${paneTitleHtml}
+        ${variantSwitcherHtml}
+        <div class="cmp-preview-box">
+          ${
+            view.previewImageUrl
+              ? `<img src="${escapeHtml(view.previewImageUrl)}" alt="AI 改后分镜图" /><div class="reel-ai-badge">✨ AI 改后单镜分镜图</div>`
+              : view.splitShot?.shots?.length >= 2
+              ? (() => {
+                  const sp = view.splitShot;
+                  const spSum = sp.shots.reduce((a, x) => a + (Number(x.duration) || 0), 0);
+                  return `<div style="padding:14px;text-align:left;">
+                    <div style="color:#fbbf24;font-weight:700;margin-bottom:6px;text-align:center;">✂️ 拆镜方案：原镜${sp.targetShotNo} → 拆为 ${sp.shots.length} 镜（合 ${spSum.toFixed(1)}s）</div>
+                    ${sp.shots
+                      .map(
+                        (s, idx) => `<div style="margin-bottom:6px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.05);font-size:12px;">
+                          <div style="color:#6ee7b7;font-weight:600;">新镜${sp.targetShotNo + idx}（${Number(s.duration || 2.2).toFixed(1)}s）· ${escapeHtml(s.camera || "")}</div>
+                          <div style="color:#e5e7eb;margin-top:2px;">${escapeHtml(s.dialogue || "（无对白）")}</div>
                         </div>`
-                      : ""
-                  }
-                </div>
-              </div>`;
-            })()
-          : ""
-      }
-      <div class="cmp-info-card">
-        <div class="cmp-info-lbl">⚖️ 改前 vs 改后透明对照（${scopeTxt}）</div>
-        ${
-          Array.isArray(ai.multiShotChanges) && ai.multiShotChanges.length
-            ? ai.multiShotChanges
-                .map((ms) => {
-                  const sOrig = (v?.shots || []).find((x) => Number(x.shotNo) === Number(ms.shotNo)) || {};
-                  return `<div style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--border);">
-                    <div style="font-size:11.5px;font-weight:600;color:var(--accent-text);margin-bottom:4px;">🎞️ 联动修改 · 镜${ms.shotNo}</div>
-                    <div class="diff-table">
-                      ${renderDiffRow("时长", `${ms.origDuration ?? sOrig.duration ?? "?"}s`, ms.duration != null ? fmtD(ms.duration) : "", "保持")}
-                      ${renderDiffRow("运镜", ms.origCamera || sOrig.camera || "—", ms.camera, "保持")}
-                      ${renderDiffRow("动作", ms.origAction || sOrig.action || "—", ms.action, "保持")}
-                      ${renderDiffRow("台词", ms.origDialogue || sOrig.dialogue || "无", ms.dialogue, "未改动")}
-                    </div>
+                      )
+                      .join("")}
+                    <div class="muted-xs" style="text-align:center;margin-top:4px;">点左下「🎧 邻镜连播」可串联试听当前选中版本</div>
                   </div>`;
-                })
-                .join("")
-            : `<div class="diff-table">
-                ${renderDiffRow("时长", ba.duration?.[0] || `${orig.duration || "?"}s`, ba.duration?.[1], "保持")}
-                ${renderDiffRow("运镜", ba.camera?.[0] || orig.camera || "—", ba.camera?.[1], "保持")}
-                ${renderDiffRow("动作", ba.action?.[0] || orig.action || "—", ba.action?.[1], "保持")}
-                ${renderDiffRow("台词", ba.dialogue?.[0] || orig.dialogue || "无", ba.dialogue?.[1], "未改动")}
-              </div>`
-        }
+                })()
+              : `<div style="padding:16px;text-align:center;">
+                  <div style="color:#6ee7b7;font-weight:600;margin-bottom:6px;">🎬 改后运镜：${escapeHtml(ba.camera?.[1] || orig.camera || "")}</div>
+                  <div style="color:#e5e7eb;font-size:13px;margin-bottom:8px;">${escapeHtml(ba.dialogue?.[1] || orig.dialogue || "（无对白）")}</div>
+                  <div class="muted-xs">目标时长：${escapeHtml(ba.duration?.[1] || `${orig.duration || 2.5}s`)} · 可点左下「▶ 试播改后节奏」或「🎧 邻镜连播」直接听当前版</div>
+                </div>`
+          }
+        </div>
         ${
-          ai.scriptPatch?.needed && ai.scriptPatch?.after
-            ? `<div style="margin-top:8px;padding:7px 9px;border-radius:6px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.35);">
-                <div style="font-size:11.5px;font-weight:600;color:#fcd34d;margin-bottom:4px;">📜 上游剧本同步微调（拍板时自动同步写入 ${escapeHtml(ai.scriptPatch.scriptFileName || "02_拆段大纲")}）</div>
-                <div style="font-size:11.5px;color:#e5e7eb;white-space:pre-wrap;">${escapeHtml(ai.scriptPatch.after)}</div>
+          Array.isArray(view.qualityWarnings) && view.qualityWarnings.length && pkSlotIdx !== 1
+            ? `<div class="cmp-info-card" style="background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);">
+                <div class="cmp-info-lbl" style="color:#fcd34d;">⚠️ 自动防偷懒质检提醒（${view.qualityWarnings.length} 项）</div>
+                <div class="cmp-info-txt">${view.qualityWarnings.map((w) => `• ${escapeHtml(w)}`).join("<br>")}</div>
               </div>`
             : ""
         }
-      </div>
-    </div>`;
+        ${
+          pkSlotIdx == null
+            ? `<div class="cmp-info-card">
+                <div class="cmp-info-lbl">🎯 我理解的戏眼（为什么这样改）</div>
+                <div class="cmp-info-txt">${escapeHtml(intentTxt)}</div>
+              </div>`
+            : `<div class="cmp-info-card">
+                <div class="cmp-info-lbl">💡 本版核心亮点</div>
+                <div class="cmp-info-txt">${escapeHtml(view.diffSummary || realizeTxt)}</div>
+              </div>`
+        }
+        ${
+          view.contextAudit || view.pacingBudget
+            ? `<div class="cmp-info-card" style="background:rgba(59,130,246,0.1);border:1px solid rgba(59,130,246,0.35);">
+                <div class="cmp-info-lbl" style="color:#93c5fd;">🧭 ${pkSlotIdx == null ? "上下文举证与物理时长账单" : "本版物理时长账单"}</div>
+                <div class="cmp-info-txt">
+                  ${pkSlotIdx == null && view.contextAudit?.prevShotEnd ? `⬅️ 前镜尾帧：${escapeHtml(view.contextAudit.prevShotEnd)}<br>` : ""}
+                  ${pkSlotIdx == null && view.contextAudit?.nextShotStart ? `➡️ 后镜首帧：${escapeHtml(view.contextAudit.nextShotStart)}<br>` : ""}
+                  ${pkSlotIdx == null && view.contextAudit?.stateAnchor ? `🎭 状态锚点：${escapeHtml(view.contextAudit.stateAnchor)}<br>` : ""}
+                  ${view.pacingBudget ? `⏱️ 耗时账单：${escapeHtml(view.pacingBudget)}` : ""}
+                </div>
+              </div>`
+            : ""
+        }
+        ${
+          diagTxt && pkSlotIdx == null
+            ? `<div class="cmp-info-card">
+                <div class="cmp-info-lbl">👀 读图 / 看片点名核验</div>
+                <div class="cmp-info-txt">${escapeHtml(diagTxt)}</div>
+              </div>`
+            : ""
+        }
+        <div class="cmp-info-card">
+          <div class="cmp-info-lbl">🎬 视听实现与节奏方案 ｜ 🚫 刻意保留/避开</div>
+          <div class="cmp-info-txt">${escapeHtml(realizeTxt)}${avoidedTxt ? `<br><span style="color:#fcd34d;">🚫 避开/保留：${escapeHtml(avoidedTxt)}</span>` : ""}</div>
+        </div>
+        ${
+          view.continuityCheck && pkSlotIdx == null
+            ? (() => {
+                const cc = view.continuityCheck;
+                const isRipple = cc.status === "ripple_adapt";
+                const isConflict = cc.status === "conflict";
+                const bg = isConflict
+                  ? "rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.45);"
+                  : isRipple
+                  ? "rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);"
+                  : "rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.4);";
+                const title = isConflict
+                  ? "🔴 跨段连戏预警：存在未消解的时空/场景冲突"
+                  : isRipple
+                  ? "🟡 跨段联动已适配：已按导演新意修改，并附带邻段过渡补丁"
+                  : "🟢 跨段连戏体检通过：入口/出口严丝合缝，零瞬移穿帮";
+                const np = view.neighborPatch;
+                return `<div class="cmp-info-card" style="background:${bg}">
+                  <div class="cmp-info-lbl">${title}</div>
+                  <div class="cmp-info-txt">
+                    ${cc.entryNote ? `⬅️ 入口接上段：${escapeHtml(cc.entryNote)}<br>` : ""}
+                    ${cc.exitNote ? `➡️ 出口接下段：${escapeHtml(cc.exitNote)}` : ""}
+                    ${cc.rippleWarning ? `<br><span style="color:#fcd34d;">⚠️ ${escapeHtml(cc.rippleWarning)}</span>` : ""}
+                    ${
+                      np?.shotNo && (np.camera || np.action || np.dialogue)
+                        ? `<div style="margin-top:6px;padding:6px 8px;border-radius:5px;background:rgba(0,0,0,0.22);">
+                            <strong>🔗 附带邻段过渡补丁（拍板将自动一并写入 ${escapeHtml(np.targetSegTitle || `第${np.targetSegNum}段`)} · 镜${np.shotNo}）：</strong><br>
+                            ${np.reason ? `原因：${escapeHtml(np.reason)}<br>` : ""}
+                            ${np.camera ? `运镜：${escapeHtml(np.camera)}<br>` : ""}
+                            ${np.action ? `动作：${escapeHtml(np.action)}` : ""}
+                          </div>`
+                        : ""
+                    }
+                  </div>
+                </div>`;
+              })()
+            : ""
+        }
+        <div class="cmp-info-card">
+          <div class="cmp-info-lbl">⚖️ 改前 vs 改后透明对照（${scopeTxt}）</div>
+          ${
+            view.splitShot?.shots?.length >= 2
+              ? (() => {
+                  const sp = view.splitShot;
+                  const delta = sp.shots.length - 1;
+                  return `<div style="margin-bottom:8px;padding:6px 8px;border-radius:6px;background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.35);font-size:11.5px;color:#fde68a;">
+                    ✂️ 拆镜说明：${escapeHtml(sp.reason || `原镜${sp.targetShotNo}拆为${sp.shots.length}镜`)}（拍板落盘时将自动顺延原镜${sp.targetShotNo + 1}及后续镜号 +${delta}，同步平移分镜图与批注索引，绝不串图）
+                  </div>` +
+                    sp.shots
+                      .map((s, idx) => `<div style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--border);">
+                        <div style="font-size:11.5px;font-weight:600;color:#6ee7b7;margin-bottom:4px;">✂️ 新镜${sp.targetShotNo + idx} · ${escapeHtml(s.title || `拆镜${idx + 1}`)}（${Number(s.duration || 2.2).toFixed(1)}s）</div>
+                        <div class="diff-table">
+                          ${renderDiffRow("时长", idx === 0 ? `${orig.duration || "?"}s` : "（新增拆镜）", fmtD(s.duration), "保持")}
+                          ${renderDiffRow("运镜", idx === 0 ? orig.camera || "—" : "—", s.camera, "保持")}
+                          ${renderDiffRow("动作", idx === 0 ? orig.action || "—" : "—", s.action, "保持")}
+                          ${renderDiffRow("台词", idx === 0 ? orig.dialogue || "无" : "—", s.dialogue, "无对白")}
+                        </div>
+                      </div>`)
+                      .join("");
+                })()
+              : Array.isArray(view.multiShotChanges) && view.multiShotChanges.length
+              ? view.multiShotChanges
+                  .map((ms) => {
+                    const sOrig = (v?.shots || []).find((x) => Number(x.shotNo) === Number(ms.shotNo)) || {};
+                    return `<div style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--border);">
+                      <div style="font-size:11.5px;font-weight:600;color:var(--accent-text);margin-bottom:4px;">🎞️ 联动修改 · 镜${ms.shotNo}</div>
+                      <div class="diff-table">
+                        ${renderDiffRow("时长", `${ms.origDuration ?? sOrig.duration ?? "?"}s`, ms.duration != null ? fmtD(ms.duration) : "", "保持")}
+                        ${renderDiffRow("运镜", ms.origCamera || sOrig.camera || "—", ms.camera, "保持")}
+                        ${renderDiffRow("动作", ms.origAction || sOrig.action || "—", ms.action, "保持")}
+                        ${renderDiffRow("台词", ms.origDialogue || sOrig.dialogue || "无", ms.dialogue, "未改动")}
+                      </div>
+                    </div>`;
+                  })
+                  .join("")
+              : `<div class="diff-table">
+                  ${renderDiffRow("时长", ba.duration?.[0] || `${orig.duration || "?"}s`, ba.duration?.[1], "保持")}
+                  ${renderDiffRow("运镜", ba.camera?.[0] || orig.camera || "—", ba.camera?.[1], "保持")}
+                  ${renderDiffRow("动作", ba.action?.[0] || orig.action || "—", ba.action?.[1], "保持")}
+                  ${renderDiffRow("台词", ba.dialogue?.[0] || orig.dialogue || "无", ba.dialogue?.[1], "未改动")}
+                </div>`
+          }
+          ${
+            view.scriptPatch?.needed && view.scriptPatch?.after
+              ? `<div style="margin-top:8px;padding:7px 9px;border-radius:6px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.35);">
+                  <div style="font-size:11.5px;font-weight:600;color:#fcd34d;margin-bottom:4px;">📜 上游剧本同步微调（拍板时自动同步写入 ${escapeHtml(view.scriptPatch.scriptFileName || "02_拆段大纲")}）</div>
+                  <div style="font-size:11.5px;color:#e5e7eb;white-space:pre-wrap;">${escapeHtml(view.scriptPatch.after)}</div>
+                </div>`
+              : ""
+          }
+        </div>
+      </div>`;
+    };
+
+    const activeView = getActiveVariantView(ann);
+    rightHtml = buildPlanPaneHtml(activeView, { showVariantBar: Boolean(variants) });
+    if (variants) {
+      pkLeftHtml = buildPlanPaneHtml(getActiveVariantView(ann, 0), { pkSlotIdx: 0 });
+      pkRightHtml = buildPlanPaneHtml(getActiveVariantView(ann, 1), { pkSlotIdx: 1 });
+    }
   }
 
   if (state.compareMode === "left") body.innerHTML = leftHtml;
   else if (state.compareMode === "right") body.innerHTML = rightHtml;
+  else if (state.compareMode === "ab_pk" && variants) body.innerHTML = pkLeftHtml + pkRightHtml;
   else body.innerHTML = leftHtml + rightHtml;
+
+  // Bind A/B variant picker pills inside compare modal
+  body.querySelectorAll("[data-pick-variant]").forEach((btn) => {
+    btn.onclick = () => {
+      if (!ann.aiResponse) return;
+      ann.aiResponse.selectedVariantIdx = Number(btn.dataset.pickVariant) || 0;
+      scheduleSave();
+      renderCompareModal();
+    };
+  });
+
+  // Dynamically label Approve button with active variant name so director never commits wrong version
+  const appBtn = $("cmpApproveBtn");
+  if (appBtn) {
+    const activeView = getActiveVariantView(ann);
+    const lbl = variants && activeView?._variantLabel ? `拍板【${activeView._variantLabel}】` : "懂了，拍板定稿";
+    appBtn.innerHTML = `<svg class="ic ic-xs"><use href="#ic-check"/></svg> ${escapeHtml(lbl)}`;
+  }
 
   $("cmpAdoptImgBtn").classList.toggle("hidden", !(ai?.previewImageUrl && ann.shotNo));
   $("cmpDemoBtn").classList.toggle("hidden", Boolean(ai));
@@ -3607,13 +4019,18 @@ function playAfterRhythmFromModal() {
   const ann = (state.draft?.annotations || []).find((a) => a.id === state.activeCompareAnnId);
   const v = getCurrentVideo();
   if (!ann || !v) return;
-  const ai = ann.aiResponse;
+  const ai = getActiveVariantView(ann);
+  if (ai?.splitShot?.shots?.length >= 2) {
+    playNeighborSequenceFromModal(true);
+    return;
+  }
   const durStr = ai?.beforeAfter?.duration?.[1] || "";
-  const dur = parseFloat(durStr) || ann.origSnapshot?.duration || 2.8;
-  const dlg = ai?.beforeAfter?.dialogue?.[1];
+  const dur = parseFloat(durStr) || Number(ai?.proposedChanges?.duration) || ann.origSnapshot?.duration || 2.8;
+  const dlg = ai?.beforeAfter?.dialogue?.[1] || ai?.proposedChanges?.dialogue;
   const shots = getEffectiveShots(v);
   const s = shots.find((x) => x.shotNo === ann.shotNo) || shots[state.reelShotIdx];
-  showToast(`▶ 试播改后节奏（${dur.toFixed(1)}s）…`);
+  const vTag = ai?._variantLabel ? `【${ai._variantLabel}】` : "";
+  showToast(`▶ 试播${vTag}（${dur.toFixed(1)}s）…`);
   if (s) {
     const prevTts = $("reelTtsChk").checked;
     $("reelTtsChk").checked = true;
@@ -3625,6 +4042,99 @@ function playAfterRhythmFromModal() {
       $("reelTtsChk").checked = prevTts;
     }, dur * 1000);
   }
+}
+
+function playNeighborSequenceFromModal(onlySplit = false) {
+  const ann = (state.draft?.annotations || []).find((a) => a.id === state.activeCompareAnnId);
+  const v = getCurrentVideo();
+  if (!ann || !v) return;
+  const ai = getActiveVariantView(ann) || {};
+  const shots = getEffectiveShots(v) || [];
+  const targetNo = Number(ai?.splitShot?.targetShotNo || ann.shotNo || shots[state.reelShotIdx]?.shotNo || 1);
+  const idx = shots.findIndex((x) => Number(x.shotNo) === targetNo);
+  const prevS = !onlySplit && idx > 0 ? shots[idx - 1] : null;
+  const nextS = !onlySplit && idx >= 0 && idx < shots.length - 1 ? shots[idx + 1] : null;
+  const curS = shots[idx] || shots[state.reelShotIdx] || { shotNo: targetNo, duration: 3.0, dialogue: "无对白", startSec: 0 };
+
+  const queue = [];
+  if (prevS) queue.push({ label: `前镜·镜${prevS.shotNo}`, shot: prevS, duration: Number(prevS.duration) || 2.5, dialogue: prevS.dialogue });
+  if (ai?.splitShot?.shots?.length >= 2) {
+    ai.splitShot.shots.forEach((sp, i) => {
+      queue.push({
+        label: `新镜${targetNo + i}`,
+        shot: { ...curS, shotNo: targetNo + i, dialogue: sp.dialogue || "无对白" },
+        duration: Number(sp.duration) || 2.2,
+        dialogue: sp.dialogue || "无对白",
+      });
+    });
+  } else {
+    const dur = parseFloat(ai?.beforeAfter?.duration?.[1] || "") || Number(curS.duration) || 2.8;
+    const dlg = ai?.beforeAfter?.dialogue?.[1];
+    queue.push({
+      label: `改后·镜${targetNo}`,
+      shot: curS,
+      duration: dur,
+      dialogue: dlg && !dlg.includes("未动") ? dlg : curS.dialogue,
+    });
+  }
+  if (nextS) queue.push({ label: `后镜·镜${nextS.shotNo}`, shot: nextS, duration: Number(nextS.duration) || 2.5, dialogue: nextS.dialogue });
+
+  clearTimeout(state.compareDemoTimer);
+  const prevTts = $("reelTtsChk").checked;
+  $("reelTtsChk").checked = true;
+  if (prevS || curS) syncBgmPlay((prevS || curS).startSec || 0);
+
+  let step = 0;
+  const playNext = () => {
+    if (step >= queue.length) {
+      pauseBgm();
+      $("reelTtsChk").checked = prevTts;
+      showToast("🎧 邻镜连播试听完成");
+      return;
+    }
+    const item = queue[step++];
+    const isSilent = !item.dialogue || /^(无|无对白|（无对白）|\(无对白\))$/.test(String(item.dialogue).trim());
+    showToast(`🎧 ${item.label}（${item.duration.toFixed(1)}s）${isSilent ? " · 无对白留白" : ""}`);
+    if (!isSilent) speakShotDialogue(item.shot, item.dialogue);
+    state.compareDemoTimer = setTimeout(playNext, Math.max(800, item.duration * 1000));
+  };
+  playNext();
+}
+
+function queueSegmentRhythmReview() {
+  const v = getCurrentVideo();
+  if (!v || !state.draft) return showToast("请先选择一个段落");
+  const shots = getEffectiveShots(v) || [];
+  const total = Number(getEffectiveTotalDuration(v) || 0);
+  const shotBrief = shots.map((s) => `镜${s.shotNo}(${Number(s.duration).toFixed(1)}s${s.isSilent ? ",无对白" : ""})`).join(" + ");
+  const over45 = total > 45;
+  const note = over45
+    ? `【整段节奏终审＋超长切段建议】当前「${v.title}」共 ${shots.length} 镜、自然总长 ${total.toFixed(1)}s（${shotBrief}），已超过 45s 弹性上限。请以院线剪辑导演视角：1）先审视每镜戏剧重音与情绪留白（严禁机械平均！）；2）给出建议在哪个自然气口切一刀分为两段，以及每镜最终整数收口秒数。`
+    : `【整段节奏终审】当前「${v.title}」共 ${shots.length} 镜、自然总长 ${total.toFixed(1)}s（${shotBrief}）。本段所有镜头的戏已定稿，请以院线剪辑导演视角统审整段快慢节奏、情绪重音与呼吸留白——严禁机械平均！请明确指出哪镜是高光/悬疑留白绝不能压、哪镜可微调收紧，并用 multiShotChanges 给出最终整数秒节奏方案与每镜理由。`;
+  const ann = {
+    id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    videoId: v.id,
+    shotNo: null,
+    shotNos: [],
+    targetLabel: `🎬 ${v.title} · 整段节奏终审`,
+    track: "导演口述",
+    wantTwoVariants: true,
+    timeSec: 0,
+    timeLabel: `00:00.0`,
+    note,
+    createdAt: new Date().toISOString(),
+    aiStatus: "pending",
+  };
+  state.draft.annotations = state.draft.annotations || [];
+  state.draft.annotations.push(ann);
+  scheduleSave();
+  if (!state.rightPanelOpen) {
+    state.rightPanelOpen = true;
+    applyPanelVisibility();
+  }
+  renderAll();
+  window.directorChatPanel?.render?.();
+  showToast(`🎬 已生成「${v.title}」节奏终审指令，点右侧「🚀 让 AI 开始改」即可执行`);
 }
 
 // ==========================================================================
@@ -3870,12 +4380,274 @@ function bindMoyuwanPoolBoard(boardObj) {
   showToast("✅ 已绑定分镜图并自动切镜为动态分镜稿！");
 }
 
+function renderEpisodeOverviewPane(v) {
+  const pane = $("sbOverviewPane");
+  if (!pane) return;
+  const docVids = getDocVideos();
+  const ov = v?.scriptOverview || getEpisodeOverviewForDoc(docVids);
+  if (!ov) {
+    pane.innerHTML = `<div class="sb-ov-card"><div class="muted-note">本集尚未生成「大纲与人物任务清单」（可在 02_拆段大纲/ 补齐后自动呈现）。</div></div>`;
+    return;
+  }
+  const filterChar = state.sbFilterChar || "";
+  const chars = ov.characters || [];
+  const rows = ov.outlineRows || [];
+  const hitSegSet = new Set();
+  if (filterChar) {
+    const cObj = chars.find((c) => c.name === filterChar);
+    if (cObj?.segNums?.length) cObj.segNums.forEach((n) => hitSegSet.add(Number(n)));
+    docVids.forEach((dv) => {
+      if (matchCharInText(filterChar, dv.script?.text || "") || matchCharInText(filterChar, dv.outerMeta?.characters || "")) {
+        hitSegSet.add(Number(dv.segNum));
+      }
+    });
+  }
+
+  pane.innerHTML = `
+    <div class="sb-ov-card">
+      <div class="sb-ov-title">
+        <span>📋 ${escapeHtml(ov.title || v?.docName || "本集剧情总纲")}</span>
+        <span class="muted-xs">${escapeHtml([ov.novelRange, ov.scale].filter(Boolean).join(" ｜ "))}</span>
+      </div>
+      ${
+        ov.oneLiner || ov.openingHook || ov.endingHook
+          ? `<div class="sb-ov-hero">
+              ${ov.oneLiner ? `<div class="sb-ov-hero-item"><strong>🎯 一句话主线</strong>${escapeHtml(ov.oneLiner)}</div>` : ""}
+              ${ov.openingHook ? `<div class="sb-ov-hero-item"><strong>🔥 开篇钩子</strong>${escapeHtml(ov.openingHook)}</div>` : ""}
+              ${ov.endingHook ? `<div class="sb-ov-hero-item"><strong>🪝 集尾大钩子</strong>${escapeHtml(ov.endingHook)}</div>` : ""}
+            </div>`
+          : ""
+      }
+      <div class="sb-ov-outline-list">
+        ${
+          rows.length
+            ? rows
+                .map((r) => {
+                  const isCur = Number(v?.segNum) === Number(r.segNum);
+                  const isHit = filterChar && hitSegSet.has(Number(r.segNum));
+                  return `<div class="sb-ov-row ${isCur ? "is-active" : ""} ${isHit ? "is-char-hit" : ""}" data-ov-jump-seg="${r.segNum}" title="点击直接跳进第${String(r.segNum).padStart(2, "0")}段剧本">
+                    <div><strong style="color:#93c5fd;">第${String(r.segNum).padStart(2, "0")}段</strong> <span class="muted-xs">${escapeHtml(r.duration)}</span></div>
+                    <div class="muted-xs" style="color:#cbd5e1;">${escapeHtml(r.scene)}</div>
+                    <div style="color:#e5e7eb;line-height:1.5;">${escapeHtml(r.summary)}${r.hook ? `<div class="muted-xs" style="margin-top:2px;">↳ 衔接：${escapeHtml(r.hook)}</div>` : ""}</div>
+                    <button type="button" class="btn btn-xs btn-ghost">看剧本 →</button>
+                  </div>`;
+                })
+                .join("")
+            : `<div class="muted-note">暂无逐段节拍表</div>`
+        }
+      </div>
+    </div>
+
+    <div class="sb-ov-card">
+      <div class="sb-ov-title">
+        <span>👥 本集人物与任务清单（谁是谁 / 什么关系 / 本集要做什么事）</span>
+        <span class="muted-xs">点击任意角色，可高亮其出场段落与全集戏份</span>
+      </div>
+      ${
+        chars.length
+          ? `<div class="sb-char-strip">
+              <span class="sb-char-pill ${!filterChar ? "active" : ""}" data-ov-char="">全部角色 (${chars.length})</span>
+              ${chars.map((c) => `<span class="sb-char-pill ${filterChar === c.name ? "active" : ""}" data-ov-char="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>`).join("")}
+            </div>
+            <div class="sb-char-grid">
+              ${chars
+                .map((c) => {
+                  const active = filterChar === c.name;
+                  return `<div class="sb-char-card ${active ? "active" : ""}">
+                    <div class="sb-char-card-hd">
+                      <span class="sb-char-name">${escapeHtml(c.name)}</span>
+                      <span class="sb-char-role">${escapeHtml(c.role || "出场角色")}</span>
+                    </div>
+                    ${c.relation ? `<div><span class="muted-xs">🔗 关系：</span>${escapeHtml(c.relation)}</div>` : ""}
+                    ${c.mission ? `<div><span class="muted-xs">🎯 本集要做什么：</span>${escapeHtml(c.mission)}</div>` : ""}
+                    ${c.outcome ? `<div><span class="muted-xs">🏁 本集变化/结局：</span>${escapeHtml(c.outcome)}</div>` : ""}
+                    <div class="sb-char-segs">
+                      ${(c.segNums || []).map((sn) => `<button type="button" class="sb-seg-jump" data-ov-jump-seg="${sn}">第${String(sn).padStart(2, "0")}段</button>`).join("")}
+                      <button type="button" class="btn btn-xs btn-ghost" style="margin-left:auto;" data-ov-follow-char="${escapeHtml(c.name)}">🔍 高亮TA的全集戏份</button>
+                    </div>
+                  </div>`;
+                })
+                .join("")}
+            </div>`
+          : `<div class="muted-note">暂未解析到本集人物任务清单</div>`
+      }
+    </div>
+  `;
+
+  pane.querySelectorAll("[data-ov-char]").forEach((el) => {
+    el.onclick = () => {
+      state.sbFilterChar = el.dataset.ovChar || "";
+      renderEpisodeOverviewPane(v);
+    };
+  });
+  pane.querySelectorAll("[data-ov-follow-char]").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      state.sbFilterChar = btn.dataset.ovFollowChar || "";
+      state.sbViewMode = "script";
+      state.sbScriptScope = "full";
+      renderScriptBoardPage();
+      showToast(`🔍 已按「${state.sbFilterChar}」视角高亮全集戏份`);
+    };
+  });
+  pane.querySelectorAll("[data-ov-jump-seg]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const targetSegNum = Number(el.dataset.ovJumpSeg);
+      const hitV = docVids.find((x) => Number(x.segNum) === targetSegNum);
+      if (hitV) {
+        selectSegment(hitV.id);
+        state.sbViewMode = "script";
+        state.sbScriptScope = "seg";
+        renderScriptBoardPage();
+      }
+    };
+  });
+}
+
+function renderFullEpisodeScriptInto(container, activeV) {
+  const docVids = getDocVideos();
+  const ov = activeV?.scriptOverview || getEpisodeOverviewForDoc(docVids);
+  const chars = ov?.characters || [];
+  const filterChar = state.sbFilterChar || "";
+
+  const charBarHtml = chars.length
+    ? `<div class="sb-char-strip" style="position:sticky;top:0;z-index:2;background:var(--bg-panel,#111827);padding:6px 0 8px;border-bottom:1px solid var(--border);margin-bottom:12px;">
+        <span class="muted-xs">👥 角色视角高亮：</span>
+        <span class="sb-char-pill ${!filterChar ? "active" : ""}" data-full-char="">全部角色</span>
+        ${chars.map((c) => `<span class="sb-char-pill ${filterChar === c.name ? "active" : ""}" data-full-char="${escapeHtml(c.name)}" title="${escapeHtml(c.mission || c.role)}">${escapeHtml(c.name)}</span>`).join("")}
+      </div>`
+    : "";
+
+  const activeCharObj = filterChar ? chars.find((c) => c.name === filterChar) : null;
+  const charFocusHtml = activeCharObj
+    ? buildCharFocusBoxHtml(activeCharObj, docVids, { inModal: false, showOnlyToggle: true })
+    : "";
+
+  const cardsHtml = docVids
+    .map((dv) => {
+      const segOutline = ov?.outlineRows?.find((r) => Number(r.segNum) === Number(dv.segNum)) || null;
+      const body = dv.script?.text || "";
+      const hasChar =
+        !filterChar ||
+        matchCharInText(filterChar, body) ||
+        matchCharInText(filterChar, dv.outerMeta?.characters || "") ||
+        Boolean(chars.find((c) => c.name === filterChar && (c.segNums || []).includes(Number(dv.segNum))));
+      if (filterChar && state.sbCharOnlyMode && !hasChar) return "";
+      const isCur = activeV && dv.id === activeV.id;
+      const segSt = getSegState(dv.id);
+      const paragraphs = body.split(/\r?\n\s*\r?\n/).map((p) => p.trim()).filter(Boolean);
+      const bodyHtml = paragraphs.length
+        ? paragraphs
+            .map((p) => {
+              const isDlg = /[「“"].+[」”"]/.test(p) || /^[^：:]{1,14}[（(][^）)]+[）)][：:]/.test(p);
+              const hlCls = filterChar && matchCharInText(filterChar, p) ? " is-char-hl" : "";
+              return isDlg
+                ? `<div class="script-dialogue-box${hlCls}" data-full-seg-id="${escapeHtml(dv.id)}" data-dlg="${escapeHtml(p)}" title="点击锁定本段并带入台词至右侧导演聊天框">${escapeHtml(p)}</div>`
+                : `<div class="script-line${hlCls}">${escapeHtml(p)}</div>`;
+            })
+            .join("")
+        : `<div class="muted-xs">${escapeHtml(segOutline?.summary || "本段暂无正文剧本")}</div>`;
+      return `<div class="sb-full-seg-card ${isCur ? "is-current" : ""} ${!hasChar ? "is-dimmed" : ""}" data-full-card="${escapeHtml(dv.id)}">
+        <div class="sb-full-seg-hd">
+          <div>
+            <strong style="color:#93c5fd;">${escapeHtml(dv.script?.heading || dv.title)}</strong>
+            <span class="muted-xs" style="margin-left:6px;">${dv.duration || 0}s · ${(dv.shots || []).length}镜${segOutline?.scene ? ` ｜ ${escapeHtml(segOutline.scene)}` : ""}</span>
+            ${segSt?.scriptUpdatedAhead ? `<span class="dc-safe-badge" style="margin-left:6px;background:rgba(245,158,11,0.2);color:#fcd34d;">⚠️ 剧本已改</span>` : ""}
+          </div>
+          <div style="display:flex;gap:5px;">
+            <button type="button" class="btn btn-xs btn-ghost" data-full-talk="${escapeHtml(dv.id)}">🎤 改这段</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-full-edit="${escapeHtml(dv.id)}">✏️ 编辑</button>
+          </div>
+        </div>
+        <div class="sb-full-seg-body">${bodyHtml}</div>
+      </div>`;
+    })
+    .join("");
+
+  container.innerHTML = charBarHtml + charFocusHtml + cardsHtml;
+
+  if (activeCharObj) {
+    const fRoot = container.querySelector("[data-char-focus-root]");
+    if (fRoot) bindCharFocusEvents(fRoot, activeCharObj, docVids, { inModal: false });
+  }
+  container.querySelectorAll("[data-full-char]").forEach((el) => {
+    el.onclick = () => {
+      const next = el.dataset.fullChar || "";
+      state.sbFilterChar = state.sbFilterChar === next ? "" : next;
+      if (!state.sbFilterChar) state.sbCharOnlyMode = false;
+      renderFullEpisodeScriptInto(container, activeV);
+    };
+  });
+  container.querySelectorAll("[data-full-talk]").forEach((btn) => {
+    btn.onclick = () => {
+      selectSegment(btn.dataset.fullTalk);
+      const dcInp = document.getElementById("dcInput");
+      if (dcInp) {
+        dcInp.focus();
+        showToast(`🎤 已锁定「${getCurrentVideo()?.title || "本段"}」，直接口述或打字提意见`);
+      }
+    };
+  });
+  container.querySelectorAll("[data-full-edit]").forEach((btn) => {
+    btn.onclick = () => {
+      selectSegment(btn.dataset.fullEdit);
+      state.sbScriptScope = "seg";
+      renderScriptBoardPage();
+      setScriptFullEditMode(true);
+    };
+  });
+  container.querySelectorAll("[data-full-seg-id]").forEach((el) => {
+    el.onclick = () => {
+      selectSegment(el.dataset.fullSegId);
+      const dcInp = document.getElementById("dcInput");
+      if (dcInp) {
+        const q = `关于「${(el.dataset.dlg || "").slice(0, 48)}」：`;
+        dcInp.value = dcInp.value.trim() ? `${dcInp.value.trim()}\n${q}` : q;
+        dcInp.focus();
+        showToast(`已锁定「${getCurrentVideo()?.title || "本段"}」并带入该句台词至右侧聊天框`);
+      }
+    };
+  });
+}
+
 function renderScriptBoardPage() {
   const v = getCurrentVideo();
   if (!v) return;
   setScriptFullEditMode(false);
+  document.querySelectorAll("[data-sbview]").forEach((x) => x.classList.toggle("active", x.dataset.sbview === state.sbViewMode));
+  const scopeWrap = $("sbScopeToggleWrap");
+  if (scopeWrap) {
+    scopeWrap.classList.toggle("hidden", state.sbViewMode !== "script");
+    scopeWrap.querySelectorAll("[data-sbscope]").forEach((b) => b.classList.toggle("active", b.dataset.sbscope === state.sbScriptScope));
+  }
+
+  // 本集剧本定稿闸门按钮状态
+  const lockBtn = $("sbEpisodeLockBtn");
+  if (lockBtn && state.draft) {
+    const docKey = v.docName || "__default__";
+    const isLocked = Boolean(state.draft.episodeScriptLocked?.[docKey]);
+    lockBtn.textContent = isLocked ? "🟢 剧本已定稿（可放行分镜）" : "🟡 剧本审定中 · 点此定稿";
+    lockBtn.className = `btn btn-xs ${isLocked ? "btn-success" : "btn-warn-ghost"}`;
+  }
+
   $("sbMetaInfo").textContent = `${v.title} · 剧本：${v.scriptFileName || "未匹配"} · 共 ${(v.shots || []).length} 镜`;
-  renderScriptHtmlInto($("sbScriptContent"), v);
+  const isOverview = state.sbViewMode === "overview";
+  $("sbOverviewPane")?.classList.toggle("hidden", !isOverview);
+  $("sbColumns")?.classList.toggle("hidden", isOverview);
+
+  if (isOverview) {
+    renderEpisodeOverviewPane(v);
+    return;
+  }
+
+  const isFullScript = state.sbViewMode === "script" && state.sbScriptScope === "full";
+  if (isFullScript) {
+    renderFullEpisodeScriptInto($("sbScriptContent"), v);
+  } else {
+    renderScriptHtmlInto($("sbScriptContent"), v, { showQuickStrip: true, filterChar: state.sbFilterChar || "" });
+  }
+  $("sbEditScriptBtn")?.classList.toggle("hidden", isFullScript);
   renderShotsHtmlInto($("sbShotsContent"), v);
   const cols = $("sbColumns");
   cols.classList.toggle("only-script", state.sbViewMode === "script");
@@ -5214,6 +5986,25 @@ function bindGlobalEvents() {
       renderScriptBoardPage();
     };
   });
+  document.querySelectorAll("[data-sbscope]").forEach((b) => {
+    b.onclick = () => {
+      state.sbScriptScope = b.dataset.sbscope;
+      renderScriptBoardPage();
+    };
+  });
+  if ($("sbEpisodeLockBtn")) {
+    $("sbEpisodeLockBtn").onclick = () => {
+      const v = getCurrentVideo();
+      if (!v || !state.draft) return;
+      const docKey = v.docName || "__default__";
+      state.draft.episodeScriptLocked = state.draft.episodeScriptLocked || {};
+      const next = !state.draft.episodeScriptLocked[docKey];
+      state.draft.episodeScriptLocked[docKey] = next;
+      scheduleSave();
+      renderScriptBoardPage();
+      showToast(next ? `🟢 「${docKey}」已标记剧本定稿，可安心推进分镜与出图！` : `🟡 已解除「${docKey}」剧本定稿状态，可继续精修剧本`);
+    };
+  }
   $("sbQuickScriptAnnBtn").onclick = () => {
     selectTrack("剧本");
     $("annNoteInput").focus();
@@ -5509,8 +6300,11 @@ function bindGlobalEvents() {
   $("cmpLeftBtn").onclick = () => { state.compareMode = "left"; renderCompareModal(); };
   $("cmpRightBtn").onclick = () => { state.compareMode = "right"; renderCompareModal(); };
   $("cmpBothBtn").onclick = () => { state.compareMode = "both"; renderCompareModal(); };
+  if ($("cmpAbPkBtn")) $("cmpAbPkBtn").onclick = () => { state.compareMode = "ab_pk"; renderCompareModal(); };
   $("cmpDemoBtn").onclick = previewDemoRightButton;
   $("cmpPlayAfterBtn").onclick = playAfterRhythmFromModal;
+  if ($("cmpPlayNeighborBtn")) $("cmpPlayNeighborBtn").onclick = () => playNeighborSequenceFromModal(false);
+  if ($("tlRhythmReviewBtn")) $("tlRhythmReviewBtn").onclick = queueSegmentRhythmReview;
   $("cmpAdoptImgBtn").onclick = () => {
     const ann = (state.draft?.annotations || []).find((a) => a.id === state.activeCompareAnnId);
     const v = getCurrentVideo();
@@ -5532,7 +6326,8 @@ function bindGlobalEvents() {
 
     let syncedShots = [];
     const v = (state.drama?.videos || []).find((x) => x.id === ann.videoId) || getCurrentVideo();
-    const multiList = Array.isArray(ann.aiResponse?.multiShotChanges) ? ann.aiResponse.multiShotChanges : [];
+    const activePlan = getActiveVariantView(ann) || ann.aiResponse || {};
+    const multiList = Array.isArray(activePlan?.multiShotChanges) ? activePlan.multiShotChanges : [];
 
     const invalidateOldShotImage = (segObj, shotNoNum) => {
       if (!segObj || !shotNoNum) return;
@@ -5544,6 +6339,42 @@ function bindGlobalEvents() {
       segSt.invalidatedShots = segSt.invalidatedShots || {};
       segSt.invalidatedShots[k] = { at: new Date().toISOString(), reason: "已按AI方案拍板改写，旧图已撤下待重画" };
     };
+
+    const splitSpec = activePlan?.splitShot;
+    if (v && splitSpec?.shots?.length >= 2 && !ann.aiResponse?.splitAppliedAt) {
+      try {
+        const sr = await reviewApi.splitShot({
+          dramaId: state.currentDramaId,
+          docName: v.docName,
+          segNum: v.segNum,
+          videoId: v.id,
+          annId: ann.id,
+          shotNo: Number(splitSpec.targetShotNo || ann.shotNo || 1),
+          newShots: splitSpec.shots,
+        });
+        if (sr?.ok) {
+          const fresh = await reviewApi.loadDrama(state.currentDramaId);
+          if (fresh?.drama) state.drama = fresh.drama;
+          if (fresh?.draft) state.draft = fresh.draft;
+          $("compareAnnModal")?.classList.add("hidden");
+          renderAll();
+          window.directorChatPanel?.render?.();
+          const nosTxt = (sr.newShotNos || []).map((n) => `镜${n}`).join(" + ");
+          showToast(
+            sr.alreadyApplied
+              ? "✅ 该拆镜方案此前已落盘，无需重复拆分"
+              : `✂️ 已拆镜落盘${activePlan?._variantLabel ? `【${activePlan._variantLabel}】` : ""}：原镜${splitSpec.targetShotNo} → ${nosTxt}（现全段 ${sr.totalDuration ?? "?"}s · 共 ${sr.shotCount ?? "?"} 镜，后续镜号与旧图索引已自动顺延！）`
+          );
+          return;
+        } else {
+          showToast(`拆镜落盘失败：${sr?.error || "未知错误"}`);
+          return;
+        }
+      } catch (err) {
+        showToast(`拆镜落盘异常：${err?.message || err}`);
+        return;
+      }
+    }
 
     if (v && multiList.length) {
       for (const ms of multiList) {
@@ -5569,6 +6400,7 @@ function bindGlobalEvents() {
           });
           if (r?.ok) {
             syncedShots.push(sNo);
+            if (r.totalDuration != null) v.duration = Number(r.totalDuration);
             if (rawShot) {
               if (ms.duration != null && Number(ms.duration) > 0) rawShot.duration = Number(ms.duration);
               if (ms.camera) rawShot.camera = ms.camera.trim();
@@ -5588,8 +6420,8 @@ function bindGlobalEvents() {
         } catch {}
       }
     } else {
-      const pc = ann.aiResponse?.proposedChanges || {};
-      const ba = ann.aiResponse?.beforeAfter || {};
+      const pc = activePlan?.proposedChanges || {};
+      const ba = activePlan?.beforeAfter || {};
       const newDur = pc.duration != null ? Number(pc.duration) : Array.isArray(ba.duration) ? parseFloat(ba.duration[1]) : NaN;
       const newCam = pc.camera || (Array.isArray(ba.camera) ? ba.camera[1] : "");
       const newAct = pc.action || (Array.isArray(ba.action) ? ba.action[1] : "");
@@ -5615,6 +6447,7 @@ function bindGlobalEvents() {
           });
           if (r?.ok) {
             syncedShots.push(Number(ann.shotNo));
+            if (r.totalDuration != null) v.duration = Number(r.totalDuration);
             if (rawShot) {
               if (!Number.isNaN(newDur) && newDur > 0) rawShot.duration = newDur;
               if (newCam) rawShot.camera = newCam.trim();
@@ -5639,10 +6472,10 @@ function bindGlobalEvents() {
 
     // 若包含上游剧本微调补丁，顺手同步落盘到 02_拆段大纲/
     let scriptSynced = false;
-    const sp = ann.aiResponse?.scriptPatch;
+    const sp = activePlan?.scriptPatch || ann.aiResponse?.scriptPatch;
     if (sp?.needed && sp?.after && sp?.scriptFileName) {
       try {
-        const sr = await fetch("/api/update-script-segment", {
+        const sr = await fetch("/api/update-segment-script", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -5661,7 +6494,7 @@ function bindGlobalEvents() {
     // 若包含按导演新意自动生成的邻段过渡补丁（neighborPatch），拍板时严审范围：只允许自动写入本集相邻段（当前段±1），绝不跨集误写本集已有段落！
     let neighborSynced = false;
     let crossEpisodeSaved = false;
-    const np = ann.aiResponse?.neighborPatch;
+    const np = activePlan?.neighborPatch || ann.aiResponse?.neighborPatch;
     if (np && np.needed !== false && np.shotNo && (np.camera || np.action || np.dialogue)) {
       const curSegNum = Number(v?.segNum || 0);
       const targetSegNum = Number(np.targetSegNum || 0);

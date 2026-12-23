@@ -131,17 +131,113 @@ export function parseShotsFromContent(content) {
   return shots;
 }
 
+function parseEpisodeOverview(raw) {
+  const titleM = raw.match(/^#\s+(.+)$/m);
+  const pickQuote = (re) => {
+    const m = raw.match(re);
+    return m ? m[1].trim() : "";
+  };
+  const overview = {
+    title: titleM ? titleM[1].trim() : "",
+    novelRange: pickQuote(/\*\*改编原著范围\*\*[：:]\s*(.+)/),
+    scale: pickQuote(/\*\*全集规模\*\*[：:]\s*(.+)/),
+    oneLiner: pickQuote(/\*\*一句话主线\*\*[：:]\s*(.+)/),
+    openingHook: pickQuote(/\*\*开篇钩子\*\*[：:]\s*(.+)/),
+    endingHook: pickQuote(/\*\*集尾钩子\*\*[：:]\s*(.+)/),
+    visualTone: pickQuote(/\*\*视觉基调\*\*[：:]\s*(.+)/),
+    outlineRows: [],
+    characters: [],
+  };
+
+  // Parse markdown table rows for outline (## 一、...)
+  const parseMdTable = (sectionText) => {
+    const rows = [];
+    const lines = String(sectionText || "").split(/\r?\n/);
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t.startsWith("|") || !t.endsWith("|")) continue;
+      if (/^\|\s*:?-{2,}/.test(t)) continue;
+      const cells = t.slice(1, -1).split("|").map((c) => c.trim());
+      rows.push(cells);
+    }
+    return rows;
+  };
+
+  const sec1 = raw.match(/##\s+一、[^\n]*\n([\s\S]*?)(?=\n##\s+|$)/)?.[1] || raw;
+  for (const cells of parseMdTable(sec1)) {
+    const segM = cells[0]?.match(/第\s*0*(\d+)\s*段/);
+    if (!segM) continue;
+    overview.outlineRows.push({
+      segNum: Number(segM[1]),
+      duration: cells[1] || "",
+      shotCount: cells[2] || "",
+      scene: cells[3] || "",
+      summary: cells[4] || "",
+      hook: cells[5] || "",
+    });
+  }
+
+  // Parse character appearance bullets from ## 二、...角色资产 so every character card also shows "长什么样/什么气质"
+  const appearanceMap = new Map();
+  const assetSec = raw.match(/##\s+二、[^\n]*\n([\s\S]*?)(?=\n##\s+|$)/)?.[1] || "";
+  for (const line of assetSec.split(/\r?\n/)) {
+    const m = line.match(/^-\s+\*\*C\d+\s*[·\-]\s*([^*]+)\*\*(?:\s*`\[([^\]]+)\]`)?(?:[：:]\s*|（)([\s\S]*)$/);
+    if (!m) continue;
+    const rawNm = m[1].trim();
+    const baseNm = rawNm.replace(/[（(][^）)]*[）)]/g, "").trim();
+    const desc = m[3].replace(/）\s*$/, "").trim();
+    if (baseNm && desc) appearanceMap.set(baseNm, { roleHint: (m[2] || "").trim(), desc });
+  }
+
+  // Parse character mission table (## 三、...人物与任务清单 or any ## ...人物/角色 table)
+  const charSec =
+    raw.match(/##\s+[^\n]*(?:人物与任务|人物清单|角色任务|人物档案)[^\n]*\n([\s\S]*?)(?=\n##\s+|$)/)?.[1] || "";
+  const charTableRows = parseMdTable(charSec);
+  for (const cells of charTableRows) {
+    if (!cells.length || /^角色|^人物/.test(cells[0])) continue;
+    const clean = (s) => String(s || "").replace(/\*\*/g, "").trim();
+    const nm = clean(cells[0]);
+    const baseNm = nm.replace(/[（(][^）)]*[）)]/g, "").trim();
+    const segMatches = [...String(cells[4] || "").matchAll(/第\s*0*(\d+)\s*段/g)].map((m) => Number(m[1]));
+    overview.characters.push({
+      name: nm,
+      role: clean(cells[1]),
+      relation: clean(cells[2]),
+      mission: clean(cells[3]),
+      segNums: [...new Set(segMatches)],
+      outcome: clean(cells[5]),
+      appearance: appearanceMap.get(baseNm)?.desc || "",
+    });
+  }
+
+  // Fallback: if no mission table yet, build cards from ## 二、...角色资产
+  if (!overview.characters.length && appearanceMap.size) {
+    for (const [baseNm, info] of appearanceMap.entries()) {
+      overview.characters.push({
+        name: baseNm,
+        role: info.roleHint || "出场角色",
+        relation: "",
+        mission: info.desc,
+        segNums: [],
+        outcome: "",
+        appearance: info.desc,
+      });
+    }
+  }
+  return overview;
+}
+
 /**
- * 从 02_拆段大纲/ 读取对应的分集剧本，按段号（1, 2, 3...）切分出干净的剧本表演流
+ * 从 02_拆段大纲/ 读取对应的分集剧本，按段号（1, 2, 3...）切分出干净的剧本表演流，同时解析大纲与人物任务清单
  */
 export function findMatchingScript(docName) {
   const scriptDir = getWs().scriptDir;
-  if (!fs.existsSync(scriptDir)) return { fileName: null, segments: {} };
+  if (!fs.existsSync(scriptDir)) return { fileName: null, segments: {}, overview: null };
   const files = fs
     .readdirSync(scriptDir)
     .filter((f) => f.endsWith(".md") && !f.startsWith("_") && !f.includes("台词审校单"));
 
-  if (!files.length) return { fileName: null, segments: {} };
+  if (!files.length) return { fileName: null, segments: {}, overview: null };
 
   const baseStem = (docName || "").replace(/\.(md|txt)$/i, "").replace(/_?测试分镜$|_?分镜$/, "");
   const epMatch = (docName || "").match(/第\s*0*(\d+)\s*集/);
@@ -163,12 +259,13 @@ export function findMatchingScript(docName) {
       : null) ||
     null;
 
-  if (!chosen) return { fileName: null, segments: {} };
+  if (!chosen) return { fileName: null, segments: {}, overview: null };
 
   const raw = fs.readFileSync(path.join(scriptDir, chosen), "utf8");
+  const overview = parseEpisodeOverview(raw);
   const bodySection = raw.includes("## 四、")
     ? raw.split("## 四、", 2)[1].split(/\n## 五、/, 1)[0]
-    : raw;
+    : raw.match(/##\s+[^\n]*剧本[^\n]*\n([\s\S]*?)(?=\n##\s+|$)/)?.[1] || raw;
 
   const segments = {};
   const parts = bodySection.split(/\n(?=###?\s+第\s*\d+\s*段)/);
@@ -176,13 +273,13 @@ export function findMatchingScript(docName) {
     const hm = part.match(/^###?\s+第\s*0*(\d+)\s*段[^\n]*\n([\s\S]*)/);
     if (!hm) continue;
     const segNum = Number(hm[1]);
-    const headerLine = part.splitlines ? part.splitlines()[0] : part.split("\n")[0];
+    const headerLine = part.split("\n")[0];
     segments[segNum] = {
       heading: headerLine.replace(/^###?\s+/, "").trim(),
       text: hm[2].replace(/\n---\s*$/, "").trim(),
     };
   }
-  return { fileName: chosen, segments };
+  return { fileName: chosen, segments, overview };
 }
 
 /**
@@ -259,6 +356,7 @@ function loadPureWorkspaceDrama() {
           shots: parseShotsFromContent(promptContent),
           script: scriptInfo.segments[segNum] || null,
           scriptFileName: scriptInfo.fileName,
+          scriptOverview: scriptInfo.overview || null,
           outerMeta: wsMeta[segNum] || null,
           moyuwanVideos: [],
           activeMoyuwanVideoId: null,
@@ -433,6 +531,7 @@ export async function loadDramaData(dramaId) {
       shots,
       script: scriptInfo.segments[segNum] || null,
       scriptFileName: scriptInfo.fileName,
+      scriptOverview: scriptInfo.overview || null,
       outerMeta: wsMeta[segNum] || null,
       moyuwanVideos,
       activeMoyuwanVideoId,
