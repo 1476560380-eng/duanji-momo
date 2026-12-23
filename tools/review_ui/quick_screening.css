@@ -114,3 +114,43 @@
 .qs-ctrl, .qs-decide { display: flex; align-items: center; gap: 8px; }
 .qs-decide.hidden { display: none; }
 body[data-theme="light"] .qs-card { background: #ffffff; border-color: #e2e8f0; }
+
+/* v2.4.10 只看改动段切换 & JKL 穿梭控件 */
+.qs-scope-tabs { display: flex; gap: 4px; }
+.qs-scope-btn {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  background: transparent;
+  color: var(--text-muted, #94a3b8);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.qs-scope-btn.active {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.45);
+  font-weight: 700;
+}
+.qs-jkl {
+  display: inline-flex;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+}
+.qs-jkl-btn {
+  padding: 5px 10px;
+  border: none;
+  border-right: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.qs-jkl-btn:last-child { border-right: none; }
+.qs-jkl-btn:hover { background: rgba(255, 255, 255, 0.1); }
+.qs-jkl-btn.active { background: #f59e0b; color: #111; }
+body[data-theme="light"] .qs-jkl-btn { background: #f1f5f9; color: #0f172a; }
+body[data-theme="light"] .qs-jkl-btn.active { background: #f59e0b; color: #111; }

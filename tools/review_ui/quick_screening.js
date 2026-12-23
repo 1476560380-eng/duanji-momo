@@ -9,13 +9,18 @@
  */
 (() => {
   const SPEAKER_COLORS = ["#f59e0b", "#3b82f6", "#10b981", "#ec4899", "#a855f7", "#06b6d4", "#ef4444", "#84cc16"];
+  const FWD_RATES = [1, 1.5, 2, 3];
+  const REV_RATES = [1, 2, 3];
   const qs = {
     open: false,
     variants: [],
     vIdx: 0,
+    scope: "changed", // "changed" | "full"
     idx: 0,
     playing: false,
+    dir: 1, // 1 = forward (L), -1 = reverse shuttle (J)
     speed: 1,
+    revRate: 1,
     timer: null,
     audio: null,
     ttsCache: new Map(),
@@ -162,32 +167,70 @@
     return beats;
   }
 
-  /** 从审片台 AI 回写方案（单个 variant 视图）构建节拍 */
+  /** 从审片台 AI 回写方案（单个 variant 视图）构建节拍（默认只审改动段，保留全集切换） */
   function beatsFromProposal(view, ctx = {}) {
-    if (!view) return [];
+    if (!view) return { beats: [], fullBeats: [], changedSegNums: [] };
     const sr = view.scriptRewrite;
-    if (sr?.fullScriptMarkdown) return beatsFromScript(sr.fullScriptMarkdown);
+    if (sr?.fullScriptMarkdown) {
+      const fullBeats = beatsFromScript(sr.fullScriptMarkdown);
+      let changedNums = Array.isArray(sr.affectedSegNums)
+        ? sr.affectedSegNums.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+        : [];
+      if (!changedNums.length && view.autoJudgment?.targetSegNum) {
+        changedNums = [Number(view.autoJudgment.targetSegNum)];
+      }
+      const changedSet = new Set(changedNums);
+      const changedBeats = changedSet.size ? fullBeats.filter((b) => changedSet.has(Number(b.segNum))) : fullBeats;
+      return {
+        beats: changedBeats.length ? changedBeats : fullBeats,
+        fullBeats,
+        changedSegNums: changedBeats.length && changedBeats.length < fullBeats.length ? changedNums : [],
+      };
+    }
     if (Array.isArray(sr?.scriptSections) && sr.scriptSections.length) {
       const md = sr.scriptSections
         .map((sec) => `${sec.heading || `### 第${String(sec.segNum || 1).padStart(2, "0")}段 · ${sec.title || ""}`}\n${sec.body || sec.scriptText || sec.text || ""}`)
         .join("\n\n");
-      return beatsFromScript(md);
+      const b = beatsFromScript(md);
+      const nums = sr.scriptSections.map((s) => Number(s.segNum)).filter(Boolean);
+      return { beats: b, fullBeats: b, changedSegNums: nums };
     }
     if (view.insertSegment?.shots?.length) {
       const ins = view.insertSegment;
-      return beatsFromShots(ins.shots, `新段 · ${ins.title || "插入段"}`, ins.insertAtSegNum || 1);
+      const b = beatsFromShots(ins.shots, `新段 · ${ins.title || "插入段"}`, ins.insertAtSegNum || 1);
+      return { beats: b, fullBeats: b, changedSegNums: [Number(ins.insertAtSegNum || 1)] };
     }
-    if (view.splitShot?.shots?.length) return beatsFromShots(view.splitShot.shots, `拆镜 · 镜${view.splitShot.targetShotNo || ""}`);
+    if (view.splitShot?.shots?.length) {
+      const b = beatsFromShots(view.splitShot.shots, `拆镜 · 镜${view.splitShot.targetShotNo || ""}`);
+      return { beats: b, fullBeats: b, changedSegNums: [] };
+    }
     if (Array.isArray(view.shotOps) && view.shotOps.length && Array.isArray(ctx.baseShots)) {
       let shots = ctx.baseShots.map((s) => ({ ...s }));
+      const touched = new Set();
       for (const op of view.shotOps) {
         const at = shots.findIndex((s) => Number(s.shotNo) === Number(op.anchorShotNo ?? op.shotNo));
-        if (op.op === "delete" && at >= 0) shots.splice(at, 1);
-        else if (op.op === "update" && at >= 0) shots[at] = { ...shots[at], ...op, ...(op.shot || {}) };
-        else if (op.op === "insert" && op.shot) shots.splice(at < 0 ? shots.length : op.position === "before" ? at : at + 1, 0, { ...op.shot });
-        else if (op.op === "split" && at >= 0 && Array.isArray(op.shots)) shots.splice(at, 1, ...op.shots);
+        if (op.op === "delete" && at >= 0) {
+          shots.splice(at, 1);
+          touched.add(Math.max(0, at - 1));
+        } else if (op.op === "update" && at >= 0) {
+          shots[at] = { ...shots[at], ...op, ...(op.shot || {}) };
+          touched.add(at);
+        } else if (op.op === "insert" && op.shot) {
+          const idx = at < 0 ? shots.length : op.position === "before" ? at : at + 1;
+          shots.splice(idx, 0, { ...op.shot });
+          touched.add(idx);
+        } else if (op.op === "split" && at >= 0 && Array.isArray(op.shots)) {
+          shots.splice(at, 1, ...op.shots);
+          op.shots.forEach((_, k) => touched.add(at + k));
+        }
       }
-      return beatsFromShots(shots, ctx.segLabel || "改后整段");
+      const fullBeats = beatsFromShots(shots, ctx.segLabel || "改后整段");
+      if (touched.size && touched.size < shots.length) {
+        const minI = Math.max(0, Math.min(...touched) - 1);
+        const maxI = Math.min(shots.length - 1, Math.max(...touched) + 1);
+        return { beats: fullBeats.slice(minI, maxI + 1), fullBeats, changedSegNums: [] };
+      }
+      return { beats: fullBeats, fullBeats, changedSegNums: [] };
     }
     if (Array.isArray(view.multiShotChanges) && view.multiShotChanges.length && Array.isArray(ctx.baseShots)) {
       const byNo = new Map(view.multiShotChanges.map((c) => [Number(c.shotNo), c]));
@@ -197,7 +240,14 @@
         const pc = c.proposedChanges || c;
         return { ...s, ...pc, dialogue: pc.dialogue && !String(pc.dialogue).includes("未动") ? pc.dialogue : s.dialogue };
       });
-      return beatsFromShots(shots, ctx.segLabel || "改后整段");
+      const fullBeats = beatsFromShots(shots, ctx.segLabel || "改后整段");
+      const idxs = shots.map((s, i) => (byNo.has(Number(s.shotNo)) ? i : -1)).filter((i) => i >= 0);
+      if (idxs.length && idxs.length < shots.length) {
+        const minI = Math.max(0, Math.min(...idxs) - 1);
+        const maxI = Math.min(shots.length - 1, Math.max(...idxs) + 1);
+        return { beats: fullBeats.slice(minI, maxI + 1), fullBeats, changedSegNums: [] };
+      }
+      return { beats: fullBeats, fullBeats, changedSegNums: [] };
     }
     // 单镜微调：前镜 → 改后 → 后镜
     if (Array.isArray(ctx.baseShots) && ctx.targetShotNo) {
@@ -212,9 +262,10 @@
         dialogue: dlg && !String(dlg).includes("未动") ? dlg : cur.dialogue,
       };
       const list = [ctx.baseShots[i - 1], after, ctx.baseShots[i + 1]].filter(Boolean);
-      return beatsFromShots(list, ctx.segLabel || "改后镜头");
+      const b = beatsFromShots(list, ctx.segLabel || "改后镜头");
+      return { beats: b, fullBeats: b, changedSegNums: [] };
     }
-    return [];
+    return { beats: [], fullBeats: [], changedSegNums: [] };
   }
 
   // =========================== 播放器 UI ===========================
@@ -228,6 +279,7 @@
         <div class="qs-hd">
           <div class="qs-title" id="qsTitle">▶ 审片式快播</div>
           <div class="qs-vtabs" id="qsVTabs"></div>
+          <div class="qs-scope-tabs" id="qsScopeTabs"></div>
           <div class="qs-meta" id="qsMeta"></div>
           <button type="button" class="btn btn-xs btn-ghost" id="qsCloseBtn">✕ 关闭</button>
         </div>
@@ -247,10 +299,14 @@
         <div class="qs-ft">
           <div class="qs-ctrl">
             <button type="button" class="btn btn-sm btn-ghost" id="qsPrevBtn" title="上一拍（←）">⏮</button>
-            <button type="button" class="btn btn-sm btn-accent" id="qsPlayBtn" title="播放/暂停（空格）">▶ 播放</button>
+            <div class="qs-jkl" title="达芬奇/PR 经典 JKL 穿梭：J 倒退(连按加速) · K 暂停 · L 正播(连按 1×→1.5×→2×→3×)">
+              <button type="button" class="qs-jkl-btn" id="qsJBtn">⏪ J 倒退</button>
+              <button type="button" class="qs-jkl-btn" id="qsKBtn">⏸ K 停</button>
+              <button type="button" class="qs-jkl-btn" id="qsLBtn">▶ L 1×</button>
+            </div>
             <button type="button" class="btn btn-sm btn-ghost" id="qsNextBtn" title="下一拍（→）">⏭</button>
             <select id="qsSpeed" class="btn btn-sm btn-ghost" title="倍速">
-              <option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+              <option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option>
             </select>
             <span class="muted-xs" id="qsPos"></span>
           </div>
@@ -262,12 +318,13 @@
       </div>`;
     document.body.appendChild(el);
     document.getElementById("qsCloseBtn").onclick = close;
-    document.getElementById("qsPlayBtn").onclick = () => (qs.playing ? pause() : play());
+    document.getElementById("qsJBtn").onclick = () => pressJ(false);
+    document.getElementById("qsKBtn").onclick = () => pressK();
+    document.getElementById("qsLBtn").onclick = () => pressL(false);
     document.getElementById("qsPrevBtn").onclick = () => jump(qs.idx - 1);
     document.getElementById("qsNextBtn").onclick = () => jump(qs.idx + 1);
     document.getElementById("qsSpeed").onchange = (e) => {
-      qs.speed = Number(e.target.value) || 1;
-      if (qs.audio) qs.audio.playbackRate = qs.speed;
+      setForwardSpeed(Number(e.target.value) || 1);
     };
     document.getElementById("qsApproveBtn").onclick = () => {
       const i = qs.vIdx;
@@ -280,20 +337,164 @@
       close();
       cb && cb();
     };
-    document.addEventListener("keydown", (e) => {
-      if (!qs.open) return;
-      const tag = document.activeElement?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      if (e.code === "Space") {
-        e.preventDefault();
-        qs.playing ? pause() : play();
-      } else if (e.key === "ArrowRight") jump(qs.idx + 1);
-      else if (e.key === "ArrowLeft") jump(qs.idx - 1);
-      else if (e.key === "Escape") close();
-    });
+    document.addEventListener(
+      "keydown",
+      (e) => {
+        if (!qs.open) return;
+        const tag = document.activeElement?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        const k = e.key.toLowerCase();
+        if (e.code === "Space") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          qs.playing ? pause() : play();
+        } else if (k === "j") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          pressJ(e.shiftKey);
+        } else if (k === "k") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          pressK();
+        } else if (k === "l") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          pressL(e.shiftKey);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          jump(qs.idx + 1);
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          jump(qs.idx - 1);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          close();
+        }
+      },
+      true
+    );
   }
 
-  const beats = () => qs.variants[qs.vIdx]?.beats || [];
+  function updateJklUi() {
+    const jBtn = document.getElementById("qsJBtn");
+    const kBtn = document.getElementById("qsKBtn");
+    const lBtn = document.getElementById("qsLBtn");
+    const sel = document.getElementById("qsSpeed");
+    if (!jBtn || !kBtn || !lBtn) return;
+    const isRev = qs.playing && qs.dir === -1;
+    const isFwd = qs.playing && qs.dir === 1;
+    jBtn.classList.toggle("active", isRev);
+    kBtn.classList.toggle("active", !qs.playing);
+    lBtn.classList.toggle("active", isFwd);
+    jBtn.textContent = isRev ? `⏪ J -${qs.revRate}×` : "⏪ J 倒退";
+    lBtn.textContent = isFwd ? `▶ L ${qs.speed}×` : `▶ L ${qs.speed}×`;
+    if (sel && sel.value !== String(qs.speed)) sel.value = String(qs.speed);
+  }
+
+  function setForwardSpeed(rate) {
+    qs.speed = rate;
+    if (qs.audio) qs.audio.playbackRate = Math.min(2.5, Math.max(0.5, rate));
+    updateJklUi();
+  }
+
+  function pressK() {
+    pause();
+    updateJklUi();
+  }
+
+  function pressL(slow = false) {
+    if (slow) {
+      setForwardSpeed(0.75);
+      if (!qs.playing || qs.dir !== 1) play();
+      return;
+    }
+    if (!qs.playing || qs.dir !== 1) {
+      qs.dir = 1;
+      qs.speed = 1;
+      play();
+    } else {
+      const next = FWD_RATES[(FWD_RATES.indexOf(qs.speed) + 1) % FWD_RATES.length];
+      setForwardSpeed(next);
+      if (typeof window.showToast === "function") window.showToast(`▶ L 正向 ${next}× 加速`);
+    }
+  }
+
+  function pressJ(stepOnly = false) {
+    if (stepOnly) {
+      pause();
+      jump(qs.idx - 1);
+      return;
+    }
+    if (!qs.playing || qs.dir !== -1) {
+      stopMedia();
+      try { window.speechSynthesis?.cancel(); } catch {}
+      qs.playing = true;
+      qs.dir = -1;
+      qs.revRate = 1;
+      qs.idx = Math.max(0, qs.idx - 1);
+      updateJklUi();
+      runReverseShuttle();
+    } else {
+      qs.revRate = REV_RATES[(REV_RATES.indexOf(qs.revRate) + 1) % REV_RATES.length];
+      updateJklUi();
+      if (typeof window.showToast === "function") window.showToast(`⏪ J 倒退 -${qs.revRate}×`);
+    }
+  }
+
+  function runReverseShuttle() {
+    const mySeq = ++qs.seq;
+    const stepBack = () => {
+      if (mySeq !== qs.seq || !qs.playing || qs.dir !== -1) return;
+      renderBeat();
+      if (qs.idx <= 0) {
+        pause();
+        if (typeof window.showToast === "function") window.showToast("⏪ 已倒回开头");
+        return;
+      }
+      const intervalMs = Math.max(180, Math.round(950 / qs.revRate));
+      qs.timer = setTimeout(() => {
+        if (mySeq !== qs.seq || !qs.playing || qs.dir !== -1) return;
+        qs.idx = Math.max(0, qs.idx - 1);
+        stepBack();
+      }, intervalMs);
+    };
+    stepBack();
+  }
+
+  const activeVariant = () => qs.variants[qs.vIdx] || { beats: [], fullBeats: [], changedSegNums: [] };
+  const beats = () => {
+    const v = activeVariant();
+    if (qs.scope === "full" && Array.isArray(v.fullBeats) && v.fullBeats.length) return v.fullBeats;
+    return v.beats || [];
+  };
+
+  function renderScopeTabs() {
+    const wrap = document.getElementById("qsScopeTabs");
+    if (!wrap) return;
+    const v = activeVariant();
+    const hasSplit = Array.isArray(v.fullBeats) && v.fullBeats.length > (v.beats || []).length;
+    if (!hasSplit) {
+      wrap.innerHTML = "";
+      return;
+    }
+    const segHint = v.changedSegNums?.length ? `第${v.changedSegNums.join("、")}段` : `${(v.beats || []).length}拍`;
+    wrap.innerHTML = `
+      <button type="button" class="qs-scope-btn ${qs.scope === "changed" ? "active" : ""}" data-qs-scope="changed">🎯 只看改动(${segHint})</button>
+      <button type="button" class="qs-scope-btn ${qs.scope === "full" ? "active" : ""}" data-qs-scope="full">🎬 看全集</button>`;
+    wrap.querySelectorAll("[data-qs-scope]").forEach((b) => {
+      b.onclick = () => {
+        if (qs.scope === b.dataset.qsScope) return;
+        pause();
+        qs.scope = b.dataset.qsScope;
+        qs.idx = 0;
+        renderAll();
+        play();
+      };
+    });
+  }
 
   function renderTabs() {
     const wrap = document.getElementById("qsVTabs");
@@ -374,8 +575,10 @@
     document.getElementById("qsMeta").textContent = `${v.label ? `${v.label} · ` : ""}${segs} 段 · ${beats().length} 拍 · 约 ${Math.round(total)} 秒`;
     document.getElementById("qsDecide").classList.toggle("hidden", !qs.opts.onApprove && !qs.opts.onReject);
     renderTabs();
+    renderScopeTabs();
     renderTimeline();
     renderBeat();
+    updateJklUi();
   }
 
   async function ttsUrl(b) {
@@ -453,7 +656,7 @@
       if (url) {
         if (!qs.audio) qs.audio = new Audio();
         qs.audio.src = url;
-        qs.audio.playbackRate = qs.speed;
+        qs.audio.playbackRate = Math.min(2.5, Math.max(0.5, qs.speed));
         qs.audio.onloadedmetadata = () => animateBar((qs.audio.duration || b.duration) / qs.speed);
         qs.audio.onended = () => (qs.timer = setTimeout(advance, 220 / qs.speed));
         qs.audio.play().catch(() => {
@@ -465,7 +668,7 @@
       if (window.speechSynthesis) {
         const u = new SpeechSynthesisUtterance(b.dialogue);
         u.lang = "zh-CN";
-        u.rate = 1.05 * qs.speed;
+        u.rate = Math.min(2.5, 1.05 * qs.speed);
         u.onend = () => (qs.timer = setTimeout(advance, 200));
         window.speechSynthesis.cancel();
         window.speechSynthesis.speak(u);
@@ -480,7 +683,8 @@
   function play() {
     if (!beats().length) return;
     qs.playing = true;
-    document.getElementById("qsPlayBtn").textContent = "⏸ 暂停";
+    qs.dir = 1;
+    updateJklUi();
     playBeat();
   }
 
@@ -490,8 +694,7 @@
     try {
       window.speechSynthesis?.cancel();
     } catch {}
-    const btn = document.getElementById("qsPlayBtn");
-    if (btn) btn.textContent = "▶ 播放";
+    updateJklUi();
   }
 
   function jump(i) {
@@ -506,13 +709,24 @@
 
   function open({ title = "", variants = [], startIdx = 0, onApprove = null, onReject = null, autoplay = true } = {}) {
     ensureDom();
-    qs.variants = variants.filter((v) => v && Array.isArray(v.beats));
+    qs.variants = variants
+      .filter((v) => v && Array.isArray(v.beats))
+      .map((v) => ({
+        label: v.label || "",
+        beats: v.beats,
+        fullBeats: Array.isArray(v.fullBeats) ? v.fullBeats : v.beats,
+        changedSegNums: Array.isArray(v.changedSegNums) ? v.changedSegNums : [],
+      }));
     if (!qs.variants.length || !qs.variants.some((v) => v.beats.length)) {
       if (typeof window.showToast === "function") window.showToast("这个方案里没有可快播的剧本或镜头内容");
       return false;
     }
     qs.vIdx = Math.max(0, Math.min(qs.variants.length - 1, startIdx));
+    qs.scope = "changed";
     qs.idx = 0;
+    qs.dir = 1;
+    qs.speed = 1;
+    qs.revRate = 1;
     qs.opts = { title, onApprove, onReject };
     qs.open = true;
     qs.colorMap = new Map();

@@ -3750,9 +3750,10 @@ function openQuickScreeningForAnn(ann) {
   const variants = vars
     ? vars.map((_, i) => {
         const view = getActiveVariantView(ann, i);
-        return { label: view._variantLabel, beats: window.QuickScreening.beatsFromProposal(view, ctx) };
+        const pack = window.QuickScreening.beatsFromProposal(view, ctx);
+        return { label: view._variantLabel, ...pack };
       })
-    : [{ label: "", beats: window.QuickScreening.beatsFromProposal(getActiveVariantView(ann), ctx) }];
+    : [{ label: "", ...window.QuickScreening.beatsFromProposal(getActiveVariantView(ann), ctx) }];
   const startIdx = vars ? Number(ai.selectedVariantIdx ?? ai.recommendedIdx ?? 0) || 0 : 0;
   return window.QuickScreening.open({
     title: `${ann.targetLabel || baseV?.title || "AI 改后方案"}`,
