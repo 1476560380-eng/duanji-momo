@@ -387,6 +387,75 @@
           ]
         : [];
 
+    const unitOutlines = ov.unitOutlines || [];
+    const unitCardsHtml = unitOutlines.length
+      ? unitOutlines
+          .map((u, uIdx) => {
+            const firstEp = u.episodes?.[0]?.epNum || u.startEp || 1;
+            const statusPill = u.approved
+              ? `<span class="nv-tag" style="background:rgba(16,185,129,0.16);color:#10b981;border:1px solid rgba(16,185,129,0.35);">🟢 已拍板锁定</span>`
+              : `<span class="nv-tag" style="background:rgba(245,158,11,0.16);color:#f59e0b;border:1px solid rgba(245,158,11,0.35);">🟡 Stage 0 待导演拍板</span>`;
+            const epRows = (u.episodes || [])
+              .map(
+                (ep) => `
+                <div class="nv-unit-ep-row">
+                  <div class="nv-unit-ep-left">
+                    <span class="nv-tag nv-tag-ep">第${String(ep.epNum).padStart(2, "0")}集</span>
+                    <div class="nv-unit-ep-title">${esc(ep.title || `第${ep.epNum}集`)}</div>
+                    <div class="muted-xs">${esc(ep.chaptersText || "")}</div>
+                  </div>
+                  <div class="nv-unit-ep-mid">
+                    ${ep.tone ? `<div class="nv-unit-tone">🎭 ${esc(ep.tone)}</div>` : ""}
+                    <div class="nv-unit-liner">${esc(ep.oneLiner || "（见下方完整大纲）")}</div>
+                    ${ep.openingHook ? `<div class="nv-unit-hook"><strong>⚡前10秒：</strong>${esc(ep.openingHook)}</div>` : ""}
+                    ${ep.endingHook ? `<div class="nv-unit-hook"><strong>🪝集尾断头台：</strong>${esc(ep.endingHook)}</div>` : ""}
+                  </div>
+                  <div class="nv-unit-ep-actions">
+                    ${
+                      ep.chapters?.length
+                        ? `<button type="button" class="btn btn-xs btn-ghost" data-nv-read-chs="${ep.chapters.join(",")}" data-nv-read-scope="all">📖 核对原著</button>`
+                        : ""
+                    }
+                    ${
+                      ep.epNum === (ov.nextEpNum || 1)
+                        ? `<button type="button" class="btn btn-xs btn-primary" data-nv-unit-approve="${esc(u.fileName)}" data-nv-unit-ep="${ep.epNum}" data-nv-unit-idx="${uIdx}">✍️ 写第${String(ep.epNum).padStart(2, "0")}集剧本</button>`
+                        : ep.epNum < (ov.nextEpNum || 1)
+                          ? `<span class="nv-tag nv-tag-ep">✅ 剧本已落盘</span>`
+                          : `<span class="muted-xs" title="单集剧本必须按顺序接力（需读上一集交接因果卡），防跨集断轴">⏳ 待第${String(ep.epNum - 1).padStart(2, "0")}集完成</span>`
+                    }
+                  </div>
+                </div>`
+              )
+              .join("");
+            return `
+            <div class="nv-card nv-unit-card" data-nv-unit-card="${uIdx}">
+              <div class="nv-card-hd">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span>📋 单元分集大纲拍板卡 · ${esc(u.title)}</span>
+                  ${statusPill}
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="muted-xs" title="总控 AI 在线时，点按钮会直接交给当前对话继续；不在线则自动新开 AI 对话接手">${ov.controllerListening ? "🟢 总控 AI 在线接棒中" : "⚪ 总控 AI 未监听（将新开对话接手）"}</span>
+                  <button type="button" class="btn btn-xs btn-ghost" data-nv-unit-toggle-raw="${uIdx}">📄 展开四维锁死表与全文</button>
+                  ${
+                    u.approved
+                      ? ""
+                      : `<button type="button" class="btn btn-sm btn-success" data-nv-unit-approve="${esc(u.fileName)}" data-nv-unit-ep="${ov.nextEpNum || firstEp}" data-nv-unit-idx="${uIdx}">✅ 没问题，拍板 · 继续下一步</button>`
+                  }
+                </div>
+              </div>
+              <div class="nv-unit-ep-list">${epRows || `<div class="muted-note">未解析到分集条目，请展开全文查看。</div>`}</div>
+              <div class="nv-unit-gate-bar">
+                <input type="text" class="nv-unit-note-input" id="nvUnitNote_${uIdx}" value="${esc(u.approvalNote || "")}" placeholder="对这 5 集节奏/边界/钩子有调整意见？直接写在这里，点右侧「提意见修订」或「拍板开写剧本」…" />
+                <button type="button" class="btn btn-xs btn-ghost" data-nv-unit-revise="${esc(u.fileName)}" data-nv-unit-idx="${uIdx}">💬 提交意见修订大纲</button>
+                <button type="button" class="btn btn-xs btn-success" data-nv-unit-approve="${esc(u.fileName)}" data-nv-unit-ep="${ov.nextEpNum || firstEp}" data-nv-unit-idx="${uIdx}">✅ 拍板大纲 · 开写第${String(ov.nextEpNum || firstEp).padStart(2, "0")}集剧本</button>
+              </div>
+              <pre class="nv-unit-raw hidden" id="nvUnitRaw_${uIdx}">${esc(u.rawMarkdown || "")}</pre>
+            </div>`;
+          })
+          .join("")
+      : "";
+
     container.innerHTML = `
       <div class="nv-overview-pane">
         <!-- 1. 原著核心档案卡 -->
@@ -417,6 +486,7 @@
             </div>
           </div>
         </div>
+        ${unitCardsHtml}
 
         <!-- 2. 🔒 世界观铁律 & 🪝 伏笔账本 -->
         <div class="nv-card">
@@ -680,6 +750,79 @@
         );
         await saveDossierPatch({ foreshadowing: nextFs });
       };
+    });
+
+    // v2.4.7: Stage 0 单元大纲拍板卡交互
+    container.querySelectorAll("[data-nv-unit-toggle-raw]").forEach((btn) => {
+      btn.onclick = () => {
+        const rawEl = document.getElementById(`nvUnitRaw_${btn.dataset.nvUnitToggleRaw}`);
+        if (!rawEl) return;
+        const nextHidden = !rawEl.classList.contains("hidden");
+        rawEl.classList.toggle("hidden", nextHidden);
+        btn.textContent = nextHidden ? "📄 展开四维锁死表与全文" : "🔼 收起大纲全文";
+      };
+    });
+    let unitGateBusy = false;
+    const submitUnitGate = async ({ fileName, action, epNum, idx }) => {
+      if (unitGateBusy) return;
+      const noteEl = document.getElementById(`nvUnitNote_${idx}`);
+      const note = noteEl ? noteEl.value.trim() : "";
+      if (action === "revise" && !note) {
+        toast("请先在输入框写下希望修订的大纲意见，再点击提交");
+        noteEl?.focus();
+        return;
+      }
+      if (action === "approve" && !window.confirm(`确认拍板该单元大纲，并直发 AI 开写第${String(epNum).padStart(2, "0")}集正式剧本？`)) return;
+      unitGateBusy = true;
+      container.querySelectorAll("[data-nv-unit-approve],[data-nv-unit-revise]").forEach((b) => (b.disabled = true));
+      toast(action === "approve" ? `🚀 正在拍板大纲并直发开写第${String(epNum).padStart(2, "0")}集剧本…` : "💬 正在提交大纲修订意见给 AI…");
+      try {
+        const resp = await fetch(apiUrl("/api/novel/unit-outline/approve"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fileName, action, epNum, note, autoDispatch: true }),
+        });
+        const data = await resp.json();
+        if (!data.ok) {
+          toast(`操作失败：${data.error || "未知错误"}`);
+          return;
+        }
+        if (data.handoff === "controller") {
+          toast(action === "approve"
+            ? `✅ 已拍板！已交棒给总控 AI，正在开写第${String(epNum).padStart(2, "0")}集剧本，落盘后审片台自动刷新`
+            : "✅ 修改意见已交给总控 AI，修订完会自动刷新这张卡");
+        } else if (data.dispatched) {
+          toast(`✅ 已记录并直发 AI 任务「${data.conversationTitle}」，落盘后审片台会自动热刷新！`);
+        } else {
+          try { await navigator.clipboard?.writeText(data.prompt || ""); } catch {}
+          toast(`✅ 拍板/意见已落盘（${data.dispatchError || "指令已复制，可直接粘贴给 AI 执行"}）`);
+        }
+        await fetchOverview();
+        renderMainView();
+      } catch (err) {
+        toast(`提交失败：${err.message || err}`);
+      } finally {
+        unitGateBusy = false;
+        container.querySelectorAll("[data-nv-unit-approve],[data-nv-unit-revise]").forEach((b) => (b.disabled = false));
+      }
+    };
+    container.querySelectorAll("[data-nv-unit-approve]").forEach((btn) => {
+      btn.onclick = () =>
+        submitUnitGate({
+          fileName: btn.dataset.nvUnitApprove,
+          action: "approve",
+          epNum: Number(btn.dataset.nvUnitEp || 1),
+          idx: btn.dataset.nvUnitIdx,
+        });
+    });
+    container.querySelectorAll("[data-nv-unit-revise]").forEach((btn) => {
+      btn.onclick = () =>
+        submitUnitGate({
+          fileName: btn.dataset.nvUnitRevise,
+          action: "revise",
+          epNum: 1,
+          idx: btn.dataset.nvUnitIdx,
+        });
     });
   }
 

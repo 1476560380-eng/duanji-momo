@@ -1,5 +1,16 @@
 # 版本更新记录（CHANGELOG）
 
+## v2.4.8（2026-12-23）
+- **生产节奏定案：一条龙 + 错峰流水线（[multi_agent_workflow.md](rules_and_guides/multi_agent_workflow.md) 第六节）**：只保留「每 5 集拍板单元大纲」与「分镜层看片改稿」两个人工节点；单集剧本写完不停顿，直接剧本→分镜→质检→双轨资产卡→同步墨鱼丸；第 2 集起剧本与上一集分镜错峰并行（每环节仍单棒顺写）；大改自动复核三端接口；审片修改自动沉淀品味库；总控每 2～3 集换窗接力。
+- **审片台一键交棒（[review_server.mjs](tools/review_server.mjs) / [wait_gate.py](scripts/wait_gate.py)）**：导演点「✅ 没问题，拍板 · 继续下一步」或「点此定稿」→ 写入 `05_审片复盘/gate_queue.json` → 当前总控对话直接接力（总控不在线时自动兜底新开 AI 对话）；拍板卡显示「🟢 总控 AI 在线接棒中」。
+- **交付自检（[project_doctor.py](scripts/project_doctor.py)）**：8 项联通体检（剧库 / 热同步绑定 / 僵尸绑定 / 身份证一致 / 热桥 / 审片台在线 / 注册一致 / 原著大纲可读），全绿才允许汇报完成。
+- 修复：单元大纲卡清洗 `**`、反引号与行号噪声；按端口清理残留旧版后台进程。
+
+## v2.4.7（2026-12-23）
+- **Stage 0 单元大纲拍板卡**：融入「📖 小说原著 · 原著总览」，展示每集章号 / 主基调 / 一句话爽点 / 前 10 秒 / 集尾断头台，支持提意见修订与拍板，单集剧本须按顺序接力、防连点重复派单。
+- **0 分镜纯剧本直审**：单集剧本落盘即出现在「② 剧本分镜」并复用 A/B/C 三视图；纯剧本集自动避开剪辑/对照/交付页；未绑定墨鱼丸的新工作区默认隔离到本地工作区防串剧。
+- **SSE 实时热刷新（`/api/events`）**：监听 02/03/04/01 目录，落盘 0.8 秒推送前端无感刷新（忽略 `_` 开头自动索引防回环）。
+
 ## v2.4.6（2026-12-23）
 - **新增第 0 步「📖 小说原著」总控专房（[novel_studio.mjs](tools/novel_studio.mjs) / [novel_studio.js](tools/review_ui/novel_studio.js) / [novel_studio.css](tools/review_ui/novel_studio.css) / [adaptation_engine.mjs](tools/adaptation_engine.mjs) / [review_server.mjs](tools/review_server.mjs)）**：
   - 底部主线栏最左侧（`媒体弹药库` 左侧）补齐第 0 步 **`📖 小说原著`** 入口，打通「`📖 小说原著` → `📁 媒体弹药库` → `① 创作·一审` → `② 剧本分镜` → `③ 精审·二审对照`」全链路，兼容影院深灰与墨鱼丸简白双主题；

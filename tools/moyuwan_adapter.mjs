@@ -163,19 +163,120 @@ function parseEpisodeOverview(raw) {
     return rows;
   };
 
+  // Pre-parse section IV script blocks (### 第0X段 · 标题) for titles, 【人物：...】 and optional director beat tags
+  const scriptMetaBySeg = new Map();
+  const sec4 = raw.match(/##\s+四、[^\n]*\n([\s\S]*)$/)?.[1] || "";
+  if (sec4) {
+    const segChunks = sec4.split(/(?=^###\s+第\s*0*\d+\s*段)/m);
+    for (const chunk of segChunks) {
+      const hm = chunk.match(/^###\s+第\s*0*(\d+)\s*段(?:\s*[·\-—：:]\s*([^（(\n]+))?/);
+      if (!hm) continue;
+      const sn = Number(hm[1]);
+      const title = (hm[2] || "").trim();
+      const charM = chunk.match(/【(?:出场)?人物[：:]\s*([^】\n]+)】/);
+      const segChars = charM
+        ? charM[1]
+            .split(/[、,，\s]+/)
+            .map((x) => x.replace(/[（(][^）)]*[）)]/g, "").trim())
+            .filter(Boolean)
+        : [];
+      const pickMeta = (re) => {
+        const m = chunk.match(re);
+        return m ? m[1].trim() : "";
+      };
+      const tagLine = pickMeta(/>\s*\*\*戏份标签\*\*[：:]\s*([^\n|｜]+)/);
+      const energyRaw = pickMeta(/\*\*爽感强度\*\*[：:]\s*(\d{1,3})/);
+      const thrill = pickMeta(/>\s*\*\*爽感抓力\*\*[：:]\s*([^\n]+)/);
+      const actionsLine = pickMeta(/>\s*\*\*人物行动\*\*[：:]\s*([^\n]+)/);
+      const actions = actionsLine
+        ? actionsLine
+            .split(/[｜|]/)
+            .map((p) => {
+              const mm = p.trim().match(/^([^：:]+)[：:]\s*(.+)$/);
+              return mm ? { who: mm[1].trim(), act: mm[2].trim() } : null;
+            })
+            .filter(Boolean)
+        : [];
+      scriptMetaBySeg.set(sn, {
+        title,
+        chars: segChars,
+        tag: tagLine,
+        energy: energyRaw ? Math.max(25, Math.min(100, Number(energyRaw))) : 0,
+        thrill,
+        actions,
+      });
+    }
+  }
+
+  const inferBeatMeta = (summary, hook, idx, total) => {
+    const txt = `${summary || ""} ${hook || ""}`;
+    if (/偏平|可压短|算账|过渡|念账本|独角戏/.test(txt)) {
+      return { tag: "🟡 偏平·可压短/加梗", shortTag: "偏平警告", energy: 46, tone: "warn", warn: true };
+    }
+    if (/吞噬|守墓人|团灭|黑雾|暗黑|集尾大钩子|强钩第/.test(txt) || idx === total - 1) {
+      return { tag: "💥 暗黑反转/强钩", shortTag: "暗黑绝杀", energy: 96, tone: "dark", warn: false };
+    }
+    if (/爆笑|巴掌|抢注|笑疯|默哀|太刑|卧龙凤雏|沙雕|狂喜/.test(txt)) {
+      return { tag: "😂 爆笑解压", shortTag: "爆笑解压", energy: 90, tone: "comedy", warn: false };
+    }
+    if (/查无此人|悬疑|敲门|诡异|惊悚|蒸发/.test(txt)) {
+      return { tag: "🧊 悬疑惊吓", shortTag: "悬疑惊吓", energy: 84, tone: "suspense", warn: false };
+    }
+    if (/造界|虚无空间|黑曜石|巨塔|奇观|幽蓝火炬|长廊/.test(txt)) {
+      return { tag: "⚡ 奇观反差", shortTag: "奇观反差", energy: 88, tone: "epic", warn: false };
+    }
+    if (idx === 0 || /冷开场|开场|辞职|打脸|头号玩家/.test(txt)) {
+      return { tag: "🔥 开场抓人", shortTag: "开场抓人", energy: 84, tone: "hot", warn: false };
+    }
+    if (/群像|合拢|热血|基建|科技树/.test(txt)) {
+      return { tag: "🔥 群像抬升", shortTag: "群像抬升", energy: 82, tone: "hot", warn: false };
+    }
+    return { tag: "🎬 剧情推进", shortTag: "剧情推进", energy: 74, tone: "normal", warn: false };
+  };
+
   const sec1 = raw.match(/##\s+一、[^\n]*\n([\s\S]*?)(?=\n##\s+|$)/)?.[1] || raw;
-  for (const cells of parseMdTable(sec1)) {
-    const segM = cells[0]?.match(/第\s*0*(\d+)\s*段/);
-    if (!segM) continue;
+  const rawOutlineRows = parseMdTable(sec1).filter((cells) => cells[0]?.match(/第\s*0*(\d+)\s*段/));
+  rawOutlineRows.forEach((cells, idx) => {
+    const segM = cells[0].match(/第\s*0*(\d+)\s*段/);
+    const sn = Number(segM[1]);
+    const sm = scriptMetaBySeg.get(sn) || {};
+    const inferred = inferBeatMeta(cells[4], cells[5], idx, rawOutlineRows.length);
+    const finalTag = sm.tag || inferred.tag;
+    const isWarn = /偏平|警告|🟡|⚠️/.test(finalTag) || (inferred.warn && !sm.tag);
+    const tone = isWarn
+      ? "warn"
+      : /🧊|悬疑|惊吓|冷静|真相/.test(finalTag)
+      ? "suspense"
+      : /💥|暗黑|残酷|绝杀|大钩/.test(finalTag)
+      ? "dark"
+      : /😂|爆笑|喜剧|解压/.test(finalTag)
+      ? "comedy"
+      : /⚡|奇观|造界/.test(finalTag)
+      ? "epic"
+      : /🔥|开场|打脸|高能|群像|抬升|高燃|觉醒/.test(finalTag)
+      ? "hot"
+      : inferred.tone;
+    const shortTag = finalTag.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, "").split(/[·×/／(（]/)[0].trim().slice(0, 6) || inferred.shortTag;
+    const durNumM = String(cells[1] || "").match(/(\d+(?:\.\d+)?)/);
     overview.outlineRows.push({
-      segNum: Number(segM[1]),
+      segNum: sn,
+      title: sm.title || `第${String(sn).padStart(2, "0")}段`,
       duration: cells[1] || "",
+      durationSec: durNumM ? Number(durNumM[1]) : 25,
       shotCount: cells[2] || "",
       scene: cells[3] || "",
       summary: cells[4] || "",
       hook: cells[5] || "",
+      chars: sm.chars || [],
+      tag: finalTag,
+      shortTag,
+      tone,
+      warn: isWarn,
+      energy: sm.energy || inferred.energy,
+      thrill: sm.thrill || "",
+      actions: sm.actions || [],
     });
-  }
+  });
 
   // Parse character appearance bullets from ## 二、...角色资产 so every character card also shows "长什么样/什么气质"
   const appearanceMap = new Map();
@@ -235,7 +336,7 @@ export function findMatchingScript(docName) {
   if (!fs.existsSync(scriptDir)) return { fileName: null, segments: {}, overview: null };
   const files = fs
     .readdirSync(scriptDir)
-    .filter((f) => f.endsWith(".md") && !f.startsWith("_") && !f.includes("台词审校单"));
+    .filter((f) => f.endsWith(".md") && !f.startsWith("_") && !f.includes("台词审校单") && !/第\s*\d+\s*[-~～—]\s*\d+\s*集/.test(f));
 
   if (!files.length) return { fileName: null, segments: {}, overview: null };
 
@@ -276,7 +377,10 @@ export function findMatchingScript(docName) {
     const headerLine = part.split("\n")[0];
     segments[segNum] = {
       heading: headerLine.replace(/^###?\s+/, "").trim(),
-      text: hm[2].replace(/\n---\s*$/, "").trim(),
+      text: hm[2]
+        .replace(/^>\s*\*\*(?:戏份标签|爽感抓力|人物行动)\*\*[^\n]*\n?/gm, "")
+        .replace(/\n---\s*$/, "")
+        .trim(),
     };
   }
   return { fileName: chosen, segments, overview };
@@ -365,9 +469,101 @@ function loadPureWorkspaceDrama() {
       }
     }
   }
+
+  // v2.4.7: 0 分镜纯剧本直审模式 —— 自动纳入 02_拆段大纲/ 中尚未拆分镜的单集剧本
+  const scriptDir = getWs().scriptDir;
+  if (scriptDir && fs.existsSync(scriptDir)) {
+    const existingEpNums = new Set();
+    for (const d of docs) {
+      const m = String(d.name || "").match(/第\s*0*(\d+)\s*集/);
+      if (m) existingEpNums.add(Number(m[1]));
+    }
+    const scriptFiles = fs
+      .readdirSync(scriptDir)
+      .filter(
+        (f) =>
+          f.endsWith(".md") &&
+          !f.startsWith("_") &&
+          !f.includes("台词审校单") &&
+          !/第\s*\d+\s*[-~～—]\s*\d+\s*集/.test(f)
+      )
+      .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
+
+    for (const sf of scriptFiles) {
+      const epM = sf.match(/第\s*0*(\d+)\s*集/);
+      const epNum = epM ? Number(epM[1]) : null;
+      if (epNum != null && existingEpNums.has(epNum)) continue;
+
+      const raw = fs.readFileSync(path.join(scriptDir, sf), "utf8");
+      const overview = parseEpisodeOverview(raw);
+      const bodySection = raw.includes("## 四、")
+        ? raw.split("## 四、", 2)[1].split(/\n## 五、/, 1)[0]
+        : raw.match(/##\s+[^\n]*剧本[^\n]*\n([\s\S]*?)(?=\n##\s+|$)/)?.[1] || raw;
+
+      const segMap = {};
+      const parts = bodySection.split(/\n(?=###?\s+第\s*\d+\s*段)/);
+      for (const part of parts) {
+        const hm = part.match(/^###?\s+第\s*0*(\d+)\s*段[^\n]*\n([\s\S]*)/);
+        if (!hm) continue;
+        const segNum = Number(hm[1]);
+        const headerLine = part.split("\n")[0];
+        segMap[segNum] = {
+          heading: headerLine.replace(/^###?\s+/, "").trim(),
+          text: hm[2]
+            .replace(/^>\s*\*\*(?:戏份标签|爽感抓力|人物行动)\*\*[^\n]*\n?/gm, "")
+            .replace(/\n---\s*$/, "")
+            .trim(),
+        };
+      }
+
+      const segNums = Object.keys(segMap)
+        .map(Number)
+        .sort((a, b) => a - b);
+      if (!segNums.length && overview?.outlineRows?.length) {
+        for (const r of overview.outlineRows) {
+          segNums.push(r.segNum);
+          segMap[r.segNum] = {
+            heading: `第${String(r.segNum).padStart(2, "0")}段 · ${r.title || r.scene || ""}`,
+            text: r.summary || "",
+          };
+        }
+      }
+      if (!segNums.length) continue;
+
+      const docId = `script:${sf}`;
+      docs.push({ id: docId, name: sf, isScriptOnly: true });
+      for (const segNum of segNums) {
+        const row = (overview?.outlineRows || []).find((r) => r.segNum === segNum);
+        const dur = Number(row?.durationSec) || 28;
+        const cleanRowTitle = row?.title && !/^第\s*\d+\s*段$/.test(row.title) ? row.title : "";
+        const videoId = `${docId}:${String(segNum).padStart(2, "0")}`;
+        videos.push({
+          id: videoId,
+          docId,
+          docName: sf,
+          chapterNumber: epNum || 1,
+          segNum,
+          number: String(segNum).padStart(2, "0"),
+          title: cleanRowTitle ? `第${String(segNum).padStart(2, "0")}段 · ${cleanRowTitle}` : `第${String(segNum).padStart(2, "0")}段`,
+          duration: dur,
+          content: "",
+          shots: [],
+          script: segMap[segNum] || null,
+          scriptFileName: sf,
+          scriptOverview: overview || null,
+          outerMeta: null,
+          moyuwanVideos: [],
+          activeMoyuwanVideoId: null,
+          boundAssets: [],
+          isScriptOnly: true,
+        });
+      }
+    }
+  }
+
   return {
     id: "__workspace__",
-    name: "本地工作区（03_分镜成品）",
+    name: "本地工作区（剧本与分镜）",
     source: "workspace",
     documents: docs,
     videos,
@@ -543,8 +739,15 @@ export async function loadDramaData(dramaId) {
   try {
     const wsDrama = loadPureWorkspaceDrama();
     const existingNames = new Set(documents.map((d) => String(d.name || "").trim()));
+    const epOf = (nm) => {
+      const m = String(nm || "").match(/第\s*0*(\d+)\s*集/);
+      return m ? Number(m[1]) : null;
+    };
+    const existingEps = new Set(documents.map((d) => epOf(d.name)).filter((n) => n != null));
     for (const wDoc of wsDrama.documents || []) {
       if (!wDoc?.name || existingNames.has(String(wDoc.name).trim())) continue;
+      // 纯剧本集：若墨鱼丸里已有同集分镜，则不重复挂出剧本占位集
+      if (wDoc.isScriptOnly && existingEps.has(epOf(wDoc.name))) continue;
       documents.push({ ...wDoc, isLocalUnsynced: true });
       const wVideos = (wsDrama.videos || [])
         .filter((v) => v.docId === wDoc.id)

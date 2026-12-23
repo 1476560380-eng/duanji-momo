@@ -755,3 +755,104 @@ body.theme-light .sb-char-step-item {
   border-color: #e2e8f0;
   color: #1e293b;
 }
+
+/* v2.4.7 Stage 0 单元分集大纲拍板卡（兼容深色与简白双主题） */
+.nv-unit-card {
+  border-color: rgba(245, 158, 11, 0.35);
+}
+.nv-unit-ep-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nv-unit-ep-row {
+  display: grid;
+  grid-template-columns: 185px 1fr auto;
+  gap: 12px;
+  align-items: start;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-card-subtle, rgba(255, 255, 255, 0.025));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  font-size: 12.5px;
+}
+.nv-unit-ep-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nv-unit-ep-title {
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.35;
+}
+.nv-unit-ep-mid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.nv-unit-tone {
+  font-size: 11.5px;
+  color: var(--accent-text, #93c5fd);
+  font-weight: 600;
+}
+.nv-unit-liner {
+  color: var(--text);
+  line-height: 1.5;
+}
+.nv-unit-hook {
+  font-size: 11.5px;
+  color: var(--text-muted, #94a3b8);
+  line-height: 1.45;
+}
+.nv-unit-ep-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-end;
+}
+.nv-unit-gate-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  flex-wrap: wrap;
+}
+.nv-unit-note-input {
+  flex: 1;
+  min-width: 240px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--bg-input, rgba(0, 0, 0, 0.22));
+  color: var(--text);
+  font-size: 12px;
+}
+.nv-unit-raw {
+  margin-top: 10px;
+  max-height: 460px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--bg-input, rgba(0, 0, 0, 0.28));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+body[data-theme="light"] .nv-unit-ep-row {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+}
+body[data-theme="light"] .nv-unit-note-input,
+body[data-theme="light"] .nv-unit-raw {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}

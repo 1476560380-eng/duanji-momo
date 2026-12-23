@@ -592,6 +592,9 @@ const state = {
   sbScriptScope: "full", // full | seg (used in 'script' mode)
   sbFilterChar: "", // character name highlight filter in overview/script
   sbCharOnlyMode: false, // when true in full-script mode, hide segments without active character
+  sbOvLayout: "A", // A (心跳+审戏卡) | B (人物泳道) | C (秒数节奏波浪)
+  sbOvCompact: false, // compact mode for Layout A
+  sbOvSelectedSeg: 0, // highlighted segment in overview A/B/C
 
   // Track & Composer
   selectedTrack: "分镜",
@@ -871,8 +874,15 @@ async function init() {
   const urlDocRaw = urlParams.get("doc") || "";
   const urlDrama = urlDramaRaw && state.dramas.some((d) => d.id === urlDramaRaw) ? urlDramaRaw : null;
   const boundDrama = res.workspace?.moyuwanDramaId && state.dramas.some((d) => d.id === res.workspace.moyuwanDramaId) ? res.workspace.moyuwanDramaId : null;
+  const isUnboundCustomWs = Boolean(res.workspace && !res.workspace.isDefault && !res.workspace.moyuwanDramaId);
   const restoredDrama = savedNav.dramaId && state.dramas.some((d) => d.id === savedNav.dramaId) ? savedNav.dramaId : null;
-  state.currentDramaId = urlDrama || boundDrama || restoredDrama || res.activeId || state.dramas[0]?.id;
+  state.currentDramaId =
+    urlDrama ||
+    boundDrama ||
+    (isUnboundCustomWs ? "__workspace__" : null) ||
+    restoredDrama ||
+    res.activeId ||
+    state.dramas[0]?.id;
   $("dramaSelect").value = state.currentDramaId;
   const canRestoreNav = Boolean(!urlDocRaw && restoredDrama && restoredDrama === state.currentDramaId);
   await loadSelectedDrama(state.currentDramaId, {
@@ -882,9 +892,13 @@ async function init() {
   bindGlobalEvents();
   initSplitters();
   initSpeechRecognition();
-  if (savedNav.page && ["create", "media", "scriptboard", "edit", "compare", "deliver"].includes(savedNav.page)) {
+  if (getDocVideos().length === 0) {
+    // 刚开盘的新项目（仅有原著/Stage 0 大纲、尚未有分镜或单集剧本）：自动直达「📖 小说原著」单元大纲拍板卡
+    switchPage("novel");
+  } else if (savedNav.page && ["novel", "create", "media", "scriptboard", "edit", "compare", "deliver"].includes(savedNav.page)) {
     switchPage(savedNav.page);
   }
+  initWorkspaceLiveEvents();
   let bootedToolVersion = "";
   try {
     const vInfo = await reviewApi.listVersions(state.currentDramaId);
@@ -922,6 +936,48 @@ async function init() {
   if ($("reelTtsChk")?.checked) prefetchCurrentSegmentTts(true);
 }
 
+function initWorkspaceLiveEvents() {
+  if (window.__WS_SSE_SOURCE__) {
+    try { window.__WS_SSE_SOURCE__.close(); } catch {}
+  }
+  if (typeof EventSource === "undefined") return;
+  // EventSource 无法带 X-Workspace 头，必须显式用 ?ws= 锁定与当前页面一致的工作区（防监听到默认仓）
+  const wsId = window.__REVIEW_WS__ || new URLSearchParams(window.location.search).get("ws") || "default";
+  const sseUrl = `/api/events?ws=${encodeURIComponent(wsId)}`;
+  const es = new EventSource(sseUrl);
+  window.__WS_SSE_SOURCE__ = es;
+  let reloadTimer = null;
+  es.addEventListener("workspace-changed", (ev) => {
+    let info = {};
+    try { info = JSON.parse(ev.data || "{}"); } catch {}
+    if (reloadTimer) clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(async () => {
+      const ae = document.activeElement;
+      const isTyping = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable);
+      if (isTyping) {
+        showToast(`⚡ 检测到新文件「${info.file || "更新"}」，输入完成后将自动同步`);
+        return;
+      }
+      try {
+        const hadVideos = getDocVideos().length;
+        await loadSelectedDrama(state.currentDramaId, {
+          preferDocName: state.currentDocName,
+          preferVideoId: state.currentVideoId,
+        });
+        if (state.activePage === "novel" || info.scope === "script" || info.scope === "novel") {
+          window.NovelStudio?.refresh?.();
+        }
+        const nowVideos = getDocVideos().length;
+        if (hadVideos === 0 && nowVideos > 0 && info.scope === "script") {
+          showToast(`✨ 检测到新剧本「${info.file || ""}」，已自动加载到「② 剧本分镜」`);
+        } else {
+          showToast(`⚡ 工作区已热更新（${info.file || info.scope || "最新内容"}）`);
+        }
+      } catch {}
+    }, 350);
+  });
+}
+
 async function loadSelectedDrama(dramaId, opts = {}) {
   state.currentDramaId = dramaId;
   if ($("dramaSelect")) $("dramaSelect").value = dramaId;
@@ -950,9 +1006,20 @@ async function loadSelectedDrama(dramaId, opts = {}) {
 }
 
 function renderAll() {
+  // 纯剧本集（尚未拆分镜）没有镜头/视频，剪辑/对照/交付页无内容可渲染，自动落到「② 剧本分镜」
+  const cv = getCurrentVideo();
+  const forceScriptBoard = Boolean(cv?.isScriptOnly && ["edit", "compare", "deliver", "media"].includes(state.activePage));
   renderSegmentBar();
-  renderCurrentSegment();
-  renderActivePageContent();
+  try {
+    renderCurrentSegment();
+  } catch (err) {
+    if (!cv?.isScriptOnly) throw err;
+  }
+  if (forceScriptBoard) {
+    switchPage("scriptboard");
+  } else {
+    renderActivePageContent();
+  }
   updateGlobalCounts();
 }
 
@@ -4601,25 +4668,373 @@ function renderEpisodeOverviewPane(v) {
     pane.innerHTML = `<div class="sb-ov-card"><div class="muted-note">本集尚未生成「大纲与人物任务清单」（可在 02_拆段大纲/ 补齐后自动呈现）。</div></div>`;
     return;
   }
+
   const filterChar = state.sbFilterChar || "";
   const chars = ov.characters || [];
   const rows = ov.outlineRows || [];
+  const layout = ["A", "B", "C"].includes(state.sbOvLayout) ? state.sbOvLayout : "A";
+  const compactA = Boolean(state.sbOvCompact);
+
+  const TONE_PALETTE = {
+    hot: { color: "#fb923c", bg: "rgba(249,115,22,0.14)", border: "rgba(249,115,22,0.46)" },
+    epic: { color: "#a78bfa", bg: "rgba(139,92,246,0.14)", border: "rgba(139,92,246,0.46)" },
+    warn: { color: "#facc15", bg: "rgba(234,179,8,0.14)", border: "rgba(234,179,8,0.52)" },
+    suspense: { color: "#22d3ee", bg: "rgba(6,182,212,0.14)", border: "rgba(6,182,212,0.46)" },
+    comedy: { color: "#34d399", bg: "rgba(16,185,129,0.14)", border: "rgba(16,185,129,0.46)" },
+    dark: { color: "#f87171", bg: "rgba(239,68,68,0.14)", border: "rgba(239,68,68,0.50)" },
+    normal: { color: "#60a5fa", bg: "rgba(59,130,246,0.13)", border: "rgba(59,130,246,0.42)" },
+  };
+
+  // Client-side fallback inference (works even before backend restart or on legacy episodes)
+  const inferClientBeat = (summary, hook, idx, total) => {
+    const txt = `${summary || ""} ${hook || ""}`;
+    if (/偏平|可压短|算账|过渡|念账本|独角戏/.test(txt)) {
+      return { tag: "🟡 偏平·可压短/加梗", shortTag: "偏平警告", energy: 46, tone: "warn", warn: true };
+    }
+    if (/吞噬|守墓人|团灭|黑雾|暗黑|集尾大钩子|强钩第|全网扩张/.test(txt) || idx === total - 1) {
+      return { tag: "💥 暗黑反转/强钩", shortTag: "暗黑绝杀", energy: 95, tone: "dark", warn: false };
+    }
+    if (/爆笑|巴掌|抢注|笑疯|默哀|太刑|卧龙凤雏|沙雕|狂喜|撸树|生存游戏/.test(txt)) {
+      return { tag: "😂 爆笑解压", shortTag: "爆笑解压", energy: 90, tone: "comedy", warn: false };
+    }
+    if (/查无此人|悬疑|敲门|诡异|惊悚|蒸发|无数值|真相/.test(txt)) {
+      return { tag: "🧊 悬疑反转", shortTag: "悬疑反转", energy: 82, tone: "suspense", warn: false };
+    }
+    if (/造界|虚无空间|黑曜石|巨塔|奇观|幽蓝火炬|长廊/.test(txt)) {
+      return { tag: "⚡ 奇观反差", shortTag: "奇观反差", energy: 88, tone: "epic", warn: false };
+    }
+    if (idx === 0 || /冷开场|开场|辞职|打脸|头号玩家/.test(txt)) {
+      return { tag: "🔥 开场抓人", shortTag: "开场抓人", energy: 84, tone: "hot", warn: false };
+    }
+    if (/群像|合拢|热血|基建|科技树/.test(txt)) {
+      return { tag: "🔥 群像抬升", shortTag: "群像抬升", energy: 82, tone: "hot", warn: false };
+    }
+    return { tag: "🎬 剧情推进", shortTag: "剧情推进", energy: 74, tone: "normal", warn: false };
+  };
+
+  // Enrich each row cleanly with ZERO duplicate text
+  const segItems = rows.map((r, idx) => {
+    const dv = docVids.find((x) => Number(x.segNum) === Number(r.segNum));
+    const segLabel = `第${String(r.segNum).padStart(2, "0")}段`;
+    const rawHeadingTitle = String(dv?.script?.heading || "")
+      .replace(/^第\s*0*\d+\s*段\s*[·\-—：:]?\s*/, "")
+      .replace(/[（(][^）)]*[）)]\s*$/, "")
+      .trim();
+    const cleanTitle = (r.title && r.title !== segLabel ? r.title : rawHeadingTitle) || "";
+    const baseChars = Array.isArray(r.chars) && r.chars.length
+      ? r.chars
+      : chars
+          .filter((c) => (c.segNums || []).includes(Number(r.segNum)))
+          .map((c) => c.name.replace(/[（(][^）)]*[）)]/g, "").trim());
+    const uniqChars = [...new Set(baseChars.filter(Boolean))];
+    const inferred = inferClientBeat(r.summary, r.hook, idx, rows.length);
+    const tone = r.tone && TONE_PALETTE[r.tone] ? r.tone : inferred.tone;
+    const pal = TONE_PALETTE[tone] || TONE_PALETTE.normal;
+    const durSec = Number(r.durationSec) || Number(dv?.duration) || 25;
+    const hasExplicitActions = Array.isArray(r.actions) && r.actions.length > 0;
+    return {
+      ...r,
+      segLabel,
+      title: cleanTitle,
+      durSec,
+      durText: r.duration || `${durSec}秒`,
+      chars: uniqChars,
+      pal,
+      tone,
+      warn: typeof r.warn === "boolean" ? r.warn : inferred.warn,
+      energy: Number(r.energy) || inferred.energy,
+      tag: r.tag || inferred.tag,
+      shortTag: r.shortTag || inferred.shortTag,
+      thrill: String(r.thrill || "").trim(), // 仅在有独立爽感说明时才展示，绝不拿 hook 重复凑数
+      actions: hasExplicitActions ? r.actions : [], // 仅在有独立人物动词时才展示，绝不抄袭 summary 凑数
+      dv,
+    };
+  });
+
+  // Character hit set for highlight filtering
   const hitSegSet = new Set();
   if (filterChar) {
+    const cleanFilter = filterChar.replace(/[（(][^）)]*[）)]/g, "").trim();
     const cObj = chars.find((c) => c.name === filterChar);
     if (cObj?.segNums?.length) cObj.segNums.forEach((n) => hitSegSet.add(Number(n)));
+    segItems.forEach((it) => {
+      if (it.chars.some((nm) => nm.includes(cleanFilter) || cleanFilter.includes(nm))) hitSegSet.add(Number(it.segNum));
+    });
     docVids.forEach((dv) => {
       if (matchCharInText(filterChar, dv.script?.text || "") || matchCharInText(filterChar, dv.outerMeta?.characters || "")) {
         hitSegSet.add(Number(dv.segNum));
       }
     });
   }
+  const isSegDim = (segNum) => Boolean(filterChar && !hitSegSet.has(Number(segNum)));
+
+  // Active selected segment in overview (defaults to current segment or first)
+  let selSegNum = Number(state.sbOvSelectedSeg || v?.segNum || segItems[0]?.segNum || 1);
+  if (!segItems.some((x) => Number(x.segNum) === selSegNum) && segItems.length) {
+    selSegNum = Number(segItems[0].segNum);
+  }
+  const selItem = segItems.find((x) => Number(x.segNum) === selSegNum) || segItems[0] || null;
+
+  // Build Layout A HTML (Heartbeat strip + vertical director beat cards)
+  const renderLayoutA = () => {
+    const stripHtml = segItems
+      .map((s, idx) => {
+        const isSel = Number(s.segNum) === selSegNum;
+        return `<button type="button" class="sb-ov-hb-pill ${isSel ? "is-sel" : ""} ${isSegDim(s.segNum) ? "is-dim" : ""}" data-ov-sel-seg="${s.segNum}" data-ov-scroll="1" style="background:${s.pal.bg};border-color:${s.pal.border};color:${s.pal.color};">
+            <span class="mono">${String(s.segNum).padStart(2, "0")}</span>
+            <span>${escapeHtml(s.shortTag)}</span>
+            <span class="mono" style="opacity:0.78;">${s.durSec}s</span>
+          </button>${idx < segItems.length - 1 ? `<span class="sb-ov-hb-arrow">→</span>` : ""}`;
+      })
+      .join("");
+
+    const cardsHtml = segItems
+      .map((s) => {
+        const isSel = Number(s.segNum) === selSegNum;
+        const isHit = filterChar && hitSegSet.has(Number(s.segNum));
+        const headName = s.title ? `${s.segLabel} · ${s.title}` : s.segLabel;
+        if (compactA) {
+          return `<div id="sbOvCard_${s.segNum}" class="sb-ov-row-clean is-compact ${isSel ? "is-sel" : ""} ${isHit ? "is-char-hit" : ""} ${isSegDim(s.segNum) ? "is-dim" : ""}" data-ov-sel-seg="${s.segNum}" style="border-left:3px solid ${s.pal.color};">
+            <div class="sb-ov-acard-compact-main">
+              <strong style="color:#93c5fd;">${escapeHtml(headName)}</strong>
+              <span class="muted-xs mono">${escapeHtml(s.durText)}</span>
+              <span class="sb-ov-mood-tag" style="background:${s.pal.bg};border-color:${s.pal.border};color:${s.pal.color};">${escapeHtml(s.tag)}</span>
+              <span class="muted-xs sb-ov-compact-verbs">${escapeHtml(s.summary || "")}</span>
+            </div>
+            <div class="sb-ov-card-btns">
+              <button type="button" class="btn btn-xs btn-ghost" data-ov-edit-seg="${s.segNum}">💬 改这段</button>
+              <button type="button" class="btn btn-xs btn-ghost" data-ov-jump-seg="${s.segNum}">看剧本 →</button>
+            </div>
+          </div>`;
+        }
+        return `<div id="sbOvCard_${s.segNum}" class="sb-ov-row-clean ${isSel ? "is-sel" : ""} ${isHit ? "is-char-hit" : ""} ${isSegDim(s.segNum) ? "is-dim" : ""}" data-ov-sel-seg="${s.segNum}" style="border-left:3px solid ${s.pal.color};">
+          <div class="sb-ov-clean-left">
+            <div class="sb-ov-clean-seg">${escapeHtml(s.segLabel)} <span class="muted-xs mono">${escapeHtml(s.durText)}</span></div>
+            ${s.title ? `<div class="sb-ov-clean-title">${escapeHtml(s.title)}</div>` : ""}
+            <span class="sb-ov-mood-tag" style="background:${s.pal.bg};border-color:${s.pal.border};color:${s.pal.color};">${escapeHtml(s.tag)}</span>
+          </div>
+          <div class="sb-ov-clean-mid">
+            <div class="sb-ov-clean-scene">
+              <span>📍 ${escapeHtml(s.scene || "—")}</span>
+              ${s.chars.map((c) => `<span class="sb-ov-mini-char">${escapeHtml(c)}</span>`).join("")}
+            </div>
+            <div class="sb-ov-clean-summary">${escapeHtml(s.summary || "—")}</div>
+            ${
+              s.actions.length
+                ? `<div class="sb-ov-clean-acts">${s.actions
+                    .map((a) => `<span class="sb-ov-act-inline"><strong>${escapeHtml(a.who)}：</strong>${escapeHtml(a.act)}</span>`)
+                    .join("")}</div>`
+                : ""
+            }
+            ${s.thrill ? `<div class="sb-ov-clean-thrill" style="color:${s.pal.color};">⚡ ${escapeHtml(s.thrill)}</div>` : ""}
+            ${s.hook ? `<div class="muted-xs" style="margin-top:2px;">↳ 衔接：${escapeHtml(s.hook)}</div>` : ""}
+          </div>
+          <div class="sb-ov-card-btns">
+            <button type="button" class="btn btn-xs btn-ghost" data-ov-edit-seg="${s.segNum}" title="锁定本段并在右侧直接说怎么改">💬 改</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-ov-jump-seg="${s.segNum}">看剧本 →</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    return `
+      <div class="sb-ov-hb-wrap">
+        <div class="sb-ov-hb-top">
+          <span class="muted-xs" style="font-weight:600;color:var(--text);">💓 本集节奏心跳条（点击节点直达对应审戏卡）</span>
+          <div class="seg-group">
+            <button type="button" class="seg-btn ${!compactA ? "active" : ""}" data-ov-compact="0">展开审戏卡</button>
+            <button type="button" class="seg-btn ${compactA ? "active" : ""}" data-ov-compact="1">紧凑模式</button>
+          </div>
+        </div>
+        <div class="sb-ov-hb-strip">${stripHtml}</div>
+      </div>
+      <div class="sb-ov-acards-list">${cardsHtml}</div>
+    `;
+  };
+
+  // Build Layout B HTML (Dynamic Character Swimlanes — auto-selects top 2 lead characters + NPC lane)
+  const renderLayoutB = () => {
+    const cleanName = (n) => String(n || "").replace(/[（(][^）)]*[）)]/g, "").trim();
+    const charFreq = new Map();
+    segItems.forEach((s) => {
+      s.chars.forEach((c) => {
+        const cn = cleanName(c);
+        if (cn) charFreq.set(cn, (charFreq.get(cn) || 0) + 1);
+      });
+    });
+    const rankedChars =
+      chars.length >= 2
+        ? chars.slice(0, 2).map((c) => ({ name: cleanName(c.name), role: (c.role || "主角线").split(/[·\-]/)[0].trim() }))
+        : [...charFreq.entries()]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 2)
+            .map(([nm]) => ({ name: nm, role: "核心视角" }));
+
+    const colTemplate = `94px repeat(${segItems.length}, minmax(105px, 1fr))`;
+    const headerRow = `<div class="sb-ov-lane-row" style="grid-template-columns:${colTemplate};">
+      <div class="sb-ov-lane-hd-lbl">视角 / 段落</div>
+      ${segItems
+        .map(
+          (s) => `<div class="sb-ov-lane-colhd ${Number(s.segNum) === selSegNum ? "is-sel" : ""}" data-ov-sel-seg="${s.segNum}">
+            <div class="sb-ov-lane-colnum">第${String(s.segNum).padStart(2, "0")}段 <span class="mono muted-xs">${s.durSec}s</span></div>
+            <div class="sb-ov-lane-coltitle">${escapeHtml(s.title)}</div>
+          </div>`
+        )
+        .join("")}
+    </div>`;
+
+    const leadNames = new Set(rankedChars.map((x) => x.name));
+    const laneRows = rankedChars
+      .map((lead) => {
+        const cells = segItems
+          .map((s) => {
+            const isSel = Number(s.segNum) === selSegNum;
+            const dimCls = isSegDim(s.segNum) ? "is-dim" : "";
+            const inSeg = s.chars.some((c) => cleanName(c) === lead.name);
+            const matchedAct = s.actions.find((a) => cleanName(a.who).includes(lead.name) || lead.name.includes(cleanName(a.who)));
+            if (!inSeg && !matchedAct) {
+              return `<div class="sb-ov-lane-cell is-empty ${isSel ? "is-sel" : ""} ${dimCls}" data-ov-sel-seg="${s.segNum}">—</div>`;
+            }
+            const verbTxt = matchedAct ? matchedAct.act : String(s.summary || "").slice(0, 44);
+            return `<div class="sb-ov-lane-cell ${isSel ? "is-sel" : ""} ${dimCls}" data-ov-sel-seg="${s.segNum}" style="background:${s.pal.bg};border-color:${s.pal.border};">
+              <div class="sb-ov-lane-badge" style="color:${s.pal.color};">${escapeHtml(s.shortTag)}</div>
+              <div class="sb-ov-lane-verbs">${escapeHtml(verbTxt)}</div>
+            </div>`;
+          })
+          .join("");
+        return `<div class="sb-ov-lane-row" style="grid-template-columns:${colTemplate};">
+          <div class="sb-ov-lane-label"><strong>${escapeHtml(lead.name)}线</strong><span>${escapeHtml(lead.role)}</span></div>
+          ${cells}
+        </div>`;
+      })
+      .join("");
+
+    const npcRow = `<div class="sb-ov-lane-row" style="grid-template-columns:${colTemplate};">
+      <div class="sb-ov-lane-label"><strong style="color:var(--text-dim);">配角 / NPC</strong><span>关键触点</span></div>
+      ${segItems
+        .map((s) => {
+          const isSel = Number(s.segNum) === selSegNum;
+          const dimCls = isSegDim(s.segNum) ? "is-dim" : "";
+          const otherActs = s.actions.filter((a) => ![...leadNames].some((ln) => cleanName(a.who).includes(ln)));
+          const otherChars = s.chars.filter((c) => !leadNames.has(cleanName(c)));
+          const txt = otherActs.length
+            ? otherActs.map((a) => `${a.who}：${a.act}`).join("；")
+            : otherChars.length
+            ? `出场：${otherChars.join("、")}`
+            : "";
+          return `<div class="sb-ov-lane-npc ${isSel ? "is-sel" : ""} ${dimCls}" data-ov-sel-seg="${s.segNum}">${txt ? escapeHtml(txt) : `<span style="opacity:0.4;">无配角</span>`}</div>`;
+        })
+        .join("")}
+    </div>`;
+
+    return `
+      <div class="sb-ov-swim-scroll">
+        <div class="sb-ov-swim-wrap">${headerRow}${laneRows}${npcRow}</div>
+      </div>
+    `;
+  };
+
+  // Build Layout C HTML (Proportional-duration rhythm wave + 1:1 aligned character action tags)
+  const renderLayoutC = () => {
+    const barsHtml = segItems
+      .map((s) => {
+        const isSel = Number(s.segNum) === selSegNum;
+        const dimCls = isSegDim(s.segNum) ? "is-dim" : "";
+        const hPct = Math.max(36, Math.min(100, s.energy));
+        return `<div class="sb-ov-wave-col ${dimCls}" style="flex:${s.durSec} 1 0%;" data-ov-sel-seg="${s.segNum}">
+          <div class="sb-ov-wave-score" style="color:${s.pal.color};">${s.warn ? "⚠️ 偏平" : `${s.energy}分`}</div>
+          <div class="sb-ov-wave-bar ${isSel ? "is-sel" : ""}" style="height:${hPct}%;background:${s.pal.bg};border-color:${s.pal.border};">
+            <div class="sb-ov-wave-bar-top">
+              <strong>${String(s.segNum).padStart(2, "0")}</strong>
+              <span class="mono">${s.durSec}s</span>
+            </div>
+            <div class="sb-ov-wave-bar-bot">
+              <div class="sb-ov-wave-title">${escapeHtml(s.title)}</div>
+              <div class="sb-ov-wave-tag" style="color:${s.pal.color};">${escapeHtml(s.shortTag)}</div>
+            </div>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    const actionRowHtml = segItems
+      .map((s) => {
+        const isSel = Number(s.segNum) === selSegNum;
+        const dimCls = isSegDim(s.segNum) ? "is-dim" : "";
+        const linesHtml = s.actions.length
+          ? s.actions.map((a) => `<div class="sb-ov-wave-line"><strong>${escapeHtml(a.who)}：</strong>${escapeHtml(a.act)}</div>`).join("")
+          : `<div class="sb-ov-wave-line">${escapeHtml(String(s.summary || "").slice(0, 44))}</div>`;
+        return `<div class="sb-ov-wave-act ${isSel ? "is-sel" : ""} ${dimCls}" style="flex:${s.durSec} 1 0%;" data-ov-sel-seg="${s.segNum}">
+          <div class="sb-ov-wave-scene">📍 ${escapeHtml(s.scene || "—")}</div>
+          ${linesHtml}
+        </div>`;
+      })
+      .join("");
+
+    return `
+      <div class="sb-ov-wave-legend">
+        <span class="muted-xs">横宽＝真实秒数占比 · 柱高＝爽感/张力强度（点任意柱查看详情并可一键改这段）</span>
+        <div class="sb-ov-legend-dots">
+          <span><i style="background:#f97316"></i>高能/打脸</span>
+          <span><i style="background:#8b5cf6"></i>奇观反差</span>
+          <span><i style="background:#eab308"></i>偏平提醒</span>
+          <span><i style="background:#06b6d4"></i>悬疑反转</span>
+          <span><i style="background:#10b981"></i>爆笑解压</span>
+          <span><i style="background:#ef4444"></i>暗黑绝杀</span>
+        </div>
+      </div>
+      <div class="sb-ov-wave-scroll">
+        <div class="sb-ov-wave-bars">${barsHtml}</div>
+        <div class="sb-ov-wave-acts">${actionRowHtml}</div>
+      </div>
+    `;
+  };
+
+  // Bottom selected-segment detail drawer for Layout B & C (clean, zero duplicate text)
+  const renderSelectedDetailBar = () => {
+    if (layout === "A" || !selItem) return "";
+    const s = selItem;
+    const headName = s.title ? `${s.segLabel} · ${s.title}` : s.segLabel;
+    return `<div class="sb-ov-detail-bar" style="border-left:3.5px solid ${s.pal.color};">
+      <div class="sb-ov-acard-hd">
+        <div class="sb-ov-acard-meta">
+          <strong style="color:#93c5fd;">${escapeHtml(headName)}</strong>
+          <span class="muted-xs mono">${escapeHtml(s.durText)}${s.shotCount ? ` · ${escapeHtml(s.shotCount)}` : ""}</span>
+          <span class="sb-ov-mood-tag" style="background:${s.pal.bg};border-color:${s.pal.border};color:${s.pal.color};">${escapeHtml(s.tag)}</span>
+          <span class="muted-xs">📍 ${escapeHtml(s.scene || "—")}</span>
+          ${s.chars.map((c) => `<span class="sb-ov-mini-char">${escapeHtml(c)}</span>`).join("")}
+        </div>
+        <div class="sb-ov-card-btns">
+          <button type="button" class="btn btn-xs btn-accent" data-ov-edit-seg="${s.segNum}">💬 改这段</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-ov-jump-seg="${s.segNum}">看剧本 →</button>
+        </div>
+      </div>
+      <div class="sb-ov-clean-summary" style="margin-bottom:4px;">${escapeHtml(s.summary || "—")}</div>
+      ${s.thrill ? `<div class="sb-ov-clean-thrill" style="color:${s.pal.color};">⚡ ${escapeHtml(s.thrill)}</div>` : ""}
+      ${s.hook ? `<div class="muted-xs" style="margin-top:3px;">↳ 推动/衔接：${escapeHtml(s.hook)}</div>` : ""}
+    </div>`;
+  };
+
+  const quickCharFilterHtml = chars.length
+    ? `<div class="sb-ov-quick-filter">
+        <span class="muted-xs">🎭 高亮人物：</span>
+        <span class="sb-char-pill ${!filterChar ? "active" : ""}" data-ov-char="">全部</span>
+        ${chars.map((c) => `<span class="sb-char-pill ${filterChar === c.name ? "active" : ""}" data-ov-char="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>`).join("")}
+      </div>`
+    : "";
 
   pane.innerHTML = `
     <div class="sb-ov-card">
-      <div class="sb-ov-title">
-        <span>📋 ${escapeHtml(ov.title || v?.docName || "本集剧情总纲")}</span>
-        <span class="muted-xs">${escapeHtml([ov.novelRange, ov.scale].filter(Boolean).join(" ｜ "))}</span>
+      <div class="sb-ov-title" style="flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span>📋 ${escapeHtml(ov.title || v?.docName || "本集剧情总纲")}</span>
+          <span class="muted-xs">${escapeHtml([ov.novelRange, ov.scale].filter(Boolean).join(" ｜ "))}</span>
+        </div>
+        <div class="seg-group" title="切换全集总览可视化视角">
+          <button type="button" class="seg-btn ${layout === "A" ? "active" : ""}" data-ov-layout="A">📋 A · 审戏卡</button>
+          <button type="button" class="seg-btn ${layout === "B" ? "active" : ""}" data-ov-layout="B">🏊 B · 人物泳道</button>
+          <button type="button" class="seg-btn ${layout === "C" ? "active" : ""}" data-ov-layout="C">📈 C · 节奏波浪</button>
+        </div>
       </div>
       ${
         ov.oneLiner || ov.openingHook || ov.endingHook
@@ -4630,24 +5045,12 @@ function renderEpisodeOverviewPane(v) {
             </div>`
           : ""
       }
-      <div class="sb-ov-outline-list">
-        ${
-          rows.length
-            ? rows
-                .map((r) => {
-                  const isCur = Number(v?.segNum) === Number(r.segNum);
-                  const isHit = filterChar && hitSegSet.has(Number(r.segNum));
-                  return `<div class="sb-ov-row ${isCur ? "is-active" : ""} ${isHit ? "is-char-hit" : ""}" data-ov-jump-seg="${r.segNum}" title="点击直接跳进第${String(r.segNum).padStart(2, "0")}段剧本">
-                    <div><strong style="color:#93c5fd;">第${String(r.segNum).padStart(2, "0")}段</strong> <span class="muted-xs">${escapeHtml(r.duration)}</span></div>
-                    <div class="muted-xs" style="color:#cbd5e1;">${escapeHtml(r.scene)}</div>
-                    <div style="color:#e5e7eb;line-height:1.5;">${escapeHtml(r.summary)}${r.hook ? `<div class="muted-xs" style="margin-top:2px;">↳ 衔接：${escapeHtml(r.hook)}</div>` : ""}</div>
-                    <button type="button" class="btn btn-xs btn-ghost">看剧本 →</button>
-                  </div>`;
-                })
-                .join("")
-            : `<div class="muted-note">暂无逐段节拍表</div>`
-        }
-      </div>
+      ${quickCharFilterHtml}
+      ${
+        segItems.length
+          ? (layout === "A" ? renderLayoutA() : layout === "B" ? renderLayoutB() : renderLayoutC()) + renderSelectedDetailBar()
+          : `<div class="muted-note">暂无逐段节拍表</div>`
+      }
     </div>
 
     <div class="sb-ov-card">
@@ -4686,6 +5089,55 @@ function renderEpisodeOverviewPane(v) {
     </div>
   `;
 
+  pane.querySelectorAll("[data-ov-layout]").forEach((btn) => {
+    btn.onclick = () => {
+      state.sbOvLayout = btn.dataset.ovLayout || "A";
+      renderEpisodeOverviewPane(v);
+    };
+  });
+  pane.querySelectorAll("[data-ov-compact]").forEach((btn) => {
+    btn.onclick = () => {
+      state.sbOvCompact = btn.dataset.ovCompact === "1";
+      renderEpisodeOverviewPane(v);
+    };
+  });
+  pane.querySelectorAll("[data-ov-sel-seg]").forEach((el) => {
+    el.onclick = () => {
+      const targetNum = Number(el.dataset.ovSelSeg);
+      if (!targetNum) return;
+      state.sbOvSelectedSeg = targetNum;
+      const shouldScroll = el.dataset.ovScroll === "1";
+      renderEpisodeOverviewPane(v);
+      if (shouldScroll) {
+        const cardEl = document.getElementById(`sbOvCard_${targetNum}`);
+        cardEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    };
+  });
+  pane.querySelectorAll("[data-ov-edit-seg]").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const targetSegNum = Number(btn.dataset.ovEditSeg);
+      state.sbOvSelectedSeg = targetSegNum;
+      const hitV = docVids.find((x) => Number(x.segNum) === targetSegNum);
+      if (hitV) selectSegment(hitV.id);
+      if (!state.rightPanelOpen) {
+        state.rightPanelOpen = true;
+        $("directorRightPanel")?.classList.remove("hidden");
+        $("splitCenterRight")?.classList.remove("hidden");
+      }
+      const dcInp = document.getElementById("dcInput");
+      if (dcInp) {
+        const prefix = `第${String(targetSegNum).padStart(2, "0")}段：`;
+        if (!dcInp.value.trim()) dcInp.value = prefix;
+        dcInp.focus();
+      } else {
+        selectTrack("剧本");
+        $("annNoteInput")?.focus();
+      }
+      showToast(`💬 已锁定第${String(targetSegNum).padStart(2, "0")}段，请在右侧直接口述或打字说怎么改！`);
+    };
+  });
   pane.querySelectorAll("[data-ov-char]").forEach((el) => {
     el.onclick = () => {
       state.sbFilterChar = el.dataset.ovChar || "";
@@ -4843,7 +5295,12 @@ function renderScriptBoardPage() {
     lockBtn.className = `btn btn-xs ${isLocked ? "btn-success" : "btn-warn-ghost"}`;
   }
 
-  $("sbMetaInfo").textContent = `${v.title} · 剧本：${v.scriptFileName || "未匹配"} · 共 ${(v.shots || []).length} 镜`;
+  if (v.isScriptOnly && state.sbViewMode === "shots") {
+    state.sbViewMode = "script";
+  }
+  $("sbMetaInfo").textContent = v.isScriptOnly
+    ? `${v.title} · 📝 纯剧本直审模式（尚未拆分镜） · 剧本：${v.scriptFileName || "未匹配"}`
+    : `${v.title} · 剧本：${v.scriptFileName || "未匹配"} · 共 ${(v.shots || []).length} 镜`;
   const isOverview = state.sbViewMode === "overview";
   $("sbOverviewPane")?.classList.toggle("hidden", !isOverview);
   $("sbColumns")?.classList.toggle("hidden", isOverview);
@@ -6214,7 +6671,25 @@ function bindGlobalEvents() {
       state.draft.episodeScriptLocked[docKey] = next;
       scheduleSave();
       renderScriptBoardPage();
-      showToast(next ? `🟢 「${docKey}」已标记剧本定稿，可安心推进分镜与出图！` : `🟡 已解除「${docKey}」剧本定稿状态，可继续精修剧本`);
+      if (next) {
+        // v2.4.8: 定稿即交棒总控 AI 进入 Stage 2 分镜
+        fetch("/api/gate/script-lock", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ docName: docKey }),
+        })
+          .then((r) => r.json())
+          .then((d) =>
+            showToast(
+              d?.controllerListening
+                ? `🟢 「${docKey}」剧本已定稿，已交棒总控 AI 开始写分镜，落盘后自动刷新`
+                : `🟢 「${docKey}」剧本已定稿（总控 AI 未在线，回到 AI 对话说一句「继续」即可接上）`
+            )
+          )
+          .catch(() => showToast(`🟢 「${docKey}」已标记剧本定稿`));
+        return;
+      }
+      showToast(`🟡 已解除「${docKey}」剧本定稿状态，可继续精修剧本`);
     };
   }
   $("sbQuickScriptAnnBtn").onclick = () => {

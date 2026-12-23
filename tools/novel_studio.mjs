@@ -77,14 +77,25 @@ export function parseChapterRangeList(text) {
   if (!s) return [];
   const set = new Set();
 
-  // Range pattern: 第X章 -/~/～/—/至/到 第Y章  OR  第X-Y章
-  const rangeRe = /第\s*([零〇一二三四五六七八九十百千万两0-9]+)\s*章?\s*(?:[-~～—–至到]+)\s*第?\s*([零〇一二三四五六七八九十百千万两0-9]+)\s*章/g;
+  // Range pattern: 第X章（可带《章名》） -/~/～/—/至/到 第Y章  OR  第X-Y章
+  const rangeRe = /第\s*([零〇一二三四五六七八九十百千万两0-9]+)\s*章?(?:\s*[《「【（(][^》」】）)\n]{1,36}[》」】）)])?\s*(?:[-~～—–至到]+)\s*第?\s*([零〇一二三四五六七八九十百千万两0-9]+)\s*章/g;
   let m;
   while ((m = rangeRe.exec(s)) !== null) {
     const a = cnNumToInt(m[1]);
     const b = cnNumToInt(m[2]);
     if (a && b && b >= a && b - a <= 50) {
       for (let i = a; i <= b; i++) set.add(i);
+    }
+  }
+
+  // Enumerated list: "第1、2、3章" or "第1, 2, 3章"
+  if (!set.size) {
+    const listRe = /第\s*([零〇一二三四五六七八九十百千万两0-9]+(?:\s*[、,，]\s*[零〇一二三四五六七八九十百千万两0-9]+)+)\s*章/g;
+    while ((m = listRe.exec(s)) !== null) {
+      for (const tok of m[1].split(/[、,，]/)) {
+        const n = cnNumToInt(tok.trim());
+        if (n) set.add(n);
+      }
     }
   }
 
@@ -133,7 +144,7 @@ export function scanWorkspaceEpisodes() {
 
   const files = fs
     .readdirSync(scriptDir)
-    .filter((f) => f.endsWith(".md") && !f.startsWith("_") && !f.includes("台词审校单"))
+    .filter((f) => f.endsWith(".md") && !f.startsWith("_") && !f.includes("台词审校单") && !/第\s*\d+\s*[-~～—]\s*\d+\s*集/.test(f))
     .sort();
 
   const episodes = [];
@@ -485,7 +496,15 @@ export function getNovelOverview({ docName = "", forceReindex = false } = {}) {
     };
   });
 
+  const unitOutlines = scanUnitOutlines();
+  let controllerListening = false;
+  try {
+    const hb = JSON.parse(fs.readFileSync(path.join(ws.reviewDir, "controller_heartbeat.json"), "utf8"));
+    controllerListening = Boolean(hb?.ts && Date.now() - Number(hb.ts) < 20_000);
+  } catch {}
+
   return {
+    controllerListening,
     mounted: Boolean(status.mounted && toc.length > 0),
     workspaceId: ws.id,
     workspaceName: ws.name,
@@ -499,6 +518,7 @@ export function getNovelOverview({ docName = "", forceReindex = false } = {}) {
     currentEpisode: enrichedEpisodes.find((e) => e.epNum === activeEpNum) || enrichedEpisodes[0] || null,
     nextPreviewChapters,
     episodes: enrichedEpisodes,
+    unitOutlines,
     toc,
     dossier,
     characters,
@@ -759,6 +779,193 @@ export function buildDossierGenPrompt({ fromChapter = 1, toChapter = 15 } = {}) 
     title: `📖生成原著情报卡 · 第${a}-${b}章`,
     prompt,
     dossierPath,
+  };
+}
+
+function getUnitApprovalsPath() {
+  const ws = getWs();
+  fs.mkdirSync(ws.reviewDir, { recursive: true });
+  return path.join(ws.reviewDir, "unit_outline_approvals.json");
+}
+
+function loadUnitApprovals() {
+  const p = getUnitApprovalsPath();
+  if (!fs.existsSync(p)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(p, "utf8")) || {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveUnitOutlineApproval({ fileName, approved = true, note = "" } = {}) {
+  const cleanName = path.basename(String(fileName || "").trim());
+  if (!cleanName) throw new Error("缺少单元大纲文件名");
+  const all = loadUnitApprovals();
+  all[cleanName] = {
+    approved: Boolean(approved),
+    note: String(note || "").trim(),
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(getUnitApprovalsPath(), JSON.stringify(all, null, 2), "utf8");
+  return all[cleanName];
+}
+
+/**
+ * 扫描 02_拆段大纲/ 中的 Stage 0 单元分集大纲（如 第01-05集_分集大纲.md）
+ */
+export function scanUnitOutlines() {
+  const ws = getWs();
+  const scriptDir = ws.scriptDir;
+  if (!scriptDir || !fs.existsSync(scriptDir)) return [];
+  const approvals = loadUnitApprovals();
+
+  const files = fs
+    .readdirSync(scriptDir)
+    .filter((f) => f.endsWith(".md") && !f.startsWith("_") && /第\s*\d+\s*[-~～—]\s*\d+\s*集/.test(f))
+    .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
+
+  const out = [];
+  for (const fileName of files) {
+    const fullPath = path.join(scriptDir, fileName);
+    let raw = "";
+    let mtimeMs = 0;
+    try {
+      raw = fs.readFileSync(fullPath, "utf8");
+      mtimeMs = fs.statSync(fullPath).mtimeMs;
+    } catch {
+      continue;
+    }
+    const titleM = raw.match(/^#\s+(.+)$/m);
+    const rangeM = fileName.match(/第\s*0*(\d+)\s*[-~～—]\s*0*(\d+)\s*集/);
+    const startEp = rangeM ? Number(rangeM[1]) : 1;
+    const endEp = rangeM ? Number(rangeM[2]) : startEp + 4;
+
+    const episodes = [];
+    const stripMd = (s) =>
+      String(s || "")
+        .replace(/\*\*/g, "")
+        .replace(/`/g, "")
+        .replace(/\s*[（(]\s*L\d+\s*[–\-~～]\s*L\d+[^）)]*[）)]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    const epBlocks = raw.split(/\n(?=###\s+(?:【)?第\s*\d+\s*集)/);
+    for (const blk of epBlocks) {
+      const hm = blk.match(/^###\s+(?:【)?第\s*0*(\d+)\s*集(?:】)?[\s·:：-]*(.+)?$/m);
+      if (!hm) continue;
+      const epNum = Number(hm[1]);
+      const epTitle = (hm[2] || "").replace(/^】\s*/, "").trim();
+      const pickB = (re) => {
+        const m = blk.match(re);
+        return m ? m[1].trim() : "";
+      };
+      const chaptersText =
+        pickB(/\*\*【?本集章节】?\*\*[：:]\s*(.+)/) ||
+        pickB(/\*\*【?锁定原著章节】?\*\*[：:]\s*(.+)/) ||
+        pickB(/\*\*【?改编原著范围】?\*\*[：:]\s*(.+)/);
+      const tone =
+        pickB(/\*\*【?本集主基调】?\*\*[：:]\s*(.+)/) ||
+        pickB(/\*\*【?情绪主基调】?\*\*[：:]\s*(.+)/);
+      const oneLiner =
+        pickB(/\*\*【?核心一句话爽点】?\*\*[：:]\s*(.+)/) ||
+        pickB(/\*\*【?一句话主线】?\*\*[：:]\s*(.+)/);
+
+      const hookSec = blk.match(/####\s*[^\n]*黄金开场[^\n]*\n([\s\S]*?)(?=\n####|\n---|$)/)?.[1] || "";
+      const openingHook = hookSec
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^\s*[-*]\s*/, "").trim())
+        .filter((l) => l && !l.startsWith("**画面"))
+        .slice(0, 3)
+        .join(" ")
+        .slice(0, 180);
+
+      const cliffSec =
+        blk.match(/\*\*【切片[：:][^\]]*】\*\*[：:]?\s*\n([\s\S]*?)(?=\n####|\n---|$)/)?.[1] || "";
+      const endingHook = cliffSec
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^\s*[-*]\s*/, "").trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(" ")
+        .slice(0, 180);
+
+      const segTitles = [];
+      const segRe = /^\s*\d+\.\s*\*\*(第\s*\d+\s*段[^*]+)\*\*/gm;
+      let sm;
+      while ((sm = segRe.exec(blk)) !== null) {
+        segTitles.push(sm[1].trim());
+      }
+
+      episodes.push({
+        epNum,
+        title: stripMd(epTitle),
+        chaptersText: stripMd(chaptersText),
+        chapters: parseChapterRangeList(chaptersText),
+        tone: stripMd(tone),
+        oneLiner: stripMd(oneLiner),
+        openingHook: stripMd(openingHook),
+        endingHook: stripMd(endingHook),
+        segTitles: segTitles.map(stripMd),
+      });
+    }
+
+    const ap = approvals[fileName] || {};
+    out.push({
+      fileName,
+      title: titleM ? titleM[1].trim() : fileName.replace(/\.md$/, ""),
+      startEp,
+      endEp,
+      mtimeMs,
+      approved: Boolean(ap.approved),
+      approvalNote: ap.note || "",
+      approvedAt: ap.updatedAt || null,
+      episodes,
+      rawMarkdown: raw,
+    });
+  }
+  return out;
+}
+
+export function buildStage1ScriptFromUnitPrompt({ fileName, epNum = 1, action = "approve", note = "" } = {}) {
+  const ws = getWs();
+  const unitPath = path.join(ws.scriptDir, path.basename(String(fileName || "")));
+  const epStr = String(Number(epNum) || 1).padStart(2, "0");
+
+  if (action === "revise") {
+    return {
+      title: `✏️修订单元大纲 · ${path.basename(String(fileName || "分集大纲"))}`,
+      prompt: [
+        `导演已在审片台「📖 小说原著 · 📋 单元大纲拍板卡」对 Stage 0 单元大纲 \`${unitPath}\` 提交了修改意见，请按大觉工作流 Stage 0 规范精准修订并落盘：`,
+        ``,
+        `### 导演修改意见`,
+        note.trim() || "请根据工作区最新品味库优化节奏与钩子。",
+        ``,
+        `### 执行要求`,
+        `1. 完整读取 \`${unitPath}\` 与 \`${path.join(ws.root, "rules_and_guides", "taste_script.md")}\`；`,
+        `2. 严格保留《单元四维锁死表》的时钟与数值一致性，局部精准修改受影响集数与跨集断头台咬合；`,
+        `3. 落盘保存后审片台会自动热刷新，无需改动已拍板以外的无关集数。`,
+      ].join("\n"),
+    };
+  }
+
+  return {
+    title: `✍️Stage 1 正式剧本 · 第${epStr}集（大纲已拍板）`,
+    prompt: [
+      `导演已在审片台「📖 小说原著」正式拍板通过 Stage 0 单元大纲 \`${unitPath}\`${note.trim() ? `（附加指示：${note.trim()}）` : ""}！`,
+      `请立即按大觉工作流 v2.3.0 manual（手动审片台极速直通）启动 **Stage 1（script_writer）**，单集产出 **第 ${epStr} 集正式分集剧本**！`,
+      ``,
+      `### 必读文件（严禁读取 director_skill/SKILL.md）`,
+      `1. 已拍板单元大纲：\`${unitPath}\``,
+      `2. 剧本改编规范：\`${path.join(ws.root, "rules_and_guides", "script_adaptation_guide.md")}\``,
+      `3. 本剧专属品味 DNA：\`${path.join(ws.root, "rules_and_guides", "taste_script.md")}\``,
+      `4. 资产与进度账本：\`${path.join(ws.root, "context_and_assets", "assets_and_progress.md")}\``,
+      `5. 用 \`python3 "${path.join(ws.root, "scripts", "locate_chapters.py")}" --workspace "${ws.root}"\` 定位并读完第 ${epStr} 集对应原著章节原文。`,
+      ``,
+      `### 落盘与质检要求`,
+      `1. 直接落盘正式文件 \`${path.join(ws.scriptDir, `第${epStr}集_分集剧本.md`)}\`（按审片台标准格式含「一、逐段节拍表」「二、新增资产」「三、本集人物与任务清单」「四、完整分集表演剧本（每段附戏份标签/爽感强度/爽感抓力/人物行动）」与文末《本集交接因果卡》）；`,
+      `2. 落盘后实跑 \`python3 "${path.join(ws.root, "scripts", "validate_script.py")}" "${path.join(ws.scriptDir, `第${epStr}集_分集剧本.md`)}"\` 确保 0 Error；`,
+      `3. 落盘后审片台会自动热刷新并在「② 剧本分镜」以纯剧本模式打开供导演审戏试听，**严禁未经剧本拍板擅自进 Stage 2 拆分镜**。`,
+    ].join("\n"),
   };
 }
 

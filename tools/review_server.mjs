@@ -81,6 +81,8 @@ import {
   upsertNovelMark,
   deleteNovelMark,
   saveNovelDossier,
+  saveUnitOutlineApproval,
+  buildStage1ScriptFromUnitPrompt,
   buildNovelReviewSliceBlock,
   buildNextEpisodePrompt,
   buildDossierGenPrompt,
@@ -117,6 +119,101 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.join(__dirname, "review_ui");
 const PORT = Number(process.env.REVIEW_PORT || 3890);
+
+// v2.4.8: 导演拍板交棒队列 —— 审片台按钮 → 05_审片复盘/gate_queue.json → 总控 AI（scripts/wait_gate.py 监听）直接接力下一步
+function gateQueuePath(wsCur) {
+  return path.join(wsCur.reviewDir, "gate_queue.json");
+}
+function controllerHeartbeatPath(wsCur) {
+  return path.join(wsCur.reviewDir, "controller_heartbeat.json");
+}
+function isControllerListening(wsCur) {
+  try {
+    const hb = JSON.parse(fs.readFileSync(controllerHeartbeatPath(wsCur), "utf8"));
+    return Boolean(hb?.ts && Date.now() - Number(hb.ts) < 20_000);
+  } catch {
+    return false;
+  }
+}
+function enqueueGateEvent(wsCur, evt) {
+  const p = gateQueuePath(wsCur);
+  let q = { events: [] };
+  try {
+    q = JSON.parse(fs.readFileSync(p, "utf8")) || { events: [] };
+  } catch {}
+  if (!Array.isArray(q.events)) q.events = [];
+  const item = {
+    id: `gate_${Date.now().toString(36)}_${crypto.randomBytes(2).toString("hex")}`,
+    status: "pending",
+    createdAt: new Date().toISOString(),
+    ...evt,
+  };
+  q.events.push(item);
+  q.events = q.events.slice(-50);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, JSON.stringify(q, null, 2), "utf8");
+  return item;
+}
+function readGateQueue(wsCur) {
+  try {
+    const q = JSON.parse(fs.readFileSync(gateQueuePath(wsCur), "utf8"));
+    return Array.isArray(q?.events) ? q.events : [];
+  } catch {
+    return [];
+  }
+}
+
+// v2.4.7: 每工作区轻量文件监听池（防抖 800ms，最后一名 SSE 客户端断开自动释放）
+const _wsEventHubs = new Map();
+function subscribeWorkspaceEvents(wsCur, onEvent) {
+  const key = wsCur.root;
+  let hub = _wsEventHubs.get(key);
+  if (!hub) {
+    hub = { clients: new Set(), watchers: [], timer: null, pending: null };
+    const watchTargets = [
+      { scope: "script", dir: wsCur.scriptDir },
+      { scope: "storyboard", dir: wsCur.storyboardDir },
+      { scope: "assets", dir: wsCur.assetsDir },
+      { scope: "novel", dir: path.join(wsCur.root, "01_原著小说") },
+    ];
+    for (const t of watchTargets) {
+      if (!t.dir) continue;
+      try {
+        fs.mkdirSync(t.dir, { recursive: true });
+        const w = fs.watch(t.dir, (_ev, fileName) => {
+          const fn = String(fileName || "");
+          // 忽略隐藏文件 / 临时文件 / 下划线开头的自动索引与草稿（如 _novel_index.json），防自写入回环刷新
+          if (!fn || fn.startsWith(".") || fn.startsWith("_") || fn.endsWith(".tmp") || fn.endsWith("~")) return;
+          hub.pending = { scope: t.scope, file: fn, wsId: wsCur.id, ts: Date.now() };
+          if (hub.timer) clearTimeout(hub.timer);
+          hub.timer = setTimeout(() => {
+            const payload = hub.pending;
+            hub.pending = null;
+            if (!payload) return;
+            for (const cb of hub.clients) {
+              try { cb(payload); } catch {}
+            }
+          }, 800);
+        });
+        hub.watchers.push(w);
+      } catch {}
+    }
+    _wsEventHubs.set(key, hub);
+  }
+  hub.clients.add(onEvent);
+  return {
+    unsubscribe() {
+      hub.clients.delete(onEvent);
+      if (hub.clients.size === 0) {
+        if (hub.timer) clearTimeout(hub.timer);
+        for (const w of hub.watchers) {
+          try { w.close(); } catch {}
+        }
+        _wsEventHubs.delete(key);
+      }
+    },
+  };
+}
 const HOST = "127.0.0.1";
 
 // Dynamic workspace-scoped SUBDIRS proxy (100% concurrency-safe via AsyncLocalStorage)
@@ -1962,9 +2059,37 @@ const server = http.createServer((req, res) => {
           name: wsCur.name,
           root: wsCur.root,
           color: wsCur.color,
+          isDefault: Boolean(wsCur.isDefault),
           moyuwanDramaId: wsCur.moyuwanDramaId,
           activeMarksFile: wsCur.activeMarksFile,
         },
+      });
+      return;
+    }
+
+    // v2.4.7: SSE 工作区文件变动实时热推送（02_拆段大纲 / 03_分镜成品 / 04_资产与参考图 / 01_原著小说）
+    if (pathname === "/api/events" && req.method === "GET") {
+      const wsCur = getWs();
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, wsId: wsCur.id, ts: Date.now() })}\n\n`);
+      const sub = subscribeWorkspaceEvents(wsCur, (evt) => {
+        try {
+          res.write(`event: workspace-changed\ndata: ${JSON.stringify(evt)}\n\n`);
+        } catch {}
+      });
+      const hb = setInterval(() => {
+        try {
+          res.write(`: ping ${Date.now()}\n\n`);
+        } catch {}
+      }, 25000);
+      req.on("close", () => {
+        clearInterval(hb);
+        sub.unsubscribe();
       });
       return;
     }
@@ -4337,6 +4462,137 @@ const server = http.createServer((req, res) => {
         dispatchError,
         prompt: built.prompt,
       });
+      return;
+    }
+
+    // v2.4.7: Stage 0 单元分集大纲审片台拍板 / 提修改意见（落盘记录 + 直发 Antigravity）
+    if (pathname === "/api/novel/unit-outline/approve" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const fileName = String(body?.fileName || "").trim();
+      const action = body?.action === "revise" ? "revise" : "approve";
+      const note = String(body?.note || "").trim();
+      const epNum = Number(body?.epNum || 1);
+      const approval = saveUnitOutlineApproval({
+        fileName,
+        approved: action === "approve",
+        note,
+      });
+      const built = buildStage1ScriptFromUnitPrompt({ fileName, epNum, action, note });
+      const wsGate = getWs();
+      const gateEvent = enqueueGateEvent(wsGate, {
+        type: action === "approve" ? "unit_outline_approved" : "unit_outline_revise",
+        fileName,
+        epNum,
+        note,
+        nextStep: action === "approve" ? `Stage 1：写第${String(epNum).padStart(2, "0")}集正式剧本` : "Stage 0：按导演意见修订单元大纲",
+        prompt: built.prompt,
+      });
+      const controllerOnline = isControllerListening(wsGate);
+
+      // 同步写入 active_marks.json 方便主会话总控随时读取
+      try {
+        const wsCur = getWs();
+        let curMarks = fs.existsSync(wsCur.activeMarksFile)
+          ? JSON.parse(fs.readFileSync(wsCur.activeMarksFile, "utf8"))
+          : {};
+        if (!curMarks || typeof curMarks !== "object" || Array.isArray(curMarks)) curMarks = { marks: Array.isArray(curMarks) ? curMarks : [] };
+        curMarks.unitOutlineAction = {
+          fileName,
+          action,
+          epNum,
+          note,
+          updatedAt: new Date().toISOString(),
+        };
+        fs.mkdirSync(path.dirname(wsCur.activeMarksFile), { recursive: true });
+        fs.writeFileSync(wsCur.activeMarksFile, JSON.stringify(curMarks, null, 2), "utf8");
+      } catch {}
+
+      let dispatched = false;
+      let conversationId = "";
+      let dispatchError = "";
+      // 总控 AI 在线监听时直接交棒给它（同一对话接力，不另开新对话）；不在线才兜底新开 AI 对话
+      if (!controllerOnline && body?.autoDispatch !== false) {
+        const cfg = resolveAntigravityConfig();
+        if (cfg.lsAddress && cfg.csrfToken) {
+          try {
+            const wsCur = getWs();
+            const payload = {
+              title: built.title,
+              model: "pro",
+              tags: ["novel-studio", "stage0-gate", safeId(wsCur.id || "default")],
+              prompt: [{ text: built.prompt }],
+            };
+            if (cfg.projectId) payload.projectId = cfg.projectId;
+            const resp = await fetch(`http://${cfg.lsAddress}/product.v1.ConversationService/CreateConversation`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "x-antigravity-csrf-token": cfg.csrfToken,
+              },
+              body: JSON.stringify(payload),
+              signal: AbortSignal.timeout(12_000),
+            });
+            const json = await resp.json().catch(() => ({}));
+            if (resp.ok && json?.conversation?.id) {
+              dispatched = true;
+              conversationId = json.conversation.id;
+            } else {
+              dispatchError = json?.message || `HTTP ${resp.status}`;
+            }
+          } catch (e) {
+            dispatchError = e?.message || String(e);
+          }
+        } else {
+          dispatchError = "未检测到本地 Antigravity 直连凭据（已生成一键指令，可复制发给 AI）";
+        }
+      }
+      sendJson(res, 200, {
+        ok: true,
+        approval,
+        handoff: controllerOnline ? "controller" : dispatched ? "new_conversation" : "manual",
+        gateEventId: gateEvent.id,
+        dispatched,
+        conversationId,
+        conversationTitle: built.title,
+        dispatchError,
+        prompt: built.prompt,
+      });
+      return;
+    }
+
+    // v2.4.8: 交棒状态 & 剧本定稿交棒（② 剧本分镜「点此定稿」→ 通知总控进入 Stage 2 分镜）
+    if (pathname === "/api/gate/status" && req.method === "GET") {
+      const wsCur = getWs();
+      const events = readGateQueue(wsCur);
+      sendJson(res, 200, {
+        ok: true,
+        controllerListening: isControllerListening(wsCur),
+        pending: events.filter((e) => e.status === "pending"),
+        recent: events.slice(-8).reverse(),
+      });
+      return;
+    }
+
+    if (pathname === "/api/gate/script-lock" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const wsCur = getWs();
+      const docName = String(body?.docName || "");
+      const epM = docName.match(/第\s*0*(\d+)\s*集/);
+      const epNum = Number(body?.epNum || (epM ? epM[1] : 1));
+      const epStr = String(epNum).padStart(2, "0");
+      const evt = enqueueGateEvent(wsCur, {
+        type: "script_locked",
+        fileName: docName,
+        epNum,
+        note: String(body?.note || ""),
+        nextStep: `Stage 2：按已定稿剧本写第${epStr}集分镜 → 质检 → 出资产卡 → 同步墨鱼丸`,
+        prompt: [
+          `导演已在审片台「② 剧本分镜」定稿第${epStr}集剧本 \`${path.join(wsCur.scriptDir, path.basename(docName))}\`。`,
+          `请按大觉工作流 v2.3.0 manual 进入 Stage 2：重读磁盘最新剧本 → 按 director_skill/SKILL.md 单棒顺写 \`03_分镜成品/第${epStr}集.md\` → 跑 validate_storyboard.py + check_continuity.py → Stage 3 抽提更新账本 → Stage 4 出 MJ/GPT 双轨资产卡 → 同步墨鱼丸 → 跑 project_doctor.py 全绿后汇报。`,
+        ].join("\n"),
+      });
+      sendJson(res, 200, { ok: true, gateEventId: evt.id, controllerListening: isControllerListening(wsCur) });
       return;
     }
 
