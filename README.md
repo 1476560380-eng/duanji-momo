@@ -77,15 +77,18 @@
 
 换一台全新 Mac 时，只需按下面 **5 步** 即可 100% 复现完整流水线：
 
-### 第 1 步：克隆双仓库（均已同步到默认 `main` 分支）
+### 第 1 步：克隆大觉母库 ＋ 部署墨鱼丸客户端（均已同步到默认 `main` 分支）
 ```bash
 # 1. 拉取大觉工作流母库（规则 + 脚本 + 审片台）
 git clone https://github.com/1476560380-eng/duanji-momo.git ~/Downloads/大觉工作流/duanji-momo
 
-# 2. 拉取墨鱼丸工作台本体（main 已包含 v1.1.41 热桥、Staging 候选轨与审片台外壳）
-git clone https://github.com/1476560380-eng/moyuwanwww.git
+# 2. 部署墨鱼丸工作台.app：
+#    - 最省事：直接拷贝现有的 墨鱼丸工作台.app 到新电脑 ~/Desktop/ 或 /Applications/，
+#      再进其 Contents/Resources/app 执行 git pull origin main 更新到最新 v1.1.41；
+#    - 或先装墨鱼丸外壳 .app，再用 github.com/1476560380-eng/moyuwanwww.git（main 分支）
+#      替换 Contents/Resources/app 后执行 npm install。
 ```
-> 墨鱼丸打包好的 `墨鱼丸工作台.app` 放在 **`~/Desktop/墨鱼丸工作台.app`** 或 **`/Applications/墨鱼丸工作台.app`** 均可自动识别（若放在其他路径，设置环境变量 `export MOYUWAN_APP_PATH="/你的路径/墨鱼丸工作台.app"` 即可）。
+> 墨鱼丸 `墨鱼丸工作台.app` 放在 **`~/Desktop/墨鱼丸工作台.app`** 或 **`/Applications/墨鱼丸工作台.app`** 均可自动识别（若放在其他路径，设置环境变量 `export MOYUWAN_APP_PATH="/你的路径/墨鱼丸工作台.app"` 即可）。
 
 ### 第 2 步：安装系统命令行依赖（零 npm/pip 项目依赖，只需装 4 个工具）
 ```bash
@@ -122,7 +125,7 @@ python3 ~/Downloads/大觉工作流/duanji-momo/scripts/link_workspace.py \
   --workspace "/你的路径/新剧名称" --init
 ```
 
-### 第 5 步：启动审片台 ＋ 体检全绿即可开跑
+### 第 5 步：启动服务 ＋ Antigravity 开跑第一句话
 ```bash
 # 1. 打开墨鱼丸工作台.app（自动开启本地事务热桥）
 # 2. 双击或运行审片台启动器（3890 端口）
@@ -132,6 +135,17 @@ open ~/Downloads/大觉工作流/duanji-momo/一键打开审片台.command
 python3 ~/Downloads/大觉工作流/duanji-momo/scripts/project_doctor.py \
   --workspace "/你的路径/他们叫我创世神"
 ```
+
+在 **Antigravity** 中打开项目工作区后，直接发下面对应的一句话即可启动整套流水线：
+- **接手旧剧（如把《创世神》拷到新电脑继续跑）**：
+  ```text
+  请先阅读 .handoff/LATEST.md 与 rules_and_guides/multi_agent_workflow.md，先跑一次 project_doctor.py 体检，确认全部正常后按 v3.1.1 三路并行 + 2+3 自动切窗接力继续推进。
+  ```
+- **开一本全新小说/剧本**：
+  ```text
+  请阅读 AGENTS.md 与 rules_and_guides/multi_agent_workflow.md，我要开新剧《剧名》（原著放在 01_原著小说/），画风用【8K 3D CG / 真人写实 / 2.5D韩漫】，先帮我绑定墨鱼丸并出第 01-05 集单元分集大纲等我拍板。
+  ```
+> **提示（审片台直连 Antigravity）**：如重开审片台后右上角提示直连断开，在任意 Antigravity 对话里说一句「把当前 Antigravity 端口同步给审片台」，或通过审片台界面触发同步即可恢复一键直发。
 
 ---
 
