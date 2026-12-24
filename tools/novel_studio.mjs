@@ -638,10 +638,14 @@ export function searchNovel(query, { limit = 40 } = {}) {
 }
 
 /**
- * Compact review-pack context slice: inject locked world rules & director's ⭐ must-keep novel marks
- * so AI NEVER drifts on hard novel lore (e.g., 10 points = glasses) during refinement!
+ * Compact review-pack context slice: inject full-novel macro vision (anti-tunnel-vision!),
+ * locked world rules & director's ⭐ must-keep novel marks.
+ * @param {number} epNum
+ * @param {{ macroMode?: boolean }} [opts]
  */
-export function buildNovelReviewSliceBlock(epNum) {
+export function buildNovelReviewSliceBlock(epNum, opts = {}) {
+  const { macroMode = false } = opts || {};
+  const ws = getWs();
   const dossier = loadNovelDossier();
   const marks = loadNovelMarks();
   const episodes = scanWorkspaceEpisodes();
@@ -649,11 +653,64 @@ export function buildNovelReviewSliceBlock(epNum) {
   const epChSet = new Set(curEp?.chapters || []);
 
   const out = [];
+
+  // 0. Full-novel macro vision (prevents AI from being trapped inside episodes 1~4!)
+  const macroMapCandidates = [
+    dossier?.macroMapFile ? path.resolve(ws.root, dossier.macroMapFile) : "",
+    path.join(ws.root, "01_原著小说", "全书宏观图谱.md"),
+  ].filter(Boolean);
+  const macroMapPath = macroMapCandidates.find((p) => fs.existsSync(p)) || "";
+  const macroArcs = Array.isArray(dossier?.macroArcs) ? dossier.macroArcs : [];
+  const sigMoments = Array.isArray(dossier?.signatureMoments) ? dossier.signatureMoments : [];
+  const hasMacroData = Boolean(macroMapPath || macroArcs.length || sigMoments.length || dossier?.coreHook);
+
+  if (hasMacroData) {
+    out.push(`### 🌍 全书宏观视野与长线节奏总图谱（打破单集近视眼 · 做开场/人物小传/节奏选材必读）`);
+    if (dossier?.totalChapters) {
+      out.push(`- **全书体量**：共 **${dossier.totalChapters} 章**（绝不仅限于当前 1～4 集！）`);
+    }
+    if (dossier?.oneLiner) out.push(`- **全书一句话总纲**：${dossier.oneLiner}`);
+    if (dossier?.coreHook) out.push(`- **全书真正迷人的底层钩子**：${dossier.coreHook}`);
+    if (macroMapPath) {
+      out.push(`- **完整全书宏观图谱路径**：\`${macroMapPath}\``);
+    }
+    if (macroArcs.length) {
+      out.push(`- **全书阶段演进地图（选材与埋钩可跨全书化用，严禁当剧透说明书直白念稿）**：`);
+      for (const a of macroArcs) {
+        out.push(`  - **${a.stage}**（${a.chapters}）：${a.summary}`);
+      }
+    }
+    if (sigMoments.length) {
+      const pickedMoments = macroMode ? sigMoments : sigMoments.slice(0, 6);
+      out.push(`- **全书高光母题与名场面坐标（可用 \`locate_chapters.py --extract 章号\` 直接抽读原文）**：`);
+      for (const m of pickedMoments) {
+        out.push(`  - 第${m.chapter}章《${m.title}》：${m.hook}`);
+      }
+    }
+    if (macroMode && macroMapPath) {
+      try {
+        const rawMap = fs.readFileSync(macroMapPath, "utf8").trim();
+        // Embed character full-book bios section directly when in macro/character-bio/opening mode
+        const charSec = rawMap.match(/##\s*三、[^\n]*\n([\s\S]*?)(?=\n##\s+四、|$)/)?.[0] || "";
+        const adviceSec = rawMap.match(/##\s*四、[^\n]*\n([\s\S]*)$/)?.[0] || "";
+        if (charSec) {
+          out.push("");
+          out.push(charSec.trim().slice(0, 2600));
+        }
+        if (adviceSec) {
+          out.push("");
+          out.push(adviceSec.trim().slice(0, 1200));
+        }
+      } catch {}
+    }
+    out.push("");
+  }
+
   const rules = (dossier?.worldRules || []).slice(0, 10);
   const openForeshadow = (dossier?.foreshadowing || []).filter((f) => f.status !== "resolved").slice(0, 6);
   const epMarks = marks.filter((m) => epChSet.size && epChSet.has(Number(m.chapterNo)));
 
-  if (!rules.length && !openForeshadow.length && !epMarks.length) return [];
+  if (!rules.length && !openForeshadow.length && !epMarks.length) return out;
 
   out.push(`### 📖 原著硬设定铁律与导演原著标记（防改偏原著/防数值穿帮）`);
   if (rules.length) {

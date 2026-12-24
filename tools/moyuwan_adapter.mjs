@@ -680,7 +680,18 @@ export async function loadDramaData(dramaId) {
 
   const videoDrafts = state.videoDrafts || {};
 
-  const videos = (state.videos || []).map((v) => {
+  const videos = (state.videos || [])
+    .filter((v) => {
+      const segNum = Number(v.number) || 1;
+      const wsMeta = wsMetaByDoc.get(v.docId);
+      if (wsMeta && Object.keys(wsMeta).length > 0) {
+        const localNums = Object.keys(wsMeta).map((k) => Number(k)).filter((n) => Number.isFinite(n) && n > 0);
+        const maxLocalSeg = localNums.length ? Math.max(...localNums) : 0;
+        if (maxLocalSeg > 0 && segNum > maxLocalSeg) return false;
+      }
+      return true;
+    })
+    .map((v) => {
     const doc = docById.get(v.docId) || { id: v.docId, name: "未命名文档" };
     const segNum = Number(v.number) || 1;
     const scriptInfo = scriptByDoc.get(v.docId) || { fileName: null, segments: {} };
@@ -709,10 +720,8 @@ export async function loadDramaData(dramaId) {
     const wsFence = wsBlock ? wsBlock.match(/```(?:text)?\s*\n([\s\S]*?)\n```/) : null;
     const effectiveContent = wsFence ? wsFence[1].trim() : v.content || "";
     const shots = parseShotsFromContent(effectiveContent);
-    const computedDuration =
-      Number(v.duration) ||
-      Math.round(shots.reduce((acc, s) => acc + (s.duration || 0), 0)) ||
-      0;
+    const shotsSum = Math.round(shots.reduce((acc, s) => acc + (s.duration || 0), 0));
+    const computedDuration = wsFence && shotsSum > 0 ? shotsSum : Number(v.duration) || shotsSum || 0;
 
     return {
       id: v.id,

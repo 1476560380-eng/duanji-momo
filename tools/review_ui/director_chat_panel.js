@@ -14,7 +14,7 @@
     shotIntent: "edit_split", // edit_split | insert_before | insert_after | delete_shot
     selectedShots: new Set(),
     manualShotPick: false,
-    viewFilter: "seg", // seg | all
+    viewFilter: "discuss", // discuss | seg | all (默认进入轻量讨论，防误触改稿)
     pendingRef: null, // image or video ref
     autoSendVoice: true,
     wantTwoVariants: false,
@@ -22,7 +22,498 @@
     recognition: null,
     legacyOpen: false,
     lastVideoId: "",
+    discussStore: null, // { [segKey]: [{ id, role: 'user'|'assistant'|'divider', content, shotHint, model, ttftMs, createdAt }] }
+    discussStreaming: false,
+    discussSummarizing: false,
+    discussPlan: null, // { segKey, summary, model, items: [...] }
+    knownApprovedIds: null,
   };
+
+  const DISCUSS_STORAGE_KEY = "myw_director_discuss_v1";
+
+  function loadDiscussStore() {
+    if (dc.discussStore) return dc.discussStore;
+    try {
+      const raw = localStorage.getItem(DISCUSS_STORAGE_KEY);
+      dc.discussStore = raw ? JSON.parse(raw) || {} : {};
+    } catch {
+      dc.discussStore = {};
+    }
+    return dc.discussStore;
+  }
+
+  function saveDiscussStore() {
+    if (!dc.discussStore) return;
+    try {
+      // 控制存储体积，每段最多保留最近 60 条
+      for (const k of Object.keys(dc.discussStore)) {
+        if (Array.isArray(dc.discussStore[k]) && dc.discussStore[k].length > 60) {
+          dc.discussStore[k] = dc.discussStore[k].slice(-60);
+        }
+      }
+      localStorage.setItem(DISCUSS_STORAGE_KEY, JSON.stringify(dc.discussStore));
+    } catch {}
+  }
+
+  function getDiscussKey(v) {
+    const b = bridge();
+    const dramaId = b?.state?.currentDramaId || "default";
+    const docName = b?.state?.currentDocName || "default";
+    const vid = v?.id || b?.state?.currentVideoId || "seg";
+    return `${dramaId}::${docName}::${vid}`;
+  }
+
+  function getDiscussMessages(v) {
+    const store = loadDiscussStore();
+    const key = getDiscussKey(v);
+    if (!Array.isArray(store[key])) store[key] = [];
+    return store[key];
+  }
+
+  function getActiveDiscussMessages(v) {
+    const list = getDiscussMessages(v);
+    let lastDivIdx = -1;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i]?.role === "divider") {
+        lastDivIdx = i;
+        break;
+      }
+    }
+    return list.slice(lastDivIdx + 1).filter((m) => m.role === "user" || m.role === "assistant");
+  }
+
+  function appendDiscussDivider(v, text) {
+    if (!v) return;
+    const list = getDiscussMessages(v);
+    const active = getActiveDiscussMessages(v);
+    if (!active.length) return;
+    list.push({
+      id: `div_${Date.now()}`,
+      role: "divider",
+      content: text || "以上已落盘，开始新一轮讨论",
+      createdAt: new Date().toISOString(),
+    });
+    saveDiscussStore();
+  }
+
+  function syncApprovedDivider(v, allAnns) {
+    const approvedIds = new Set(
+      (allAnns || []).filter((a) => a?.aiResponse?.status === "approved").map((a) => a.id)
+    );
+    if (dc.knownApprovedIds === null) {
+      dc.knownApprovedIds = approvedIds;
+      return;
+    }
+    let newlyApprovedForCurSeg = false;
+    for (const id of approvedIds) {
+      if (!dc.knownApprovedIds.has(id)) {
+        const ann = (allAnns || []).find((a) => a.id === id);
+        if (!v || !ann || ann.videoId === v.id || ann.scopeMode === "episode" || ann.scopeMode === "auto") {
+          newlyApprovedForCurSeg = true;
+        }
+      }
+    }
+    dc.knownApprovedIds = approvedIds;
+    if (newlyApprovedForCurSeg && v) {
+      appendDiscussDivider(v, "以上改稿已拍板落盘，开始新一轮讨论");
+    }
+  }
+
+  function buildDiscussContextPayload(v, shots) {
+    const b = bridge();
+    const docVids = b?.getDocVideos?.() || [];
+    const curPlayShot = shots[b?.state?.reelShotIdx || 0] || shots[0] || null;
+    const segSt = v ? b?.getSegState?.(v.id) : null;
+    const statusMap = { approved: "本段通过", revising: "修改中", redo: "重做本段" };
+    const totalSegDur = Number(
+      (shots || []).reduce((acc, s) => acc + Number(s.duration || 0), 0).toFixed(1)
+    );
+    const segmentShots = (shots || []).map((s) => {
+      const dlg = String(s.dialogue || "").trim();
+      const charCnt = dlg.replace(/[\s\p{P}]/gu, "").length;
+      const dur = Number(s.duration || 0);
+      const speechRate = dur > 0 && charCnt > 0 ? Number((charCnt / dur).toFixed(1)) : null;
+      return {
+        shotNo: Number(s.shotNo),
+        duration: dur || 2.5,
+        camera: s.camera || "",
+        title: s.title || "",
+        action: s.action || "",
+        dialogue: dlg,
+        vfx: s.vfx || "",
+        speechRate,
+      };
+    });
+    const allSegmentsBrief = docVids.map((seg) => {
+      const sShots = b?.getEffectiveShots?.(seg) || seg.shots || [];
+      const dur = Number(sShots.reduce((acc, s) => acc + Number(s.duration || 0), 0).toFixed(0));
+      const st = b?.getSegState?.(seg.id)?.status || "";
+      return {
+        segNum: Number(seg.segNum || 0),
+        title: seg.title || "",
+        duration: dur,
+        shotCount: sShots.length,
+        status: statusMap[st] || "",
+      };
+    });
+    const docName = b?.state?.currentDocName || "";
+    const epM = docName.match(/第\s*0*(\d+)\s*集/);
+    return {
+      dramaName: b?.state?.drama?.name || b?.state?.drama?.title || "",
+      docName,
+      epNum: epM ? Number(epM[1]) : 1,
+      segNum: Number(v?.segNum || 1),
+      segTitle: v?.title || "当前段",
+      segStatus: statusMap[segSt?.status] || "审片中",
+      scopeMode: dc.scopeMode,
+      scopeLabel: buildTargetDescriptor().label,
+      activeShotNo: curPlayShot ? Number(curPlayShot.shotNo) : null,
+      totalSegDur,
+      segmentShots,
+      allSegmentsBrief,
+    };
+  }
+
+  async function sendDiscussMessage(overrideText = null) {
+    const b = bridge();
+    const { v, shots } = getActiveVideoAndShots();
+    if (!b || !v) return false;
+    if (dc.discussStreaming) {
+      toast("⏳ 上一条讨论还在回复中，请稍候 1 秒…");
+      return false;
+    }
+    const input = document.getElementById("dcInput");
+    const text = String(overrideText ?? input?.value ?? "").trim();
+    if (!text) {
+      toast("请先口述或输入你想讨论的内容");
+      input?.focus();
+      return false;
+    }
+
+    const list = getDiscussMessages(v);
+    const activeHist = getActiveDiscussMessages(v).map((m) => ({
+      role: m.role,
+      content: m.content,
+      shotHint: m.shotHint || "",
+    }));
+    const curPlayShot = shots[b?.state?.reelShotIdx || 0] || null;
+    const shotHint = curPlayShot ? `镜${curPlayShot.shotNo}` : "整段";
+
+    const userItem = {
+      id: `du_${Date.now()}`,
+      role: "user",
+      content: text,
+      shotHint,
+      createdAt: new Date().toISOString(),
+    };
+    const assistantItem = {
+      id: `da_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      role: "assistant",
+      content: "",
+      model: "glm-5.3-flash",
+      ttftMs: null,
+      streaming: true,
+      createdAt: new Date().toISOString(),
+    };
+    list.push(userItem, assistantItem);
+    if (input) input.value = "";
+    dc.discussStreaming = true;
+    dc.discussPlan = null;
+    saveDiscussStore();
+    render();
+
+    const ctxPayload = buildDiscussContextPayload(v, shots);
+    try {
+      const resp = await fetch(withWs("/api/discuss/stream"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...ctxPayload,
+          history: activeHist,
+          userMessage: text,
+        }),
+      });
+      if (!resp.ok || !resp.body) {
+        const errTxt = await resp.text().catch(() => `HTTP ${resp.status}`);
+        throw new Error(errTxt);
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      const updateStreamingDom = () => {
+        const bodyEl = document.querySelector(`[data-discuss-body="${assistantItem.id}"]`);
+        if (bodyEl) {
+          bodyEl.textContent = assistantItem.content || "…";
+          const streamEl = document.getElementById("dcMsgStream");
+          if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+        }
+        const metaEl = document.querySelector(`[data-discuss-meta="${assistantItem.id}"]`);
+        if (metaEl && assistantItem.ttftMs != null) {
+          metaEl.textContent = `${assistantItem.model || "glm-5.3-flash"} · ${(assistantItem.ttftMs / 1000).toFixed(2)}s`;
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) continue;
+          try {
+            const ev = JSON.parse(line.slice(5).trim());
+            if (ev.type === "meta") {
+              if (ev.model) assistantItem.model = ev.model;
+              if (ev.ttftMs != null) assistantItem.ttftMs = ev.ttftMs;
+              updateStreamingDom();
+            } else if (ev.type === "delta" && ev.text) {
+              assistantItem.content += ev.text;
+              updateStreamingDom();
+            } else if (ev.type === "error") {
+              throw new Error(ev.error || "讨论请求失败");
+            } else if (ev.type === "done") {
+              if (ev.model) assistantItem.model = ev.model;
+              if (ev.ttftMs != null) assistantItem.ttftMs = ev.ttftMs;
+            }
+          } catch (innerErr) {
+            if (innerErr?.message && !innerErr.message.includes("JSON")) throw innerErr;
+          }
+        }
+      }
+      if (!assistantItem.content.trim()) {
+        assistantItem.content = "（未收到回复，请重试）";
+      }
+    } catch (err) {
+      assistantItem.content = `⚠️ 讨论请求失败：${err?.message || err}`;
+      toast("讨论请求失败：" + (err?.message || err));
+    } finally {
+      assistantItem.streaming = false;
+      dc.discussStreaming = false;
+      saveDiscussStore();
+      render();
+    }
+    return true;
+  }
+
+  async function summarizeDiscussion() {
+    const b = bridge();
+    const { v, shots } = getActiveVideoAndShots();
+    if (!b || !v) return;
+    const active = getActiveDiscussMessages(v);
+    if (!active.length) {
+      toast("当前暂无可整理的讨论记录");
+      return;
+    }
+    if (dc.discussSummarizing) return;
+    dc.discussSummarizing = true;
+    render();
+    try {
+      const ctxPayload = buildDiscussContextPayload(v, shots);
+      const resp = await fetch(withWs("/api/discuss/summarize"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...ctxPayload,
+          history: active,
+        }),
+      });
+      const data = await resp.json();
+      if (!data?.ok) throw new Error(data?.error || "整理失败");
+      const items = (Array.isArray(data.items) ? data.items : []).map((it, idx) => ({
+        id: `pi_${Date.now()}_${idx}`,
+        checked: true,
+        scopeMode: it.scopeMode || (Array.isArray(it.shotNos) && it.shotNos.length ? "shots" : "segment"),
+        segNum: Number(it.segNum || v.segNum || 1),
+        shotNos: Array.isArray(it.shotNos) ? it.shotNos.map(Number).filter(Boolean) : [],
+        coordLabel: it.coordLabel || `${v.title || `第${v.segNum || 1}段`}`,
+        shotIntent: it.shotIntent || "edit_split",
+        episodeAction: it.episodeAction || null,
+        lane: it.lane === "fast" ? "fast" : "cli",
+        laneReason: String(it.laneReason || "").trim(),
+        instruction: String(it.instruction || "").trim(),
+      })).filter((it) => it.instruction);
+
+      if (!items.length) {
+        toast("本轮讨论结论为「无需改动」，未生成修改单");
+        dc.discussPlan = null;
+      } else {
+        dc.discussPlan = {
+          segKey: getDiscussKey(v),
+          summary: data.summary || `共整理出 ${items.length} 条明确修改项`,
+          model: data.model || "glm-5.3-flash",
+          items,
+        };
+      }
+    } catch (err) {
+      toast("整理修改单失败：" + (err?.message || err));
+    } finally {
+      dc.discussSummarizing = false;
+      render();
+    }
+  }
+
+  async function dispatchDiscussPlan(autoDispatch = true) {
+    const b = bridge();
+    const { v } = getActiveVideoAndShots();
+    if (!b || !v || !dc.discussPlan) return;
+    const chosen = (dc.discussPlan.items || []).filter((it) => it.checked && String(it.instruction || "").trim());
+    if (!chosen.length) {
+      toast("请至少勾选一条要执行的修改项");
+      return;
+    }
+
+    const docVids = b.getDocVideos?.() || [];
+    if (!Array.isArray(b.state.draft.annotations)) b.state.draft.annotations = [];
+
+    const fastJobs = [];
+    let cliCount = 0;
+
+    for (const item of chosen) {
+      const targetVid = docVids.find((seg) => Number(seg.segNum) === Number(item.segNum)) || v;
+      const tShots = b.getEffectiveShots?.(targetVid) || targetVid.shots || [];
+      const validShotNos = (item.shotNos || []).filter((n) => tShots.some((s) => Number(s.shotNo) === Number(n)));
+      const effShotNo = validShotNos[0] || null;
+      const effShot = effShotNo ? tShots.find((s) => Number(s.shotNo) === Number(effShotNo)) : null;
+      const effScope = item.scopeMode === "episode"
+        ? "episode"
+        : validShotNos.length
+        ? "shots"
+        : item.scopeMode === "auto"
+        ? "auto"
+        : "segment";
+      const useFastLane = autoDispatch && item.lane === "fast" && validShotNos.length > 0;
+
+      const ann = {
+        id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        videoId: targetVid.id,
+        track: useFastLane ? "⚡秒改快车道" : "讨论整理单",
+        scriptScope: "allow_micro_script",
+        scopeMode: effScope,
+        passiveContext:
+          effScope === "auto"
+            ? { segNum: targetVid.segNum || null, segTitle: targetVid.title || "", playheadShotNo: effShotNo }
+            : null,
+        shotIntent: item.shotIntent || "edit_split",
+        episodeAction: item.episodeAction || (effScope === "episode" ? "review_all" : null),
+        insertAtSegNum: item.episodeAction === "insert_segment" ? Number(item.segNum || 1) : null,
+        targetSegNum: Number(targetVid.segNum || 1),
+        targetLabel: `${useFastLane ? "⚡" : "📝"} ${item.coordLabel}`,
+        shotNo: effShotNo,
+        shotNos: validShotNos,
+        ioRange: null,
+        timeSec: Number((b.state.currentTimeSec || 0).toFixed(2)),
+        timeLabel: b.fmtSec(b.state.currentTimeSec || 0),
+        p0: false,
+        wantTwoVariants: Boolean(dc.wantTwoVariants),
+        wantPreviewImage: false,
+        saveToTaste: false,
+        mode: b.state.stageMode || "reel",
+        tags: [useFastLane ? "⚡秒改快车道" : "🧠CLI重改"],
+        note: item.instruction.trim(),
+        attachedRef: null,
+        targetDialogue: effShot?.dialogue || null,
+        assetName: null,
+        frameUrl: null,
+        frameAbsPath: null,
+        strokes: [],
+        origSnapshot: effShot
+          ? {
+              duration: effShot.duration,
+              camera: effShot.camera,
+              action: effShot.action,
+              vfx: effShot.vfx || "无特效与碰撞",
+              reaction: effShot.reaction || "",
+              env: effShot.env || "",
+              sfx: effShot.sfx || "",
+              dialogue: effShot.dialogue,
+            }
+          : null,
+        aiStatus: useFastLane ? "processing" : "pending",
+        aiResponse: null,
+        createdAt: new Date().toISOString(),
+      };
+      b.state.draft.annotations.push(ann);
+      if (useFastLane) {
+        fastJobs.push({ ann, targetVid, tShots, validShotNos, shotIntent: item.shotIntent || "edit_split", instruction: item.instruction.trim() });
+      } else {
+        cliCount++;
+      }
+    }
+
+    dc.discussPlan = null;
+    appendDiscussDivider(
+      v,
+      `已派发 ${chosen.length} 条（⚡秒改 ${fastJobs.length} 条${cliCount ? ` / 🧠CLI ${cliCount} 条` : ""}）`
+    );
+    dc.viewFilter = "seg";
+    b.scheduleSave();
+    b.renderTimelineShots?.(v);
+    b.renderTimelineMarkers?.(v);
+    b.renderSegmentBar?.();
+    b.updateGlobalCounts?.();
+    render();
+
+    if (fastJobs.length) {
+      toast(`⚡ 正在通过 5.3 Flash 秒改快车道处理 ${fastJobs.length} 条微调（预计 3~5 秒）…`);
+      await Promise.all(
+        fastJobs.map(async (job) => {
+          try {
+            const segmentShots = (job.tShots || []).map((s) => ({
+              shotNo: Number(s.shotNo),
+              duration: Number(s.duration || 2.5),
+              camera: s.camera || "",
+              title: s.title || "",
+              action: s.action || "",
+              vfx: s.vfx || "无特效与碰撞",
+              reaction: s.reaction || "",
+              env: s.env || "",
+              sfx: s.sfx || "",
+              dialogue: s.dialogue || "无对白",
+            }));
+            const resp = await fetch(withWs("/api/discuss/fast-edit"), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                docName: b.state.currentDocName || "",
+                segNum: Number(job.targetVid?.segNum || 1),
+                targetShotNos: job.validShotNos,
+                shotIntent: job.shotIntent || "edit_split",
+                instruction: job.instruction,
+                segmentShots,
+              }),
+            });
+            const data = await resp.json();
+            if (!data?.ok || !data?.aiResponse) throw new Error(data?.error || "秒改返回异常");
+            job.ann.aiResponse = data.aiResponse;
+            job.ann.aiStatus = "done";
+          } catch (err) {
+            job.ann.aiStatus = "pending";
+            toast(`⚡ 秒改失败（已保留在待改流可改走 CLI）：${err?.message || err}`);
+          }
+        })
+      );
+      b.scheduleSave();
+      b.renderTimelineShots?.(v);
+      b.renderSegmentBar?.();
+      b.updateGlobalCounts?.();
+      render();
+      const okJobs = fastJobs.filter((j) => j.ann.aiResponse);
+      if (okJobs.length) {
+        toast(`✅ ⚡秒改完成（${okJobs.length}条），请对比确认后拍板落盘！`);
+        if (okJobs.length === 1 && !cliCount && b.openCompareModal) {
+          b.openCompareModal(okJobs[0].ann.id);
+        }
+      }
+    } else {
+      toast(`✅ 已按硬坐标写入 ${chosen.length} 条修改指令`);
+    }
+
+    if (autoDispatch && cliCount > 0 && b.submitToAiAndExport) {
+      await b.submitToAiAndExport({ autoDispatch: true });
+    }
+  }
 
   function bridge() {
     return window.__REVIEW_BRIDGE__ || null;
@@ -557,7 +1048,16 @@
       frameAbsPath: frame?.absPath || null,
       strokes: savedStrokes,
       origSnapshot: effShot
-        ? { duration: effShot.duration, camera: effShot.camera, action: effShot.action, dialogue: effShot.dialogue }
+        ? {
+            duration: effShot.duration,
+            camera: effShot.camera,
+            action: effShot.action,
+            vfx: effShot.vfx || "无特效与碰撞",
+            reaction: effShot.reaction || "",
+            env: effShot.env || "",
+            sfx: effShot.sfx || "",
+            dialogue: effShot.dialogue,
+          }
         : null,
       aiStatus: "pending",
       aiResponse: null,
@@ -656,7 +1156,11 @@
       renderMicState();
       const spoken = (inp?.value || "").trim();
       if (spoken && dc.autoSendVoice) {
-        sendChatMessage(spoken);
+        if (dc.viewFilter === "discuss" && !dc.pendingRef && !(b?.state?.drawStrokes?.length)) {
+          sendDiscussMessage(spoken);
+        } else {
+          sendChatMessage(spoken);
+        }
       } else if (spoken) {
         inp?.focus();
       }
@@ -723,8 +1227,9 @@
 
       <div class="dc-view-strip">
         <div class="dc-view-tabs">
-          <button class="dc-vtab active" data-dcv="seg">本段对话 (<span id="dcSegCnt">0</span>)</button>
-          <button class="dc-vtab" data-dcv="all">本集全部 (<span id="dcAllCnt">0</span>)</button>
+          <button class="dc-vtab dc-vtab-discuss active" data-dcv="discuss" title="轻量讨论区（智谱 glm-5.3-flash 秒回，不改稿不落盘）">💬 讨论</button>
+          <button class="dc-vtab" data-dcv="seg">改稿 (<span id="dcSegCnt">0</span>)</button>
+          <button class="dc-vtab" data-dcv="all">整集 (<span id="dcAllCnt">0</span>)</button>
         </div>
         <div style="display:flex;gap:4px;align-items:center;">
           <button id="dcCopyOnlyBtn" class="btn btn-xs btn-ghost" style="padding:2px 6px;" title="仅打包并复制指令（手动粘贴到你指定的窗口）">📋</button>
@@ -734,17 +1239,31 @@
 
       <div id="dcMsgStream" class="dc-stream"></div>
 
+      <div id="dcDiscussActionBar" class="dc-discuss-bar hidden">
+        <div style="display:flex;gap:4px;align-items:center;min-width:0;">
+          <button id="dcAuditSegBtn" class="btn btn-xs btn-ghost" style="padding:2px 7px;border-color:rgba(56,189,248,0.45);color:#38bdf8;" title="一键检测本段有没有动作卡顿、逻辑断层或转场穿帮（绝不篡改原故事逻辑）">🔍 查卡顿/逻辑</button>
+          <span id="dcDiscussBarInfo" class="dc-discuss-bar-info"></span>
+        </div>
+        <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
+          <button id="dcClearDiscussBtn" class="btn btn-xs btn-ghost" style="padding:2px 6px;" title="清空当前本轮讨论记录">🗑️</button>
+          <button id="dcSummarizeBtn" class="btn btn-xs btn-success" title="剔除闲聊与否决项，生成带硬坐标与快/慢车道的修改单">📝 整理修改单</button>
+        </div>
+      </div>
+
       <div class="dc-composer">
         <div id="dcRefCompact" class="dc-ref-compact hidden"></div>
         <input id="dcFileInput" type="file" accept="image/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v" hidden />
         <div class="dc-input-row">
-          <textarea id="dcInput" class="dc-textarea" rows="2" placeholder="直接口述或打字说怎么改（可拖入参考图或参考影片 .mp4/.mov）…"></textarea>
+          <textarea id="dcInput" class="dc-textarea" rows="2" placeholder="💬 直接口述或打字聊怎么改（glm-5.3-flash 秒回，不改稿不落盘）…"></textarea>
           <div class="dc-input-btns">
             <div class="dc-input-btn-sub">
               <button id="dcAttachBtn" class="btn btn-xs btn-ghost dc-attach-btn" title="点选本地参考影片(.mp4/.mov)或参考图">📎</button>
               <button id="dcMicBtn" class="btn btn-xs btn-ghost dc-mic-btn" title="点击口述（自动暂停播片并锁定当前镜；快捷键 V）">🎤 口述</button>
             </div>
-            <button id="dcSendBtn" class="btn btn-xs btn-primary" title="Enter 发送到待改流（Shift+Enter 换行）">发送 ↵</button>
+            <div class="dc-input-btn-sub">
+              <button id="dcSendBtn" class="btn btn-xs btn-primary dc-btn-discuss-primary" title="Enter 发送讨论（Shift+Enter 换行）">💬 讨论 ↵</button>
+              <button id="dcDirectEditBtn" class="btn btn-xs btn-ghost" style="padding:2px 6px;" title="跳过讨论，直接把这句话记进待改流（走 CLI 改稿）">⚡改</button>
+            </div>
           </div>
         </div>
         <div class="dc-foot-row">
@@ -834,7 +1353,40 @@
       render();
     });
 
-    chatRoot.querySelector("#dcSendBtn")?.addEventListener("click", () => sendChatMessage());
+    const smartSubmitInput = () => {
+      const b = bridge();
+      if (dc.viewFilter === "discuss" && !dc.pendingRef && !(b?.state?.drawStrokes?.length)) {
+        return sendDiscussMessage();
+      }
+      if (dc.viewFilter === "discuss") {
+        dc.viewFilter = "seg";
+      }
+      return sendChatMessage();
+    };
+
+    chatRoot.querySelector("#dcSendBtn")?.addEventListener("click", () => smartSubmitInput());
+    chatRoot.querySelector("#dcDirectEditBtn")?.addEventListener("click", () => {
+      dc.viewFilter = "seg";
+      sendChatMessage();
+    });
+    chatRoot.querySelector("#dcAuditSegBtn")?.addEventListener("click", () => {
+      const { v, shots } = getActiveVideoAndShots();
+      if (!v) return;
+      const segLbl = v.title || `第${v.segNum || 1}段`;
+      const auditPrompt = `【🔍 一键体检：${segLbl}（共${shots.length}镜）】请结合本集大纲与本段完整分镜，检测有没有真正的硬伤：① 剧情逻辑或上下文断层（绝不篡改原故事主线、人设和伏笔）；② 单镜时长内动作塞太满导致的卡顿风险；③ 上下镜转场/视线/姿态衔接生硬或穿帮。只报真问题并给出最轻改法，没问题直接说“全绿无需改动”，绝不强行挑刺。`;
+      sendDiscussMessage(auditPrompt);
+    });
+    chatRoot.querySelector("#dcSummarizeBtn")?.addEventListener("click", () => summarizeDiscussion());
+    chatRoot.querySelector("#dcClearDiscussBtn")?.addEventListener("click", () => {
+      const { v } = getActiveVideoAndShots();
+      if (!v) return;
+      const store = loadDiscussStore();
+      store[getDiscussKey(v)] = [];
+      dc.discussPlan = null;
+      saveDiscussStore();
+      render();
+      toast("已清空本段讨论记录");
+    });
     chatRoot.querySelector("#dcMicBtn")?.addEventListener("click", toggleVoiceDictation);
     chatRoot.querySelector("#dcAutoSendChk")?.addEventListener("change", (e) => {
       dc.autoSendVoice = Boolean(e.target.checked);
@@ -848,7 +1400,7 @@
       e.stopPropagation();
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        sendChatMessage();
+        smartSubmitInput();
       }
     });
 
@@ -1099,7 +1651,9 @@
           const n = Number(s.shotNo);
           const on = dc.selectedShots.has(n);
           const hasRef = refShotSet.has(n);
-          return `<button class="dc-shot-pill ${on ? "active" : ""} ${hasRef ? "has-ref" : ""}" data-dc-shot="${n}" title="点击单选/多选镜${n}（${s.duration}s）">镜${n}${hasRef ? "📌" : ""}</button>`;
+          const hasVfx = window.ReviewVfxUtils ? window.ReviewVfxUtils.hasRealVfx(s.vfx) : false;
+          const vfxTip = hasVfx ? ` · ✨特效：${s.vfx}` : " · ○无特效";
+          return `<button class="dc-shot-pill ${on ? "active" : ""} ${hasRef ? "has-ref" : ""}" data-dc-shot="${n}" title="点击单选/多选镜${n}（${s.duration}s）${esc(vfxTip)}">镜${n}${hasVfx ? "✨" : ""}${hasRef ? "📌" : ""}</button>`;
         })
         .join("");
       shotPillsEl.querySelectorAll("[data-dc-shot]").forEach((btn) => {
@@ -1141,7 +1695,11 @@
       }
     }
 
-    // 4. 计数条（直发 AI 只计本轮待发新指令，已改/已拍板归零不重复计数）
+    // 4. 计数条 + 同步已落盘分割线 + 同步按钮状态
+    syncApprovedDivider(v, allAnns);
+    document.querySelectorAll("#directorChatRoot [data-dcv]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.dcv === dc.viewFilter);
+    });
     const segCntEl = document.getElementById("dcSegCnt");
     const allCntEl = document.getElementById("dcAllCnt");
     const readyCntEl = document.getElementById("dcReadyCnt");
@@ -1156,10 +1714,201 @@
         : "当前暂无新指令待发送（之前已改/已拍板的不计入，新口述一条会从 1 开始计）";
     }
 
-    // 5. 渲染聊天消息流
+    const isDiscuss = dc.viewFilter === "discuss";
+    const dcSendMainBtn = document.getElementById("dcSendBtn");
+    const dcDirectBtn = document.getElementById("dcDirectEditBtn");
+    const dcInputEl = document.getElementById("dcInput");
+    const discussBar = document.getElementById("dcDiscussActionBar");
+    const discussBarInfo = document.getElementById("dcDiscussBarInfo");
+    const sumBtn = document.getElementById("dcSummarizeBtn");
+    const activeDiscussMsgs = v ? getActiveDiscussMessages(v) : [];
+
+    if (dcSendMainBtn) {
+      if (isDiscuss && !dc.pendingRef) {
+        dcSendMainBtn.textContent = dc.discussStreaming ? "回复中…" : "💬 讨论 ↵";
+        dcSendMainBtn.classList.add("dc-btn-discuss-primary");
+        dcSendMainBtn.title = "Enter 发送到轻量讨论区（glm-5.3-flash 秒回，不改稿不落盘）";
+      } else {
+        dcSendMainBtn.textContent = "发送 ↵";
+        dcSendMainBtn.classList.remove("dc-btn-discuss-primary");
+        dcSendMainBtn.title = "Enter 发送到待改流（Shift+Enter 换行）";
+      }
+    }
+    if (dcDirectBtn) {
+      dcDirectBtn.classList.toggle("hidden", !isDiscuss);
+    }
+    if (dcInputEl) {
+      dcInputEl.placeholder = isDiscuss
+        ? "💬 直接口述或打字聊怎么改（glm-5.3-flash 秒回 · 不改稿不落盘）…"
+        : "直接口述或打字说怎么改（可拖入参考图或参考影片 .mp4/.mov）…";
+    }
+    if (discussBar) {
+      discussBar.classList.toggle("hidden", !isDiscuss);
+      const hasMsgs = activeDiscussMsgs.length > 0;
+      const auditBtn = document.getElementById("dcAuditSegBtn");
+      const clearBtn = document.getElementById("dcClearDiscussBtn");
+      if (auditBtn) auditBtn.disabled = dc.discussStreaming || dc.discussSummarizing;
+      if (clearBtn) clearBtn.classList.toggle("hidden", !hasMsgs);
+      if (discussBarInfo) {
+        const curPlayShot = shots[b.state.reelShotIdx] || null;
+        discussBarInfo.textContent = hasMsgs
+          ? `${Math.ceil(activeDiscussMsgs.length / 2)}轮 · ${curPlayShot ? `镜${curPlayShot.shotNo}` : "整段"}`
+          : "";
+      }
+      if (sumBtn) {
+        sumBtn.classList.toggle("hidden", !hasMsgs);
+        sumBtn.disabled = dc.discussSummarizing || dc.discussStreaming;
+        sumBtn.textContent = dc.discussSummarizing ? "⏳ 整理中…" : "📝 整理修改单";
+      }
+    }
+
+    // 5. 渲染消息流（讨论区 vs 改稿流）
     const stream = document.getElementById("dcMsgStream");
     const videoById = new Map((b.state.drama?.videos || []).map((x) => [x.id, x]));
     const visibleList = dc.viewFilter === "all" ? allAnns : segAnns;
+
+    if (stream && isDiscuss) {
+      const msgs = v ? getDiscussMessages(v) : [];
+      const curKey = v ? getDiscussKey(v) : "";
+      const plan = dc.discussPlan && dc.discussPlan.segKey === curKey ? dc.discussPlan : null;
+
+      if (!msgs.length && !plan) {
+        const curPlayShot = shots[b.state.reelShotIdx] || null;
+        stream.innerHTML = `<div class="dc-empty">
+          <strong>💬 轻量讨论区 · glm-5.3-flash 秒回（不改稿、不落盘）</strong><br/>
+          ① 自动同步 <strong>上一集回顾 + 本集梗概 + 本段分镜与时间线秒数</strong>（当前正看：${esc(v?.title || "当前段")}${curPlayShot ? ` · 镜${curPlayShot.shotNo}` : ""}）<br/>
+          ② 直接按 <strong>🎤 口述</strong> 或打字聊改法，绝不强行为了改而改<br/>
+          ③ 聊定后点下方 <strong>📝 整理修改单</strong>，确认后一键派发给对应位置执行
+        </div>`;
+      } else {
+        const msgHtml = msgs
+          .map((m) => {
+            if (m.role === "divider") {
+              return `<div class="dc-discuss-divider">${esc(m.content || "以上已落盘，开始新一轮讨论")}</div>`;
+            }
+            if (m.role === "user") {
+              return `<div class="dc-discuss-bubble is-user">
+                <div class="dc-discuss-hd">
+                  <span>导演</span>
+                  ${m.shotHint ? `<span class="dc-discuss-tag">正看：${esc(m.shotHint)}</span>` : ""}
+                </div>
+                <div class="dc-discuss-body">${esc(m.content)}</div>
+              </div>`;
+            }
+            const metaTxt = m.ttftMs != null
+              ? `${m.model || "glm-5.3-flash"} · ${(m.ttftMs / 1000).toFixed(2)}s`
+              : m.model || "glm-5.3-flash";
+            return `<div class="dc-discuss-bubble is-assistant">
+              <div class="dc-discuss-hd">
+                <span class="dc-discuss-tag">🤖 讨论助手</span>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span data-discuss-meta="${esc(m.id)}">${esc(metaTxt)}</span>
+                  ${!m.streaming ? `<button class="btn btn-xs btn-ghost" style="padding:0 5px;font-size:10px;" data-copy-discuss="${esc(m.id)}" title="一键复制这条建议">📋</button>` : ""}
+                </div>
+              </div>
+              <div class="dc-discuss-body${m.streaming ? " is-streaming" : ""}" data-discuss-body="${esc(m.id)}">${esc(m.content || (m.streaming ? "思考中…" : ""))}</div>
+            </div>`;
+          })
+          .join("");
+
+        const planHtml = plan
+          ? `<div class="dc-plan-card" id="dcDiscussPlanCard">
+              <div class="dc-plan-hd">
+                <span>📝 本轮待办单（${plan.items.length}项 · 不合适直接点 ✕ 叉掉）</span>
+                <button class="btn btn-xs btn-ghost" id="dcClosePlanBtn" style="padding:1px 5px;" title="关闭整张待办单">✕</button>
+              </div>
+              ${plan.summary ? `<div class="dc-plan-summary">${esc(plan.summary)}</div>` : ""}
+              ${plan.items
+                .map(
+                  (it, idx) => `<div class="dc-plan-item">
+                    <div class="dc-plan-item-main">
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                        <span class="dc-plan-coord" data-plan-jump="${idx}" style="cursor:pointer;" title="点击跳到对应段落/镜头复核">🎯 ${esc(it.coordLabel)}</span>
+                        <div style="display:flex;align-items:center;gap:4px;">
+                          <button class="dc-lane-pill ${it.lane === "fast" ? "is-fast" : "is-cli"}" data-plan-lane="${idx}" title="${esc(it.laneReason ? `${it.laneReason}（点击可手动切换快/慢车道）` : "点击可手动切换 ⚡秒改 / 🧠CLI")}">${it.lane === "fast" ? "⚡ 秒改" : "🧠 CLI"}</button>
+                          <button class="btn btn-xs btn-ghost" data-plan-del="${idx}" style="padding:0 5px;font-size:11px;line-height:1.2;" title="不要这条，直接叉掉">✕</button>
+                        </div>
+                      </div>
+                      <div class="dc-plan-text" contenteditable="true" data-plan-edit="${idx}" title="点击可直接微调文字">${esc(it.instruction)}</div>
+                    </div>
+                  </div>`
+                )
+                .join("")}
+              <div class="dc-plan-actions">
+                <button class="btn btn-xs btn-ghost" id="dcStagePlanOnlyBtn" title="仅写入待改流，暂不立刻触发 CLI">📋 仅入待改流</button>
+                <button class="btn btn-xs btn-success" id="dcDispatchPlanBtn" title="按硬坐标精准派发给现有 CLI 执行修改">⚡ 发送到对应位置执行</button>
+              </div>
+            </div>`
+          : "";
+
+        stream.innerHTML = msgHtml + planHtml;
+        stream.scrollTop = stream.scrollHeight;
+
+        stream.querySelectorAll("[data-copy-discuss]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const targetMsg = msgs.find((x) => x.id === btn.dataset.copyDiscuss);
+            if (!targetMsg) return;
+            try {
+              await navigator.clipboard.writeText(targetMsg.content || "");
+              toast("✅ 已复制讨论建议");
+            } catch {
+              toast("复制失败，请手动选中");
+            }
+          });
+        });
+
+        if (plan) {
+          stream.querySelector("#dcClosePlanBtn")?.addEventListener("click", () => {
+            dc.discussPlan = null;
+            render();
+          });
+          stream.querySelectorAll("[data-plan-lane]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const it = plan.items[Number(btn.dataset.planLane)];
+              if (!it) return;
+              it.lane = it.lane === "fast" ? "cli" : "fast";
+              it.laneReason = it.lane === "fast" ? "导演手动切为⚡秒改快车道" : "导演手动切为🧠CLI满血通道";
+              render();
+            });
+          });
+          stream.querySelectorAll("[data-plan-del]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const i = Number(btn.dataset.planDel);
+              plan.items.splice(i, 1);
+              if (!plan.items.length) dc.discussPlan = null;
+              render();
+            });
+          });
+          stream.querySelectorAll("[data-plan-jump]").forEach((el) => {
+            el.addEventListener("click", () => {
+              const it = plan.items[Number(el.dataset.planJump)];
+              if (!it) return;
+              const targetVid = (b.getDocVideos?.() || []).find((seg) => Number(seg.segNum) === Number(it.segNum));
+              if (targetVid && targetVid.id !== b.state.currentVideoId) {
+                b.selectSegment?.(targetVid.id);
+              }
+              if (Array.isArray(it.shotNos) && it.shotNos.length) {
+                const curV = b.getCurrentVideo?.();
+                const idx = (b.getEffectiveShots?.(curV) || []).findIndex((x) => Number(x.shotNo) === Number(it.shotNos[0]));
+                if (idx >= 0) b.jumpToShotIndex?.(idx);
+              }
+            });
+          });
+          stream.querySelectorAll("[data-plan-edit]").forEach((el) => {
+            el.addEventListener("keydown", (e) => e.stopPropagation());
+            el.addEventListener("blur", () => {
+              const i = Number(el.dataset.planEdit);
+              if (plan.items[i]) plan.items[i].instruction = el.textContent.trim();
+            });
+          });
+          stream.querySelector("#dcStagePlanOnlyBtn")?.addEventListener("click", () => dispatchDiscussPlan(false));
+          stream.querySelector("#dcDispatchPlanBtn")?.addEventListener("click", () => dispatchDiscussPlan(true));
+        }
+      }
+      renderCompactRefCard();
+      renderMicState();
+      return;
+    }
 
     if (stream) {
       if (!visibleList.length) {
@@ -1185,9 +1934,14 @@
             const splitInfo = ai?.splitShot?.shots?.length >= 2 ? ai.splitShot : null;
             const shotOpsList = Array.isArray(ai?.shotOps) && ai.shotOps.length ? ai.shotOps : null;
             const insSeg = ai?.insertSegment?.shots?.length ? ai.insertSegment : null;
+            const repSegs = Array.isArray(ai?.replaceSegments?.segments) && ai.replaceSegments.segments.length ? ai.replaceSegments : null;
             const delSeg = ai?.deleteSegment?.targetSegNum ? ai.deleteSegment : null;
             const multiNos = variants
               ? variants.map((vr, i) => `${i === 0 ? "🅰️" : "🅱️"}${vr.label || `方案${i + 1}`}`)
+              : repSegs
+              ? [
+                  `🟣 多段重排（原第${String(repSegs.replaceFromSegNum || 1).padStart(2, "0")}~${String(repSegs.replaceToSegNum || repSegs.replaceFromSegNum || 1).padStart(2, "0")}段→${repSegs.segments.length}段）`,
+                ]
               : insSeg
               ? [`🟣 插入新第${String(insSeg.insertAtSegNum || 1).padStart(2, "0")}段（${insSeg.shots.length}镜）`]
               : delSeg
@@ -1215,6 +1969,44 @@
                 : cc.status === "ripple_adapt"
                 ? "🟡 已联动邻段"
                 : "🟢 连戏通过"
+              : "";
+            const collectAiVfxNotes = (resp) => {
+              if (!resp) return [];
+              const hasV = (t) => (window.ReviewVfxUtils ? window.ReviewVfxUtils.hasRealVfx(t) : Boolean(t && !/^无/.test(String(t).trim())));
+              const found = [];
+              const push = (lbl, v) => { if (hasV(v)) found.push(`${lbl}：${String(v).trim()}`); };
+              const src = (Array.isArray(resp.variants) && resp.variants.length)
+                ? (resp.variants[Number(resp.selectedVariantIdx ?? resp.recommendedIdx ?? 0)] || resp.variants[0])
+                : resp;
+              if (src?.proposedChanges?.vfx) push("本镜", src.proposedChanges.vfx);
+              if (Array.isArray(src?.multiShotChanges)) {
+                src.multiShotChanges.forEach((m) => push(`镜${m.shotNo}`, m.vfx));
+              }
+              if (Array.isArray(src?.shotOps)) {
+                src.shotOps.forEach((op) => {
+                  if (op.op === "update" && op.vfx) push(`镜${op.shotNo}`, op.vfx);
+                  if (op.op === "insert" && op.shot?.vfx) push("新增镜", op.shot.vfx);
+                  if (op.op === "split" && Array.isArray(op.shots)) op.shots.forEach((s, i) => push(`拆镜${i + 1}`, s.vfx));
+                });
+              }
+              if (Array.isArray(src?.splitShot?.shots)) {
+                src.splitShot.shots.forEach((s, i) => push(`拆镜${i + 1}`, s.vfx));
+              }
+              if (Array.isArray(src?.insertSegment?.shots)) {
+                src.insertSegment.shots.forEach((s, i) => push(`新段镜${i + 1}`, s.vfx));
+              }
+              if (Array.isArray(src?.replaceSegments?.segments)) {
+                src.replaceSegments.segments.forEach((seg, si) =>
+                  (seg.shots || []).forEach((s, i) => push(`新段${si + 1}镜${i + 1}`, s.vfx))
+                );
+              }
+              return found;
+            };
+            const aiVfxList = collectAiVfxNotes(ai);
+            const aiVfxHtml = ai
+              ? aiVfxList.length
+                ? `<div class="dc-ai-reply-txt" style="color:#e9d5ff;background:rgba(168,85,247,0.16);border:1px solid rgba(192,132,252,0.42);border-radius:5px;padding:4px 6px;"><strong>✨ 含特效设计（${aiVfxList.length}处）：</strong>${esc(aiVfxList.slice(0, 2).join(" ｜ "))}${aiVfxList.length > 2 ? ` 等${aiVfxList.length}处` : ""}</div>`
+                : `<div class="dc-ai-reply-txt" style="color:var(--text-muted);font-size:11px;">○ 特效设计：本方案未新增/改动特效</div>`
               : "";
 
             const settledCls = ai?.status === "approved" ? " dc-settled" : "";
@@ -1259,6 +2051,7 @@
                           : ""
                       }
                       ${ai.understoodIntent ? `<div class="dc-ai-reply-txt"><strong>理解：</strong>${esc(ai.understoodIntent)}</div>` : ""}
+                      ${aiVfxHtml}
                       ${
                         variants
                           ? `<div class="dc-ai-reply-txt" style="color:#fde68a;"><strong>🔀 双版差异：</strong>${variants.map((vr, i) => `${i === 0 ? "🅰️" : "🅱️"}${esc(vr.label || `方案${i + 1}`)}（${esc(vr.diffSummary || "独立方案")}）`).join(" ｜ ")}</div>`

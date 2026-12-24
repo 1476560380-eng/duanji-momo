@@ -110,14 +110,24 @@ def main():
     sb_files = sorted(f for f in glob.glob(os.path.join(sb_dir, "*.md")) if not os.path.basename(f).startswith("_"))
     if sb_files and drama_id:
         ddir = os.path.join(APP_DATA, "dramas", drama_id, "project-parts")
-        vparts = sorted(glob.glob(os.path.join(ddir, "videos-*.json")), key=os.path.getmtime)
-        dparts = sorted(glob.glob(os.path.join(ddir, "documents-*.json")), key=os.path.getmtime)
-        videos = load_json(vparts[-1], []) if vparts else []
-        videos = videos if isinstance(videos, list) else videos.get("videos", [])
-        docs = load_json(dparts[-1], []) if dparts else []
-        docs = docs if isinstance(docs, list) else docs.get("documents", [])
+        pjson = load_json(os.path.join(APP_DATA, "dramas", drama_id, "project.json"), {})
+        pfields = (pjson.get("_projectStorage") or {}).get("fields") or {}
+        def load_sharded(field, prefix):
+            parts = (pfields.get(field) or {}).get("parts") or []
+            if parts:
+                out = []
+                for pn in parts:
+                    arr = load_json(os.path.join(ddir, pn), [])
+                    out.extend(arr if isinstance(arr, list) else arr.get(field, []))
+                return out
+            found = sorted(glob.glob(os.path.join(ddir, f"{prefix}-*.json")), key=os.path.getmtime)
+            arr = load_json(found[-1], []) if found else []
+            return arr if isinstance(arr, list) else arr.get(field, [])
+        videos = load_sharded("videos", "videos")
+        docs = load_sharded("documents", "documents")
         doc_id_by_name = {d.get("name"): d.get("id") for d in docs}
         strip = lambda s: re.sub(r"^[ \t]*【信息音频(?:】\s*[：:]|[：:])[^\n]+\r?\n", "", s, flags=re.M).strip()
+        strip_live = lambda s: re.sub(r"^\s*##\s+第\d+集[^\n]*\n+", "", strip(s)).strip()
         mismatched, missing = [], []
         for sf in sb_files:
             name = os.path.basename(sf)
@@ -128,7 +138,7 @@ def main():
             src = open(sf, encoding="utf-8").read()
             blocks = re.findall(r"##\s+第\d+集\s*·\s*第0?(\d+)段.*?```text\s*\n(.*?)\n```", src, re.S)
             local = {int(n): strip(b) for n, b in blocks if "全局核心要求" in b}
-            live = {int(v.get("number") or 0): (v.get("content") or "").strip() for v in videos if v.get("docId") == did}
+            live = {int(v.get("number") or 0): strip_live(v.get("content") or "") for v in videos if v.get("docId") == did}
             for n, txt in local.items():
                 if live.get(n) != txt:
                     mismatched.append(f"{name}#第{n:02d}段")

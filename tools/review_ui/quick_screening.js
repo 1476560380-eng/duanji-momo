@@ -153,12 +153,15 @@
         segNum,
         segLabel,
         segStart: i === 0,
+        isShotBeat: true,
         kind: isSilent(dlgRaw) ? "action" : "dialogue",
         shotNo: s.shotNo || i + 1,
         speaker: !isSilent(dlgRaw) && m ? m[1] : "",
         tone: m?.[2] || "",
         dialogue: isSilent(dlgRaw) ? "" : m ? m[3] : dlgRaw,
         action,
+        vfx: String(s.vfx || "").trim(),
+        reaction: String(s.reaction || "").trim(),
         camera: s.camera || "",
         duration: Number(s.duration) || (isSilent(dlgRaw) ? actionSec(action) : dialogueSec(dlgRaw)),
         fixedDuration: Boolean(Number(s.duration)),
@@ -194,6 +197,19 @@
       const b = beatsFromScript(md);
       const nums = sr.scriptSections.map((s) => Number(s.segNum)).filter(Boolean);
       return { beats: b, fullBeats: b, changedSegNums: nums };
+    }
+    if (Array.isArray(view.replaceSegments?.segments) && view.replaceSegments.segments.length) {
+      const rs = view.replaceSegments;
+      const startNo = Number(rs.replaceFromSegNum || 1);
+      const beats = [];
+      const nums = [];
+      rs.segments.forEach((seg, idx) => {
+        const sNum = startNo + idx;
+        nums.push(sNum);
+        const label = `新第${String(sNum).padStart(2, "0")}段 · ${seg.title || `重排段${idx + 1}`}`;
+        beats.push(...beatsFromShots(seg.shots || [], label, sNum));
+      });
+      return { beats, fullBeats: beats, changedSegNums: nums };
     }
     if (view.insertSegment?.shots?.length) {
       const ins = view.insertSegment;
@@ -259,6 +275,8 @@
         ...cur,
         duration: dur,
         action: view.beforeAfter?.action?.[1] || view.proposedChanges?.action || cur.action,
+        vfx: view.beforeAfter?.vfx?.[1] || view.proposedChanges?.vfx || cur.vfx,
+        reaction: view.beforeAfter?.reaction?.[1] || view.proposedChanges?.reaction || cur.reaction,
         dialogue: dlg && !String(dlg).includes("未动") ? dlg : cur.dialogue,
       };
       const list = [ctx.baseShots[i - 1], after, ctx.baseShots[i + 1]].filter(Boolean);
@@ -285,6 +303,7 @@
         </div>
         <div class="qs-stage" id="qsStage">
           <div class="qs-seg" id="qsSeg"></div>
+          <div class="qs-vfx hidden" id="qsVfx"></div>
           <div class="qs-action" id="qsAction"></div>
           <div class="qs-line" id="qsLine">
             <div class="qs-avatar" id="qsAvatar"></div>
@@ -524,7 +543,8 @@
       .map((b, i) => {
         const w = Math.max(0.6, (b.duration / total) * 100);
         const color = b.kind === "dialogue" ? speakerColor(b.speaker) : "rgba(148,163,184,0.45)";
-        return `<div class="qs-tick ${i === qs.idx ? "active" : ""} ${b.segStart ? "seg-start" : ""}" data-qs-i="${i}" style="width:${w}%;background:${color};" title="${esc(b.segLabel)} · ${esc(b.speaker || "动作")} · ${b.duration.toFixed(1)}s"></div>`;
+        const hasVfx = window.ReviewVfxUtils ? window.ReviewVfxUtils.hasRealVfx(b.vfx) : false;
+        return `<div class="qs-tick ${i === qs.idx ? "active" : ""} ${b.segStart ? "seg-start" : ""} ${hasVfx ? "has-vfx" : ""}" data-qs-i="${i}" style="width:${w}%;background:${color};" title="${esc(b.segLabel)} · ${esc(b.speaker || "动作")} · ${b.duration.toFixed(1)}s${hasVfx ? ` · ✨特效：${esc(b.vfx)}` : b.isShotBeat ? " · ○无特效" : ""}"></div>`;
       })
       .join("");
     tl.querySelectorAll("[data-qs-i]").forEach((t) => (t.onclick = () => jump(Number(t.dataset.qsI))));
@@ -534,10 +554,12 @@
     const list = beats();
     const b = list[qs.idx];
     const segEl = document.getElementById("qsSeg");
+    const vfxEl = document.getElementById("qsVfx");
     const actEl = document.getElementById("qsAction");
     const lineEl = document.getElementById("qsLine");
     if (!b) {
       segEl.textContent = "（这个方案没有可播放的剧本/镜头内容）";
+      if (vfxEl) vfxEl.classList.add("hidden");
       actEl.textContent = "";
       lineEl.classList.add("hidden");
       return;
@@ -545,6 +567,20 @@
     const segBeats = list.filter((x) => x.segLabel === b.segLabel);
     const segSum = segBeats.reduce((a, x) => a + x.duration, 0);
     segEl.innerHTML = `${esc(b.segLabel)}${b.shotNo ? ` · 镜${b.shotNo}` : ""}<span class="qs-seg-time">本段约 ${Math.round(segSum)}s${b.segTarget ? ` / 标 ${b.segTarget}s` : ""}</span>`;
+    if (vfxEl) {
+      if (b.isShotBeat) {
+        const vi = window.ReviewVfxUtils
+          ? window.ReviewVfxUtils.classifyVfx(b.vfx)
+          : { has: Boolean(b.vfx && !/^无/.test(b.vfx)), icon: "✨", typeLabel: "特效", brief: b.vfx || "", plainBody: b.vfx || "", cls: "vfx-fx" };
+        vfxEl.className = `qs-vfx ${vi.has ? `has-vfx ${vi.cls}` : "is-none"}`;
+        vfxEl.title = vi.has ? vi.fullText || vi.plainBody : "本镜无特效";
+        vfxEl.innerHTML = vi.has
+          ? `<span class="qs-vfx-tag">${vi.icon} ${vi.typeLabel}</span>${vi.brief ? `<span>${esc(vi.brief)}</span>` : ""}`
+          : `<span class="qs-vfx-tag">○ 无特效</span>`;
+      } else {
+        vfxEl.classList.add("hidden");
+      }
+    }
     actEl.textContent = b.kind === "action" ? b.action : b.action || "";
     actEl.classList.toggle("is-main", b.kind === "action");
     if (b.kind === "dialogue") {

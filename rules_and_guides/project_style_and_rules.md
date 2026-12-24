@@ -90,7 +90,20 @@
    - **道具人物必须单独建 `C` 卡**：凡在镜头中承担交互、台词或独立动作的临时配角/工具人/功能性 NPC/实体小怪，一律专门出 `C*` 角色卡隔离身份（禁止不建卡硬凑或与现有角色混用，防止生视频时把主角/核心配角替换成道具角色）；
    - **高频手持与关键交互物件必须单独建 `P` 卡**：凡在镜头中被角色反复手持、传递、亮出或承担关键交互的武器、容器、信物与核心道具，一律专门出 `P*` 卡锚定外观（防形态漂移穿帮或与人物绑定混淆）；
    - **仅两类免卡**：① 固定不可移动的场景内置大件与专属设施（桌椅、大屏、演播室固定麦克风等）→ 直接画进 `S` 场景卡；② 纯背景一次性无特写小摆件（普通桌垫、背景餐具等）→ 分镜文字直出。
-6. **出卡硬质检**：`04_资产与参考图/出卡结果.md` 落盘后必须运行 `python3 scripts/validate_asset_cards.py` 校验（含场景交互件核对与角色卡零特效拦截），通过后再执行墨鱼丸同步。
+6. **全量一键直出 + MG 额外增强出卡通用双轨结构（画风按各项目独立配置，严禁跨剧污染）**：
+   - **架构铁律**：每个剧目独立维护自己的 `rules_and_guides/project_style_and_rules.md`（不软链母库）。**结构通用**（全资产必带一键直出词，MG 资产额外附带 `① MG Seed 3:4 单视图` + `② 垫图三转`），**画风与防漂移词按本剧设定各自生效**（例如真人实拍剧走实拍模板，2.5D/韩漫插画剧走下方 2.5D 插画模板）。
+   - **通用底线（所有资产必带，绝不留空 `prompt`）**：无论是否标注 `MG`，所有角色/场景/道具卡都必须提供一份可直接交给默认生图模型（GPT/画境）一键批量出图的**完整独立提示词**（`#### 完整一键直出提示词` 或单段提示词，去掉 `--profile ...`，不写 `Use the attached ...`），同步进墨鱼丸时直接填满提示词框；
+   - **参考范式（适用于 2.5D 半写实 / 韩漫 / 游戏概念原画类剧目）**：
+     - **① MG 额外提示词（3:4 单视图 · 实测防仿真人）**：
+       - 角色：`digital painting character concept illustration of <按角色自身特色描写辨识度发型/剪影/衣着层次/贴合人设的动作或氛围>, upper body, clean simple background, high detail --ar 3:4 --no photo, photography --profile <本剧profile>`
+       - 场景：`environment concept art of <核心空间与宏观地标>, <光线氛围>, empty scene/interior/landscape, no people, high detail --ar 16:9 --profile <本剧profile>`
+       - 道具：`prop concept design of <主体造型/材质/关键交互细节>, three-quarter angle, clean simple background, high detail --ar 16:9 --profile <本剧profile>`
+       （要点：用 `digital painting character concept illustration` + `--no photo, photography` 切断现代日常服变真人照，同时不写 `3D/UE5/realism`，风格交给本剧 `--profile`；每个角色必须设计强记忆点配饰/发型/剪影区分，严禁寡淡路人款。）
+     - **② 角色一键直出提示词（画境 2.5 / GPT 16:9 四视图 · 健康肤色 2.5D 半写实骨架）**：
+       `High-end modern fantasy Korean manhwa style, 2.5D semi-realistic 3D CG character illustration, delicate stylized East Asian manhwa facial features, healthy natural warm-ivory East Asian skin tone with subtle lifelike warmth, smooth matte finish without greasy shine or realistic pores, balanced neutral-warm studio lighting, crisp soft cinematic shadows, delicate neutral rim light. Professional 16:9 stylized game-anime character turnaround design sheet of <角色> against a clean solid neutral light-gray studio background. Strictly arranged in a four-panel horizontal layout: on the left three-quarters, three full-body orthographic standing views side by side in exact matching height and proportion (front view, 90-degree side profile view, and back view) in a natural relaxed standing pose with both arms resting naturally at sides and empty hands; on the right quarter, a large high-definition stylized bust-up close-up illustration. <外貌与服饰>. Crisp <材质> PBR textures, 100% consistent outfit and anatomy across all four views, completely clean non-VFX neutral state, no handheld props, no text, no labels, no watermark, 8K --ar 16:9 --no photorealistic, photography, real person, live-action, 2d flat, paper cutout, thick black outlines, pale ghostly skin, gray desaturated skin, western realistic face, greasy oily skin, text, letters, watermark, extra limbs`
+     - **③ 垫了 MG 单视图参考图后的三转提示词（`#### ② Reference-to-Turnaround`）**：
+       在 ② 完整四视图骨架最前面加一句 `Use the attached reference image as the strict identity source (preserve the exact face, hairstyle, and outfit).`（同步至 `turnaroundPrompt`，与一键直出画风、肤色、四视图比例 100% 统一）。
+7. **出卡硬质检**：`04_资产与参考图/出卡结果.md` 落盘后必须运行 `python3 scripts/validate_asset_cards.py` 校验（含场景交互件核对与角色卡零特效拦截），通过后再执行墨鱼丸同步。
 
 ---
 

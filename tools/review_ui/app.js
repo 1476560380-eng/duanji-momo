@@ -442,6 +442,15 @@ const reviewApi = {
       })
     ).json();
   },
+  async replaceSegments(payload) {
+    return (
+      await fetch("/api/replace-segments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      })
+    ).json();
+  },
   async deleteSegment(payload) {
     return (
       await fetch("/api/delete-segment", {
@@ -550,7 +559,7 @@ function getActiveWorkspaceConfig() {
 }
 
 function computeShotHash(s) {
-  const raw = `${s?.title || ""}|${s?.camera || ""}|${s?.action || ""}|${s?.dialogue || ""}`;
+  const raw = `${s?.title || ""}|${s?.camera || ""}|${s?.action || ""}|${s?.vfx || ""}|${s?.dialogue || ""}`;
   let h = 2166136261;
   for (let i = 0; i < raw.length; i++) {
     h ^= raw.charCodeAt(i);
@@ -558,6 +567,121 @@ function computeShotHash(s) {
   }
   return (h >>> 0).toString(36);
 }
+
+function hasRealVfx(vfxText) {
+  const t = String(vfxText || "").trim();
+  if (!t) return false;
+  if (/^(无|无特效|无特效与碰撞|无特殊特效|纯实拍|纯实拍无特效|纯黑幕|无明显特效|暂无|—|-|none)$/i.test(t)) return false;
+  if (/^无特效[，,。；;（(\s]/.test(t) && t.length <= 16) return false;
+  return true;
+}
+
+function hasRealFeedback(text) {
+  const t = String(text || "").trim();
+  if (!t) return false;
+  if (/^(无|无反馈|无明显反馈|无受击反馈|无对手反应|暂无|—|-|none)$/i.test(t)) return false;
+  return true;
+}
+
+function classifyVfx(vfxText) {
+  const fullText = String(vfxText || "").trim();
+  if (!hasRealVfx(fullText)) {
+    return {
+      has: false,
+      kind: "none",
+      cls: "is-none",
+      icon: "○",
+      typeLabel: "无特效",
+      miniTag: "",
+      brief: "",
+      shortLabel: "无特效",
+      fullText: fullText || "无特效与碰撞",
+    };
+  }
+  // 去掉写给视频模型看的“底层·环境异象（65%）：”之类技术前缀，提炼人话短句
+  const plainBody = fullText
+    .replace(/^(?:底层|中层|顶层|轻碰撞级?|重碰撞级?|大招爆发|2D搞笑特效|搞笑特效|3D特效|光效|镜头转场)[^：:]{0,16}[：:]\s*/, "")
+    .trim();
+  const firstClause = (plainBody || fullText).split(/[，。；;、\n]/)[0].trim();
+  const brief = firstClause.length > 10 ? `${firstClause.slice(0, 9)}…` : firstClause;
+
+  let kind = "fx";
+  let cls = "vfx-fx";
+  let icon = "✨";
+  let typeLabel = "特效";
+  let miniTag = "特效";
+
+  if (/(2D|搞笑|喜剧|Q版|乌鸦|冷汗|石化|黑线|裂开|气泡|吐血|翻白眼|沙雕|吐槽|问号|感叹号|卡通|漫画|滑稽|表情包|花字|弹窗|速度线|爱心|星星眼|头顶)/.test(fullText)) {
+    kind = "comic";
+    cls = "vfx-comic";
+    icon = "🎭";
+    typeLabel = "2D搞笑";
+    miniTag = "2D笑";
+  } else if (/(希区柯克|物理转场|白屏转场|拉镜转场|光学呼吸微震|强光填满视野|坍缩.*转场|时间减速|定格转场)/.test(fullText)) {
+    kind = "trans";
+    cls = "vfx-trans";
+    icon = "🌀";
+    typeLabel = "镜头转场";
+    miniTag = "转场";
+  } else if (/(冲击帧|冲击波|火花|崩飞|重碰撞|轻碰撞|震颤|气浪|爆散|撞击|对撞|猛沉)/.test(fullText)) {
+    kind = "impact";
+    cls = "vfx-impact";
+    icon = "💥";
+    typeLabel = "打击冲击";
+    miniTag = "冲击";
+  } else if (/(3D|粒子|星尘|碎瓷|剥离|崩塌|裂痕|龟裂|尘暴|水花|巨浪|巨塔|解离|化尘|云雾|火焰|雷电|冰雪|烟雾|编织|坍缩|虚影|彩带)/.test(fullText)) {
+    kind = "vfx3d";
+    cls = "vfx-3d";
+    icon = "🧊";
+    typeLabel = "3D特效";
+    miniTag = "3D";
+  } else if (/(光幕|光纹|光柱|流光|微光|光晕|逆光|聚光|闪光|反光|丁达尔|光斑|光弧|轮廓光|冷白光|暖金|银白|频闪|发光)/.test(fullText)) {
+    kind = "light";
+    cls = "vfx-light";
+    icon = "💡";
+    typeLabel = "光效";
+    miniTag = "光效";
+  }
+
+  return {
+    has: true,
+    kind,
+    cls,
+    icon,
+    typeLabel,
+    miniTag,
+    brief,
+    shortLabel: typeLabel,
+    plainBody: plainBody || fullText,
+    fullText,
+  };
+}
+
+function focusVfxDictation(shotNo, hasVfx) {
+  if (!state.rightPanelOpen) {
+    state.rightPanelOpen = true;
+    applyPanelVisibility();
+  }
+  const dcInp = document.getElementById("dcInput");
+  const prefix = `镜${shotNo}${hasVfx ? "特效修改：" : "加特效："}`;
+  if (dcInp) {
+    const cur = dcInp.value.trim();
+    if (!cur) dcInp.value = prefix;
+    else if (!cur.includes(`镜${shotNo}`)) dcInp.value = `${cur}\n${prefix}`;
+    dcInp.focus();
+    dcInp.setSelectionRange(dcInp.value.length, dcInp.value.length);
+    showToast(`🎤 已定位镜${shotNo}，直接打字或点「口述」说明要加/改什么特效`);
+    return;
+  }
+  selectTrack("分镜");
+  if ($("annShotSelect")) $("annShotSelect").value = String(shotNo);
+  if ($("annNoteInput")) {
+    $("annNoteInput").value = prefix;
+    $("annNoteInput").focus();
+  }
+}
+
+window.ReviewVfxUtils = { hasRealVfx, hasRealFeedback, classifyVfx, focusVfxDictation };
 
 const SCOPE_LABELS = {
   storyboard_only: "🟢 仅改分镜·不动剧本",
@@ -618,12 +742,14 @@ const state = {
   activeBoardIdx: 0,
   reelShotIdx: 0,
   reelPlaying: false,
+  reelPlaySeq: 0,
   reelRaf: null,
   reelShotStartedAt: 0,
   sliceCache: {},
   currentSlices: [],
   tlZoom: 1.0,
   currentTimeSec: 0,
+  autoNextSeg: true,
 
   // Seam & Full episode
   seamLoop: null,
@@ -636,6 +762,7 @@ const state = {
   activeCompareAnnId: null,
   compareMode: "left", // left | right | both
   compareDemoTimer: null,
+  compareDemoSeq: 0,
 
   // Misc
   saveTimer: null,
@@ -647,7 +774,10 @@ const state = {
   ttsAvailable: false,
   ttsVoices: [],
   ttsUrlCache: {}, // key -> mp3 url
+  ttsPendingMap: {}, // key -> Promise<string|null>
   ttsPlaySeq: 0,
+  ttsResolveDone: null,
+  ttsFallbackTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -760,6 +890,10 @@ function getEffectiveShots(v) {
       endSec: Number(cursor.toFixed(2)),
       camera: useAi && aiOv?.camera ? aiOv.camera : s.camera,
       action: useAi && aiOv?.action ? aiOv.action : s.action,
+      vfx: useAi && aiOv?.vfx ? aiOv.vfx : s.vfx,
+      reaction: useAi && aiOv?.reaction ? aiOv.reaction : s.reaction,
+      env: useAi && aiOv?.env ? aiOv.env : s.env,
+      sfx: useAi && aiOv?.sfx ? aiOv.sfx : s.sfx,
       dialogue: useAi && aiOv?.dialogue ? aiOv.dialogue : s.dialogue,
       aiOverride: aiOv,
       durModified: manualDur != null && Number(manualDur) !== Number(s.duration),
@@ -863,6 +997,7 @@ function readNavState() {
 
 async function init() {
   initTheme();
+  initAutoNextSegPreference();
   const savedNav = readNavState();
   const res = await reviewApi.listDramas();
   state.dramas = res.dramas || [];
@@ -1159,9 +1294,15 @@ function renderSegmentBar() {
       const syncFlag = segSt.needsMoyuwanSync
         ? `<span title="本段分镜已在审片台拍板更新，尚未重新推入墨鱼丸候选轨" style="margin-left:2px;color:#38bdf8;">🔄</span>`
         : "";
+      const segShots = v.shots || [];
+      const vfxCnt = segShots.filter((s) => hasRealVfx(s.vfx)).length;
+      const vfxSegTag = vfxCnt > 0
+        ? `<span class="seg-vfx-chip" title="本段 ${vfxCnt}/${segShots.length} 镜有特效设计">✨${vfxCnt}</span>`
+        : "";
       return `<button class="seg-pill ${active}" data-vid="${escapeHtml(v.id)}">
         <span class="seg-dot ${dotCls}"></span>
         <span>${escapeHtml(v.title)} (${dispDur}s)</span>
+        ${vfxSegTag}
         ${statusFlag}
         ${syncFlag}
         ${hasRef ? `<span title="本段已挂摄影参考图" style="margin-left:2px;">📌</span>` : ""}
@@ -1490,6 +1631,72 @@ function getShotVisualUrl(v, idx, effShot) {
   return { url: slice, isAi: false, isInvalidated: false };
 }
 
+function closeVfxPopover() {
+  const pop = $("vfxDetailPopover");
+  if (pop) pop.classList.add("hidden");
+}
+
+function renderHudVfx(shot) {
+  const badge = $("hudVfxBadge");
+  const pop = $("vfxDetailPopover");
+  if (!shot) {
+    if (badge) badge.classList.add("hidden");
+    closeVfxPopover();
+    return;
+  }
+  const info = classifyVfx(shot.vfx);
+  const hasReact = hasRealFeedback(shot.reaction);
+  const hasEnv = hasRealFeedback(shot.env);
+
+  if (badge) {
+    badge.classList.remove("hidden");
+    badge.className = `hud-vfx-pill ${info.cls}`;
+    badge.textContent = info.has
+      ? `${info.icon} ${info.typeLabel}${info.brief ? ` · ${info.brief}` : ""}`
+      : "○ 无特效";
+    const tipParts = [
+      info.has ? `${info.icon} ${info.typeLabel}：${info.plainBody}` : "○ 本镜无特效与碰撞",
+      hasReact ? `💥 反应/反馈：${shot.reaction}` : "",
+      hasEnv ? `🌿 环境反馈：${shot.env}` : "",
+      "（点击展开详情或口述加/改特效）",
+    ].filter(Boolean);
+    badge.title = tipParts.join("\n");
+    badge.onclick = (e) => {
+      e.stopPropagation();
+      if (!pop) return focusVfxDictation(shot.shotNo, info.has);
+      const isOpen = !pop.classList.contains("hidden") && pop.dataset.shotNo === String(shot.shotNo);
+      if (isOpen) {
+        pop.classList.add("hidden");
+        return;
+      }
+      pop.dataset.shotNo = String(shot.shotNo);
+      pop.innerHTML = `
+        <div class="vfx-pop-hd">
+          <span class="vfx-mini-badge ${info.has ? info.cls : "no-vfx"}" style="margin-left:0;font-size:11px;padding:1px 8px;">${info.icon} 镜${shot.shotNo} · ${info.typeLabel}</span>
+          <button type="button" class="btn btn-xs btn-ghost vfx-pop-close" title="收起">✕</button>
+        </div>
+        <div>${info.has ? escapeHtml(info.fullText) : `<span class="muted-xs">本镜为纯实拍表演，暂未设计视觉特效。</span>`}</div>
+        ${hasReact ? `<div class="vfx-pop-row"><strong>💥 反应/反馈：</strong>${escapeHtml(shot.reaction)}</div>` : ""}
+        ${hasEnv ? `<div class="vfx-pop-row"><strong>🌿 环境反馈：</strong>${escapeHtml(shot.env)}</div>` : ""}
+        <div class="vfx-pop-ft">
+          <span class="muted-xs">底层模型提示词自动保留，不消耗积分</span>
+          <button type="button" class="btn btn-xs btn-accent vfx-pop-dictate">${info.has ? "🎤 口述改特效" : "🎤 口述加特效"}</button>
+        </div>
+      `;
+      pop.classList.remove("hidden");
+      pop.querySelector(".vfx-pop-close").onclick = (ev) => { ev.stopPropagation(); closeVfxPopover(); };
+      pop.querySelector(".vfx-pop-dictate").onclick = (ev) => {
+        ev.stopPropagation();
+        closeVfxPopover();
+        focusVfxDictation(shot.shotNo, info.has);
+      };
+    };
+  }
+  if (pop && !pop.classList.contains("hidden") && pop.dataset.shotNo !== String(shot.shotNo)) {
+    pop.classList.add("hidden");
+  }
+}
+
 function renderReelActiveShot(v, idx, progressRatio = 0) {
   const shots = getEffectiveShots(v);
   if (!shots.length) return;
@@ -1497,13 +1704,14 @@ function renderReelActiveShot(v, idx, progressRatio = 0) {
   state.reelShotIdx = clamped;
   const s = shots[clamped];
 
-  // ⬆️ Update Top Camera Movement HUD (+ Stale frame hash check)
+  // ⬆️ Update Top Camera Movement HUD (+ Stale frame hash check + VFX badge & strip)
   const segStForHash = getSegState(v.id);
   const savedHash = segStForHash?.shotImageHashes?.[String(s.shotNo)];
   const isFrameStale = Boolean(savedHash && savedHash !== computeShotHash(s));
   $("hudShotBadge").textContent = `镜 ${s.shotNo} / ${shots.length} · ${s.duration}s${s.durModified ? " (已调)" : ""}${isFrameStale ? " · ⚠️画面待更新" : ""}`;
   $("hudCameraText").textContent = s.camera || s.title || "（无运镜说明）";
   $("hudAiDiffTag").classList.toggle("hidden", !(state.versionView === "ai" && s.aiOverride));
+  renderHudVfx(s);
 
   // Center Screen Image or Minimal Empty Card (action lives on the LEFT drawer!)
   const { url: imgUrl, isAi, isInvalidated } = getShotVisualUrl(v, clamped, s);
@@ -1863,11 +2071,11 @@ function renderInScreenSubtitle(shot) {
     }
     return;
   }
-  // Split main spoken line vs parenthetical tone/pace hints for movie-grade readability
+  // Split main spoken line vs all trailing parenthetical tone/pace hints for movie-grade readability
   const raw = String(shot.dialogue).trim();
-  const m = raw.match(/^(.*?)([（(][^（）()]+[）)])\s*$/);
-  if (m) {
-    subEl.innerHTML = `<div class="sub-main">${escapeHtml(m[1].trim())}</div><div class="sub-meta">${escapeHtml(m[2])}</div>`;
+  const m = raw.match(/^(.*?)((?:\s*[（(][^（）()]+[）)])+)\s*$/);
+  if (m && m[1].trim()) {
+    subEl.innerHTML = `<div class="sub-main">${escapeHtml(m[1].trim())}</div><div class="sub-meta">${escapeHtml(m[2].trim())}</div>`;
   } else {
     subEl.innerHTML = `<div class="sub-main">${escapeHtml(raw)}</div>`;
   }
@@ -1891,6 +2099,7 @@ function syncTimeUi(sec) {
     $("hudShotBadge").textContent = `镜 ${curShot.shotNo} / ${shots.length} · ${curShot.duration}s`;
     $("hudCameraText").textContent = curShot.camera || curShot.title || "";
     $("annShotSelect").value = String(curShot.shotNo);
+    renderHudVfx(curShot);
     renderInScreenSubtitle(curShot);
     renderActionSandwich(v, idx);
     document.querySelectorAll(".shot-block").forEach((el, i) => el.classList.toggle("active", i === idx));
@@ -1906,6 +2115,87 @@ function updatePlayheadPosition(sec, total) {
 // ==========================================================================
 // Playback (Reel Animatic + Video + Optional BGM + TTS)
 // ==========================================================================
+const AUTO_NEXT_SEG_STORAGE_KEY = "review_studio_auto_next_seg";
+
+function initAutoNextSegPreference() {
+  let enabled = true;
+  try {
+    const saved = localStorage.getItem(AUTO_NEXT_SEG_STORAGE_KEY);
+    if (saved === "0") enabled = false;
+  } catch {}
+  state.autoNextSeg = enabled;
+  const chk = $("autoNextSegChk");
+  if (chk) chk.checked = enabled;
+}
+
+function getNextSegmentVideo(currentVideoId = state.currentVideoId) {
+  const videos = getDocVideos();
+  if (!Array.isArray(videos) || !videos.length) return null;
+  const idx = videos.findIndex((item) => item.id === currentVideoId);
+  if (idx < 0 || idx >= videos.length - 1) return null;
+  return videos[idx + 1] || null;
+}
+
+function hasActiveIoRange() {
+  const r = state.tlRange;
+  return Boolean(r && r.inSec !== null && r.outSec !== null && r.outSec > r.inSec);
+}
+
+function shouldAutoAdvanceSegment() {
+  const chk = $("autoNextSegChk");
+  const enabled = chk ? Boolean(chk.checked) : Boolean(state.autoNextSeg);
+  if (!enabled) return false;
+  if (hasActiveIoRange()) return false;
+  if (state.seamLoop) return false;
+  return true;
+}
+
+function advanceToNextSegmentAndPlay(fromMode = "reel") {
+  const videos = getDocVideos();
+  if (!Array.isArray(videos) || !videos.length) return false;
+  const curIdx = videos.findIndex((item) => item.id === state.currentVideoId);
+  if (curIdx < 0 || curIdx >= videos.length - 1) return false;
+
+  // Find the next playable segment (skip completely empty segments safely)
+  let targetV = null;
+  for (let i = curIdx + 1; i < videos.length; i++) {
+    const cand = videos[i];
+    if (!cand) continue;
+    if (getActiveVideoUrl(cand) || getEffectiveShots(cand).length > 0) {
+      targetV = cand;
+      break;
+    }
+  }
+  if (!targetV) return false;
+
+  selectSegment(targetV.id);
+  try {
+    $("segmentBar")?.querySelector(".seg-pill.active")?.scrollIntoView({
+      behavior: "smooth",
+      inline: "nearest",
+      block: "nearest",
+    });
+  } catch {}
+
+  const hasVideo = Boolean(getActiveVideoUrl(targetV));
+  if (state.stageMode === "video" && hasVideo) {
+    const vid = $("mainVideo");
+    if (vid) {
+      vid.currentTime = 0;
+      vid.playbackRate = Math.max(0.5, Number(state.playbackRate) || 1.0);
+      vid.play().catch(() => {});
+      syncBgmPlay(0);
+      setPlayBtnState(true);
+    }
+  } else {
+    if (state.stageMode !== "reel") setStageMode("reel");
+    state.reelShotIdx = 0;
+    startReelPlayback();
+  }
+  showToast(`⏭️ 自动连播：${targetV.title}`);
+  return true;
+}
+
 function togglePlay() {
   const v = getCurrentVideo();
   if (!v) return;
@@ -1927,48 +2217,156 @@ function togglePlay() {
   }
 }
 
+function setTtsOverflowUi(mode, text = "", shotIdx = -1) {
+  const badge = $("hudTtsOverflowBadge");
+  const ph = $("tlPlayhead");
+  if (badge) {
+    if (!mode) {
+      badge.classList.add("hidden");
+      badge.classList.remove("is-loading");
+      badge.textContent = "";
+    } else {
+      badge.textContent = text;
+      badge.classList.remove("hidden");
+      badge.classList.toggle("is-loading", mode === "loading");
+    }
+  }
+  if (ph) ph.classList.toggle("is-overflow", mode === "overflow");
+  document.querySelectorAll(".dlg-block.is-overflow").forEach((el) => el.classList.remove("is-overflow"));
+  if (mode === "overflow" && shotIdx >= 0) {
+    document.querySelector(`.dlg-block[data-sidx="${shotIdx}"]`)?.classList.add("is-overflow");
+  }
+}
+
+function clearTtsOverflowUi() {
+  setTtsOverflowUi(null);
+}
+
 function startReelPlayback() {
   const v = getCurrentVideo();
   const shots = getEffectiveShots(v);
   if (!shots.length) return;
+  if (state.reelRaf) cancelAnimationFrame(state.reelRaf);
+  state.reelRaf = null;
   state.reelPlaying = true;
+  const playSeq = ++state.reelPlaySeq;
   setPlayBtnState(true);
-  const curShot = shots[state.reelShotIdx] || shots[0];
-  state.reelShotStartedAt = performance.now();
-  speakShotDialogue(curShot);
-  syncBgmPlay(curShot.startSec || 0);
+  let bgmStarted = false;
 
-  const tick = (now) => {
-    if (!state.reelPlaying) return;
-    const s = shots[state.reelShotIdx];
-    const rate = Math.max(0.5, Number(state.playbackRate) || 1.0);
-    const durMs = Math.max(350, ((s.duration || 2.5) * 1000) / rate);
-    const ratio = (now - state.reelShotStartedAt) / durMs;
-    if (ratio >= 1) {
-      if (state.reelShotIdx < shots.length - 1) {
-        state.reelShotIdx++;
-        state.reelShotStartedAt = now;
-        renderReelActiveShot(v, state.reelShotIdx, 0);
-        speakShotDialogue(shots[state.reelShotIdx]);
+  const runShot = async (idx) => {
+    if (!state.reelPlaying || playSeq !== state.reelPlaySeq) return;
+    const s = shots[idx];
+    if (!s) {
+      stopReelPlayback();
+      state.reelShotIdx = 0;
+      renderReelActiveShot(v, 0, 0);
+      return;
+    }
+    state.reelShotIdx = idx;
+    clearTtsOverflowUi();
+    renderReelActiveShot(v, idx, 0);
+    prefetchUpcomingShotsTts(shots, idx + 1, 2);
+
+    const ttsReq = $("reelTtsChk")?.checked ? buildTtsRequestForShot(s) : null;
+    const needFetch = Boolean(ttsReq && state.ttsAvailable && !state.ttsUrlCache[ttsCacheKey(ttsReq)]);
+    if (needFetch) setTtsOverflowUi("loading", "⏳ 配音生成中…");
+
+    if (!ttsReq) stopTtsAudio();
+    const ttsHandle = ttsReq ? await speakShotDialogue(s) : { played: false, done: Promise.resolve(), getDurationSec: () => 0 };
+    if (!state.reelPlaying || playSeq !== state.reelPlaySeq) return;
+    if (needFetch) clearTtsOverflowUi();
+
+    let ttsActive = Boolean(ttsHandle?.played);
+    let ttsDone = !ttsActive;
+    let ttsEndedAt = 0;
+    if (ttsActive && ttsHandle.done) {
+      ttsHandle.done.then(() => {
+        if (!ttsDone) {
+          ttsDone = true;
+          ttsEndedAt = performance.now();
+        }
+      });
+    }
+
+    state.reelShotStartedAt = performance.now();
+    if (!bgmStarted) {
+      bgmStarted = true;
+      syncBgmPlay(s.startSec || 0);
+    }
+
+    const tick = (now) => {
+      if (!state.reelPlaying || playSeq !== state.reelPlaySeq) return;
+      const rate = Math.max(0.5, Number(state.playbackRate) || 1.0);
+      const nominalSec = Number(s.duration) || 2.5;
+      const durMs = Math.max(350, (nominalSec * 1000) / rate);
+      const elapsedMs = now - state.reelShotStartedAt;
+      const ratio = elapsedMs / durMs;
+      const hasImg = !$("reelSliceImg").classList.contains("hidden");
+
+      // Guard against browser edge-case where audio ended/stopped without firing onended
+      if (ttsActive && !ttsDone && ttsHandle.engine === "edge-tts" && ttsHandle.audio) {
+        if (ttsHandle.audio.ended || (ttsHandle.audio.paused && elapsedMs > 300)) {
+          ttsDone = true;
+          ttsEndedAt = now;
+        }
+      }
+
+      if (ratio < 1) {
+        updateReelPlaybackFrame(v, s, ratio, hasImg);
+        state.reelRaf = requestAnimationFrame(tick);
+        return;
+      }
+
+      // Nominal shot duration reached: if TTS is still reading, hold shot without cutting off audio
+      if (ttsActive && !ttsDone) {
+        updateReelPlaybackFrame(v, s, 1, hasImg);
+        const overSec = Math.max(0.1, ((elapsedMs - durMs) * rate) / 1000);
+        const audioDur = ttsHandle.getDurationSec?.() || 0;
+        const detail = audioDur > 0 ? `配音 ${audioDur.toFixed(1)}s / 镜 ${nominalSec.toFixed(1)}s` : `镜 ${nominalSec.toFixed(1)}s`;
+        setTtsOverflowUi("overflow", `⚠️ 台词超时 +${overSec.toFixed(1)}s（${detail}）`, idx);
+        state.reelRaf = requestAnimationFrame(tick);
+        return;
+      }
+
+      // Brief natural breath only when TTS overflowed past nominal duration
+      const overflowed = ttsActive && ttsEndedAt > state.reelShotStartedAt + durMs - 80;
+      const breathMs = overflowed ? Math.round(160 / rate) : 0;
+      if (overflowed && now - ttsEndedAt < breathMs) {
+        updateReelPlaybackFrame(v, s, 1, hasImg);
+        state.reelRaf = requestAnimationFrame(tick);
+        return;
+      }
+
+      clearTtsOverflowUi();
+      if (idx < shots.length - 1) {
+        runShot(idx + 1);
       } else {
+        if (shouldAutoAdvanceSegment()) {
+          if (advanceToNextSegmentAndPlay("reel")) return;
+          stopReelPlayback();
+          state.reelShotIdx = 0;
+          renderReelActiveShot(v, 0, 0);
+          showToast("🎬 本集所有段落已连播完毕");
+          return;
+        }
         stopReelPlayback();
         state.reelShotIdx = 0;
         renderReelActiveShot(v, 0, 0);
-        return;
       }
-    } else {
-      updateReelPlaybackFrame(v, s, ratio, !$("reelSliceImg").classList.contains("hidden"));
-    }
+    };
     state.reelRaf = requestAnimationFrame(tick);
   };
-  state.reelRaf = requestAnimationFrame(tick);
+
+  runShot(state.reelShotIdx);
 }
 
 function stopReelPlayback() {
   state.reelPlaying = false;
+  state.reelPlaySeq++;
   if (state.reelRaf) cancelAnimationFrame(state.reelRaf);
   state.reelRaf = null;
   setPlayBtnState(false);
+  clearTtsOverflowUi();
   if ($("reelSliceImg")) {
     $("reelSliceImg").style.transform = "none";
     $("reelSliceImg").style.filter = "none";
@@ -1985,11 +2383,21 @@ function getVoiceCastMap() {
 
 function stopTtsAudio() {
   state.ttsPlaySeq++;
+  if (state.ttsFallbackTimer) {
+    clearTimeout(state.ttsFallbackTimer);
+    state.ttsFallbackTimer = null;
+  }
   const el = $("ttsAudio");
   if (el) {
+    el.onended = null;
+    el.onerror = null;
+    el.onloadedmetadata = null;
     try { el.pause(); el.currentTime = 0; } catch {}
   }
   try { window.speechSynthesis?.cancel(); } catch {}
+  const resolveDone = state.ttsResolveDone;
+  state.ttsResolveDone = null;
+  if (typeof resolveDone === "function") resolveDone();
 }
 
 function buildTtsRequestForShot(shot, overrideText = null, overrideSpeaker = null, overrideTone = null) {
@@ -1997,7 +2405,13 @@ function buildTtsRequestForShot(shot, overrideText = null, overrideSpeaker = nul
   if (!raw || raw === "无对白") return null;
   const parts = parseDialogueParts(raw);
   const speaker = overrideSpeaker != null ? overrideSpeaker : parts.speaker;
-  const body = (overrideText != null && !parts.body ? String(overrideText).trim() : parts.body).trim();
+  const rawBody = (overrideText != null && !parts.body ? String(overrideText).trim() : parts.body).trim();
+  // Never speak stage directions / pace / bracket notes aloud in TTS
+  const body = rawBody
+    .replace(/[（(][^（）()]*[）)]/g, "")
+    .replace(/【[^】]*】/g, "")
+    .replace(/^[“"「『]+|[”"」』]+$/g, "")
+    .trim();
   const tone = overrideTone != null ? overrideTone : parts.tone;
   if (!body) return null;
   const cast = getVoiceCastMap()[speaker] || {};
@@ -2014,6 +2428,47 @@ function buildTtsRequestForShot(shot, overrideText = null, overrideSpeaker = nul
 
 function ttsCacheKey(req) {
   return `${req.speaker}|${req.voiceOverride}|${req.rateOverride}|${req.pitchOverride}|${req.tone}|${req.text}`;
+}
+
+function getOrSynthesizeTtsUrl(req) {
+  if (!req || !state.ttsAvailable) return Promise.resolve(null);
+  const key = ttsCacheKey(req);
+  if (state.ttsUrlCache[key]) return Promise.resolve(state.ttsUrlCache[key]);
+  if (state.ttsPendingMap[key]) return state.ttsPendingMap[key];
+  const p = reviewApi
+    .synthesizeTts(req)
+    .then((res) => {
+      if (res?.ok && res.url) {
+        state.ttsUrlCache[key] = res.url;
+        return res.url;
+      }
+      return null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      delete state.ttsPendingMap[key];
+    });
+  state.ttsPendingMap[key] = p;
+  return p;
+}
+
+function prefetchUpcomingShotsTts(shots, fromIdx, count = 2) {
+  if (!state.ttsAvailable || !$("reelTtsChk")?.checked || !Array.isArray(shots)) return;
+  for (let i = fromIdx; i < Math.min(shots.length, fromIdx + count); i++) {
+    const req = buildTtsRequestForShot(shots[i]);
+    if (req && !state.ttsUrlCache[ttsCacheKey(req)]) getOrSynthesizeTtsUrl(req);
+  }
+  // Pre-warm opening shots of the next segment so auto-continue has zero audio gap
+  if (fromIdx + count >= shots.length && shouldAutoAdvanceSegment()) {
+    const nextV = getNextSegmentVideo();
+    if (nextV) {
+      const nextShots = getEffectiveShots(nextV);
+      for (let j = 0; j < Math.min(nextShots.length, 3); j++) {
+        const req = buildTtsRequestForShot(nextShots[j]);
+        if (req && !state.ttsUrlCache[ttsCacheKey(req)]) getOrSynthesizeTtsUrl(req);
+      }
+    }
+  }
 }
 
 async function prefetchCurrentSegmentTts(silent = false) {
@@ -2047,42 +2502,88 @@ async function prefetchCurrentSegmentTts(silent = false) {
 }
 
 async function speakShotDialogue(shot, customText = null, customSpeaker = null, customTone = null) {
-  if (!$("reelTtsChk").checked) return;
+  const noop = { played: false, engine: "none", audio: null, getDurationSec: () => 0, done: Promise.resolve() };
+  if (!$("reelTtsChk").checked) return noop;
   stopTtsAudio();
   const seq = state.ttsPlaySeq;
   const req = buildTtsRequestForShot(shot, customText, customSpeaker, customTone);
-  if (!req) return;
+  if (!req) return noop;
+
+  const rate = Math.min(2.5, Math.max(0.5, Number(state.playbackRate) || 1.0));
 
   // Prefer high-quality multi-role neural edge-tts audio!
   if (state.ttsAvailable) {
-    const key = ttsCacheKey(req);
-    let url = state.ttsUrlCache[key];
-    if (!url) {
-      try {
-        const res = await reviewApi.synthesizeTts(req);
-        if (res.ok && res.url) {
-          url = res.url;
-          state.ttsUrlCache[key] = url;
-        }
-      } catch {}
-    }
-    if (seq !== state.ttsPlaySeq) return; // Shot already changed while fetching
+    const url = await getOrSynthesizeTtsUrl(req);
+    if (seq !== state.ttsPlaySeq) return { ...noop, cancelled: true };
     if (url) {
       const audio = $("ttsAudio");
+      let resolved = false;
+      let resolveDone;
+      const done = new Promise((r) => {
+        resolveDone = () => {
+          if (resolved) return;
+          resolved = true;
+          if (state.ttsResolveDone === resolveDone) state.ttsResolveDone = null;
+          r();
+        };
+      });
+      state.ttsResolveDone = resolveDone;
       audio.src = url;
       audio.volume = 1.0;
-      audio.playbackRate = Math.min(2.5, Math.max(0.75, Number(state.playbackRate) || 1.0));
-      audio.play().catch(() => {});
-      return;
+      audio.playbackRate = rate;
+      audio.onended = resolveDone;
+      audio.onerror = resolveDone;
+      try {
+        await audio.play();
+      } catch {
+        resolveDone();
+        return noop;
+      }
+      if (seq !== state.ttsPlaySeq) {
+        resolveDone();
+        return { ...noop, cancelled: true };
+      }
+      return {
+        played: true,
+        engine: "edge-tts",
+        audio,
+        getDurationSec: () => (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0),
+        done,
+      };
     }
   }
 
   // Fallback to browser Web Speech API only if offline / unavailable
-  if (!window.speechSynthesis) return;
+  if (!window.speechSynthesis) return noop;
+  let resolved = false;
+  let resolveDone;
+  const done = new Promise((r) => {
+    resolveDone = () => {
+      if (resolved) return;
+      resolved = true;
+      if (state.ttsFallbackTimer) {
+        clearTimeout(state.ttsFallbackTimer);
+        state.ttsFallbackTimer = null;
+      }
+      if (state.ttsResolveDone === resolveDone) state.ttsResolveDone = null;
+      r();
+    };
+  });
+  state.ttsResolveDone = resolveDone;
   const utter = new SpeechSynthesisUtterance(req.text);
   utter.lang = "zh-CN";
-  utter.rate = 1.08;
+  utter.rate = Math.min(2.5, Math.max(0.5, 1.05 * rate));
+  utter.onend = resolveDone;
+  utter.onerror = resolveDone;
+  state.ttsFallbackTimer = setTimeout(resolveDone, Math.max(12000, req.text.length * 900));
   window.speechSynthesis.speak(utter);
+  return {
+    played: true,
+    engine: "webspeech",
+    audio: null,
+    getDurationSec: () => 0,
+    done,
+  };
 }
 
 function openVoiceCastModal() {
@@ -2241,17 +2742,32 @@ function renderActionSandwich(v, activeIdx) {
           ? `<span class="shot-changed-pill approved">✓ 已改</span>`
           : `<span class="shot-changed-pill proposed">✨ AI待验</span>`
         : "";
+      const vfxInfo = classifyVfx(s.vfx);
+      const vfxBadgeHtml = vfxInfo.has
+        ? `<span class="vfx-mini-badge ${vfxInfo.cls}" title="${escapeHtml(vfxInfo.fullText)}">${vfxInfo.icon} ${vfxInfo.typeLabel}</span>`
+        : `<span class="vfx-mini-badge no-vfx" title="本镜无特效">无特效</span>`;
+      const extraDetails = [
+        hasRealFeedback(s.reaction) ? `💥 反应：${escapeHtml(s.reaction)}` : "",
+        hasRealFeedback(s.env) ? `🌿 环境：${escapeHtml(s.env)}` : "",
+      ].filter(Boolean);
+      const vfxLineHtml = cls === "current" && vfxInfo.has
+        ? `<div class="action-vfx-line ${vfxInfo.cls}" title="点击展开/收起完整特效与反馈">${vfxInfo.icon} ${escapeHtml(vfxInfo.plainBody)}${
+            extraDetails.length ? `<div class="action-vfx-extra">${extraDetails.join("<br>")}</div>` : ""
+          }</div>`
+        : "";
       return `<div class="action-card ${cls} ${chCls}" data-jump-idx="${idx}">
         <div class="action-card-hd">
-          <span class="action-shot-tag">镜 ${s.shotNo} · ${s.duration}s ${chTag}</span>
+          <span class="action-shot-tag">镜 ${s.shotNo} · ${s.duration}s ${vfxBadgeHtml}${chTag}</span>
           <span class="action-role-label">${role}</span>
         </div>
         <div class="action-text">${escapeHtml(s.action || s.title || "（无动作描写）")}</div>
+        ${vfxLineHtml}
         ${s.sfx ? `<div class="action-sfx">🔊 ${escapeHtml(s.sfx)}</div>` : ""}
         ${
           cls === "current"
             ? `<div class="action-card-ft">
                 <button class="btn btn-xs btn-ghost act-edit-btn" data-shot="${s.shotNo}">✎ 改这镜动作</button>
+                <button class="btn btn-xs btn-ghost act-vfx-btn" data-shot="${s.shotNo}" data-has-vfx="${vfxInfo.has ? "1" : "0"}" title="快速口述给本镜${vfxInfo.has ? "修改" : "添加"}特效">${vfxInfo.has ? "✨ 改特效" : "+ 加特效"}</button>
                 <button class="btn btn-xs ${isLocked ? "btn-success" : "btn-ghost"} act-lock-btn" data-shot="${s.shotNo}">
                   ${isLocked ? "🔒 已锁镜保留" : "🔓 锁镜别动"}
                 </button>
@@ -2264,8 +2780,14 @@ function renderActionSandwich(v, activeIdx) {
 
   box.querySelectorAll(".action-card").forEach((card) => {
     card.onclick = (e) => {
-      if (e.target.closest("button")) return;
+      if (e.target.closest("button, .action-vfx-line")) return;
       jumpToShotIndex(Number(card.dataset.jumpIdx));
+    };
+  });
+  box.querySelectorAll(".action-vfx-line").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      el.classList.toggle("is-expanded");
     };
   });
   box.querySelectorAll(".act-edit-btn").forEach((btn) => {
@@ -2281,6 +2803,9 @@ function renderActionSandwich(v, activeIdx) {
         applyPanelVisibility();
       }
     };
+  });
+  box.querySelectorAll(".act-vfx-btn").forEach((btn) => {
+    btn.onclick = () => focusVfxDictation(Number(btn.dataset.shot), btn.dataset.hasVfx === "1");
   });
   box.querySelectorAll(".act-lock-btn").forEach((btn) => {
     btn.onclick = () => toggleShotLock(Number(btn.dataset.shot));
@@ -2685,26 +3210,47 @@ function renderShotsHtmlInto(container, v) {
   container.innerHTML = shots
     .map((s, idx) => {
       const isLocked = lockedSet.has(Number(s.shotNo));
+      const vfxInfo = classifyVfx(s.vfx);
+      const vfxMini = vfxInfo.has
+        ? `<span class="vfx-mini-badge ${vfxInfo.cls}" title="${escapeHtml(vfxInfo.fullText)}">${vfxInfo.icon} ${vfxInfo.typeLabel}</span>`
+        : `<span class="vfx-mini-badge no-vfx">无特效</span>`;
+      const extraDetails = [
+        hasRealFeedback(s.reaction) ? `💥 反应：${escapeHtml(s.reaction)}` : "",
+        hasRealFeedback(s.env) ? `🌿 环境：${escapeHtml(s.env)}` : "",
+      ].filter(Boolean);
       return `<div class="shot-card ${idx === state.reelShotIdx ? "current" : ""}" data-shot="${s.shotNo}" data-idx="${idx}">
         <div class="shot-card-hd">
-          <span class="shot-card-title">[镜头${s.shotNo}] ${escapeHtml(s.title)}</span>
+          <span class="shot-card-title">[镜头${s.shotNo}] ${escapeHtml(s.title)} ${vfxMini}</span>
           <div class="hd-actions">
             <span class="muted-xs">${s.duration}s (${fmtSec(s.startSec)}-${fmtSec(s.endSec)})</span>
-            <button class="btn btn-xs btn-ghost sc-edit-btn" data-shot="${s.shotNo}" title="直接编辑本镜运镜/动作/音效/台词">✏️</button>
+            <button class="btn btn-xs btn-ghost sc-edit-btn" data-shot="${s.shotNo}" title="直接编辑本镜运镜/动作/特效/反馈/音效/台词">✏️</button>
             <button class="btn btn-xs ${isLocked ? "btn-success" : "btn-ghost"} sc-lock-btn" data-shot="${s.shotNo}">${isLocked ? "🔒" : "🔓"}</button>
             <button class="btn btn-xs btn-ghost sc-mark-btn" data-shot="${s.shotNo}">+ 标分镜</button>
           </div>
         </div>
         ${s.camera ? `<div class="shot-card-cam">运镜：${escapeHtml(s.camera)}</div>` : ""}
         <div class="shot-card-act">${escapeHtml(s.action || "")}</div>
+        ${
+          vfxInfo.has
+            ? `<div class="action-vfx-line ${vfxInfo.cls}" title="点击展开/收起完整特效与反馈">${vfxInfo.icon} ${escapeHtml(vfxInfo.plainBody)}${
+                extraDetails.length ? `<div class="action-vfx-extra">${extraDetails.join("<br>")}</div>` : ""
+              }</div>`
+            : ""
+        }
         ${s.sfx ? `<div class="shot-card-sfx">🔊 ${escapeHtml(s.sfx)}</div>` : ""}
       </div>`;
     })
     .join("");
   container.querySelectorAll(".shot-card").forEach((card) => {
     card.onclick = (e) => {
-      if (e.target.closest("button, input, textarea, .shot-inline-form")) return;
+      if (e.target.closest("button, input, textarea, .shot-inline-form, .action-vfx-line")) return;
       jumpToShotIndex(Number(card.dataset.idx));
+    };
+  });
+  container.querySelectorAll(".action-vfx-line").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      el.classList.toggle("is-expanded");
     };
   });
   container.querySelectorAll(".sc-edit-btn").forEach((btn) => {
@@ -2723,8 +3269,11 @@ function renderShotsHtmlInto(container, v) {
       form.innerHTML = `
         <label>运镜<input class="sif-cam" value="${escapeHtml(s.camera || "")}" /></label>
         <label>画面与动作<textarea class="sif-act" rows="3">${escapeHtml(s.action || "")}</textarea></label>
-        <label>音效<input class="sif-sfx" value="${escapeHtml(s.sfx || "")}" /></label>
-        <label>台词<input class="sif-dlg" value="${escapeHtml(s.dialogue || "无对白")}" /></label>
+        <label>✨ 特效与碰撞<textarea class="sif-vfx" rows="2" placeholder="无特效与碰撞（或填写具体特效/搞笑特效设计）">${escapeHtml(s.vfx || "无特效与碰撞")}</textarea></label>
+        <label>💥 受击反馈与对手反应<input class="sif-react" value="${escapeHtml(s.reaction || "无")}" /></label>
+        <label>🌿 环境反馈<input class="sif-env" value="${escapeHtml(s.env || "")}" /></label>
+        <label>🔊 音效<input class="sif-sfx" value="${escapeHtml(s.sfx || "")}" /></label>
+        <label>💬 台词<input class="sif-dlg" value="${escapeHtml(s.dialogue || "无对白")}" /></label>
         <div style="display:flex;justify-content:flex-end;gap:6px;">
           <button class="btn btn-xs btn-ghost sif-cancel">取消</button>
           <button class="btn btn-xs btn-primary sif-save">✓ 保存回写分镜</button>
@@ -2735,6 +3284,9 @@ function renderShotsHtmlInto(container, v) {
       form.querySelector(".sif-save").onclick = async () => {
         const camera = form.querySelector(".sif-cam").value;
         const action = form.querySelector(".sif-act").value;
+        const vfx = form.querySelector(".sif-vfx").value;
+        const reaction = form.querySelector(".sif-react").value;
+        const env = form.querySelector(".sif-env").value;
         const sfx = form.querySelector(".sif-sfx").value;
         const dialogue = form.querySelector(".sif-dlg").value;
         const r = await reviewApi.updateShotFields({
@@ -2744,6 +3296,9 @@ function renderShotsHtmlInto(container, v) {
           shotNo,
           camera,
           action,
+          vfx,
+          reaction,
+          env,
           sfx,
           dialogue,
         });
@@ -2752,10 +3307,14 @@ function renderShotsHtmlInto(container, v) {
         if (rawShot) {
           rawShot.camera = camera.trim();
           rawShot.action = action.trim();
+          rawShot.vfx = vfx.trim() || "无特效与碰撞";
+          rawShot.reaction = reaction.trim() || "无";
+          rawShot.env = env.trim();
           rawShot.sfx = sfx.trim();
           rawShot.dialogue = dialogue.trim() || "无对白";
           rawShot.isSilent = rawShot.dialogue === "无对白";
         }
+        renderSegmentBar();
         renderCurrentSegment();
         renderActivePageContent();
         showToast(`✅ 镜${shotNo}已保存并同步到精审页与 03_分镜成品！`);
@@ -2938,20 +3497,33 @@ function parseDialogueParts(raw) {
   const txt = String(raw || "").trim();
   if (!txt || txt === "无对白") return { speaker: "", body: "", tone: "" };
   let rest = txt;
-  let tone = "";
-  const toneM = rest.match(/[（(]([^（）()]+)[）)]\s*$/);
-  if (toneM) {
-    tone = toneM[1].replace(/^语速[：:]\s*[\d.]+字\/秒[，,、\s]*/g, "").trim();
+  const toneParts = [];
+  // Strip ALL trailing parenthetical metadata, e.g. （语速：一本正经冷幽默）（画外旁白）
+  while (true) {
+    const toneM = rest.match(/[（(]([^（）()]+)[）)]\s*$/);
+    if (!toneM) break;
+    const cleaned = toneM[1]
+      .replace(/^语速[：:]\s*[\d.]+字\/秒[，,、\s]*/g, "")
+      .replace(/^语速[：:]\s*/g, "")
+      .trim();
+    if (cleaned) toneParts.unshift(cleaned);
     rest = rest.slice(0, toneM.index).trim();
   }
   let speaker = "";
-  const spM = rest.match(/^([^：:“"「]{1,16})[：:]\s*(.*)$/);
+  const spM = rest.match(/^([^：:“"「『]{1,24})[：:]\s*(.*)$/);
   if (spM) {
-    speaker = spM[1].trim();
+    let spRaw = spM[1].trim();
+    const spToneM = spRaw.match(/^([^（(]+?)\s*[（(]([^（）()]+)[）)]\s*$/);
+    if (spToneM) {
+      spRaw = spToneM[1].trim();
+      const spTone = spToneM[2].trim();
+      if (spTone) toneParts.unshift(spTone);
+    }
+    speaker = spRaw;
     rest = spM[2].trim();
   }
-  const body = rest.replace(/^[“"「]/, "").replace(/[”"」]$/, "").trim();
-  return { speaker, body, tone };
+  const body = rest.replace(/^[“"「『]/, "").replace(/[”"」』]$/, "").trim();
+  return { speaker, body, tone: toneParts.join("，") };
 }
 
 function composeDialogueString(speaker, body, tone, duration) {
@@ -3098,10 +3670,16 @@ function renderTimelineShots(v) {
       const refShort = attachedRef
         ? `${(attachedRef.borrows?.[0] || "参考").replace(/^[^\s]+\s*/, "").slice(0, 4)}`
         : "";
-      return `<div class="shot-block ${thumbUrl ? "has-thumb" : ""} ${idx === state.reelShotIdx ? "active" : ""} ${isLocked ? "locked" : ""} ${chCls}" style="width:${pct.toFixed(3)}%" data-sidx="${idx}" data-shotno="${s.shotNo}" title="镜${s.shotNo} ${escapeHtml(s.title)} (${s.duration}s)${ch ? (ch.status === "approved" ? " · ✓已按AI方案改写" : " · ✨AI已出待验收新方案") : ""}${attachedRef ? ` · 已挂参考：${escapeHtml(attachedRef.title)}` : ""}">
+      const vfxInfo = classifyVfx(s.vfx);
+      const vfxChip = vfxInfo.has
+        ? `<span class="shot-vfx-chip ${vfxInfo.cls}" title="${vfxInfo.icon} ${vfxInfo.typeLabel}：${escapeHtml(vfxInfo.plainBody)}">${vfxInfo.miniTag}</span>`
+        : "";
+      const vfxTip = vfxInfo.has ? ` · ${vfxInfo.icon}${vfxInfo.typeLabel}：${vfxInfo.plainBody}` : " · ○无特效";
+      const reactTip = hasRealFeedback(s.reaction) ? ` · 💥反馈：${s.reaction}` : "";
+      return `<div class="shot-block ${thumbUrl ? "has-thumb" : ""} ${idx === state.reelShotIdx ? "active" : ""} ${isLocked ? "locked" : ""} ${vfxInfo.has ? `has-vfx ${vfxInfo.cls}` : ""} ${chCls}" style="width:${pct.toFixed(3)}%" data-sidx="${idx}" data-shotno="${s.shotNo}" title="镜${s.shotNo} ${escapeHtml(s.title)} (${s.duration}s)${escapeHtml(vfxTip)}${escapeHtml(reactTip)}${ch ? (ch.status === "approved" ? " · ✓已按AI方案改写" : " · ✨AI已出待验收新方案") : ""}${attachedRef ? ` · 已挂参考：${escapeHtml(attachedRef.title)}` : ""}">
         ${thumbUrl ? `<img class="shot-block-bg" src="${escapeHtml(thumbUrl)}" alt="" />` : ""}
         <div class="shot-block-top">
-          <span>镜${s.shotNo}${isLocked ? ` ${svgIc("lock")}` : ""}${chChip}${attachedRef ? `<span class="shot-ref-badge" title="已挂参考：${escapeHtml(attachedRef.title)}">📌${escapeHtml(refShort)}</span>` : ""}</span>
+          <span>镜${s.shotNo}${isLocked ? ` ${svgIc("lock")}` : ""}${vfxChip}${chChip}${attachedRef ? `<span class="shot-ref-badge" title="已挂参考：${escapeHtml(attachedRef.title)}">📌${escapeHtml(refShort)}</span>` : ""}</span>
           <span>
             ${hasAiOv ? `<span class="shot-ai-chip">${isAi ? "AI新" : "有新图"}</span> ` : ""}
             <span class="${s.durModified ? "shot-dur-mod" : ""}">${s.duration}s</span>
@@ -3677,7 +4255,16 @@ async function addAnnotation() {
     frameAbsPath: frame?.absPath || null,
     strokes: savedStrokes,
     origSnapshot: effShot
-      ? { duration: effShot.duration, camera: effShot.camera, action: effShot.action, dialogue: effShot.dialogue }
+      ? {
+          duration: effShot.duration,
+          camera: effShot.camera,
+          action: effShot.action,
+          vfx: effShot.vfx || "无特效与碰撞",
+          reaction: effShot.reaction || "",
+          env: effShot.env || "",
+          sfx: effShot.sfx || "",
+          dialogue: effShot.dialogue,
+        }
       : null,
     aiStatus: "pending",
     aiResponse: null,
@@ -3729,7 +4316,12 @@ function openCompareModal(annId) {
   const view0 = getActiveVariantView(ann);
   const isBigChange = Boolean(
     view0 &&
-      (view0.scriptRewrite?.fullScriptMarkdown || view0.scriptRewrite?.scriptSections?.length || view0.insertSegment?.shots?.length || view0.shotOps?.length || view0.multiShotChanges?.length)
+      (view0.scriptRewrite?.fullScriptMarkdown ||
+        view0.scriptRewrite?.scriptSections?.length ||
+        view0.replaceSegments?.segments?.length ||
+        view0.insertSegment?.shots?.length ||
+        view0.shotOps?.length ||
+        view0.multiShotChanges?.length)
   );
   if (isBigChange && !ann.aiResponse?._quickScreened) {
     ann.aiResponse._quickScreened = true;
@@ -3796,6 +4388,7 @@ function getActiveVariantView(ann, overrideIdx = null) {
     splitShot: vr.splitShot || null,
     shotOps: Array.isArray(vr.shotOps) && vr.shotOps.length ? vr.shotOps : null,
     insertSegment: vr.insertSegment || null,
+    replaceSegments: vr.replaceSegments || null,
     deleteSegment: vr.deleteSegment || null,
     scriptRewrite: vr.scriptRewrite || null,
     autoJudgment: vr.autoJudgment || ai.autoJudgment || null,
@@ -3864,6 +4457,16 @@ function renderCompareModal() {
       <div class="cmp-info-txt">
         <strong>运镜：</strong>${escapeHtml(orig.camera || "—")}<br>
         <strong>动作：</strong>${escapeHtml(orig.action || "—")}<br>
+        <strong>特效：</strong>${
+          (() => {
+            const ov = classifyVfx(orig.vfx);
+            return ov.has
+              ? `<span class="vfx-mini-badge ${ov.cls}">${ov.icon} ${ov.typeLabel}</span> ${escapeHtml(ov.plainBody)}`
+              : `<span class="vfx-mini-badge no-vfx">○ 无特效</span>`;
+          })()
+        }<br>
+        ${hasRealFeedback(orig.reaction) ? `<strong>反馈：</strong>${escapeHtml(orig.reaction)}<br>` : ""}
+        ${orig.sfx ? `<strong>音效：</strong>${escapeHtml(orig.sfx)}<br>` : ""}
         <strong>台词：</strong>${escapeHtml(orig.dialogue || "无对白")}
       </div>
     </div>
@@ -3909,7 +4512,17 @@ function renderCompareModal() {
         duration: rawBa.duration || (pc.duration != null ? [fmtD(orig.duration ?? "?"), fmtD(pc.duration)] : null),
         camera: rawBa.camera || (pc.camera ? [orig.camera || "—", pc.camera] : null),
         action: rawBa.action || (pc.action ? [orig.action || "—", pc.action] : null),
+        vfx: rawBa.vfx || (pc.vfx ? [orig.vfx || "无特效与碰撞", pc.vfx] : null),
+        reaction: rawBa.reaction || (pc.reaction ? [orig.reaction || "无", pc.reaction] : null),
+        env: rawBa.env || (pc.env ? [orig.env || "—", pc.env] : null),
+        sfx: rawBa.sfx || (pc.sfx ? [orig.sfx || "—", pc.sfx] : null),
         dialogue: rawBa.dialogue || (pc.dialogue ? [orig.dialogue || "无", pc.dialogue] : null),
+      };
+      const renderVfxInlineBadge = (vfxVal) => {
+        const vi = classifyVfx(vfxVal);
+        return vi.has
+          ? `<span class="vfx-mini-badge ${vi.cls}">${vi.icon} ${vi.typeLabel}</span> <span style="color:#e9d5ff;">${escapeHtml(vi.plainBody)}</span>`
+          : `<span class="vfx-mini-badge no-vfx">○ 无特效</span>`;
       };
       const intentTxt = view.understoodIntent || view.echoUnderstanding || view.summary || "—";
       const realizeTxt = view.howToRealize || [view.rootCause, pc.scriptDiff].filter(Boolean).join("；") || "—";
@@ -3972,6 +4585,32 @@ function renderCompareModal() {
                     <div style="font-size:11.5px;color:#cbd5e1;margin-bottom:6px;text-align:center;">受影响范围：${escapeHtml(aff)}</div>
                     ${sr.summary ? `<div style="padding:7px 9px;border-radius:6px;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.38);font-size:11.5px;color:#d1fae5;margin-bottom:6px;">${escapeHtml(sr.summary)}</div>` : ""}
                     <div class="muted-xs" style="text-align:center;">拍板后将先写入「02_拆段大纲」并自动跳转至「② 剧本分镜」，待剧本确认后再重排受影响分镜</div>
+                  </div>`;
+                })()
+              : view.replaceSegments?.segments?.length
+              ? (() => {
+                  const rs = view.replaceSegments;
+                  const fromN = String(Number(rs.replaceFromSegNum || 1)).padStart(2, "0");
+                  const toN = String(Number(rs.replaceToSegNum || rs.replaceFromSegNum || 1)).padStart(2, "0");
+                  const totalSec = rs.segments.reduce(
+                    (acc, seg) => acc + (seg.shots || []).reduce((a, s) => a + (Number(s.duration) || 0), 0),
+                    0
+                  );
+                  const segCards = rs.segments
+                    .map((seg, idx) => {
+                      const sNo = String(Number(rs.replaceFromSegNum || 1) + idx).padStart(2, "0");
+                      const sDur = (seg.shots || []).reduce((a, s) => a + (Number(s.duration) || 0), 0);
+                      return `<div style="padding:5px 7px;border-radius:5px;background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.34);font-size:11px;margin-bottom:4px;">
+                        <div style="color:#d8b4fe;font-weight:600;">🟣 新第${sNo}段 · ${escapeHtml(seg.title || `重排段${idx + 1}`)}（${sDur.toFixed(1)}s · ${(seg.shots || []).length}镜）</div>
+                        <div style="color:#cbd5e1;margin-top:1px;">场景：${escapeHtml(seg.scene || "—")}</div>
+                      </div>`;
+                    })
+                    .join("");
+                  return `<div style="padding:12px 14px;text-align:left;width:100%;">
+                    <div style="color:#c4b5fd;font-weight:700;margin-bottom:4px;text-align:center;">🟣 多段联动重排：原第${fromN}~${toN}段 → ${rs.segments.length}段新版分镜（共 ${totalSec.toFixed(1)}s）</div>
+                    ${rs.summary ? `<div style="font-size:11.5px;color:#e2e8f0;margin-bottom:6px;text-align:center;">${escapeHtml(rs.summary)}</div>` : ""}
+                    <div style="max-height:170px;overflow-y:auto;margin-bottom:6px;padding-right:2px;">${segCards}</div>
+                    <div class="muted-xs" style="text-align:center;">拍板后一次双轨写入分镜与剧本，未改动段自动锁死顺延，无需退回剧本页</div>
                   </div>`;
                 })()
               : view.insertSegment?.shots?.length
@@ -4040,6 +4679,7 @@ function renderCompareModal() {
                 })()
               : `<div style="padding:16px;text-align:center;">
                   <div style="color:#6ee7b7;font-weight:600;margin-bottom:6px;">🎬 改后运镜：${escapeHtml(ba.camera?.[1] || orig.camera || "")}</div>
+                  <div style="margin-bottom:6px;font-size:12px;">${renderVfxInlineBadge(ba.vfx?.[1] || orig.vfx || "")}</div>
                   <div style="color:#e5e7eb;font-size:13px;margin-bottom:8px;">${escapeHtml(ba.dialogue?.[1] || orig.dialogue || "（无对白）")}</div>
                   <div class="muted-xs">目标时长：${escapeHtml(ba.duration?.[1] || `${orig.duration || 2.5}s`)} · 可点左下「▶ 试播改后节奏」或「🎧 邻镜连播」直接听当前版</div>
                 </div>`
@@ -4154,6 +4794,37 @@ function renderCompareModal() {
                   </div>
                   <div style="max-height:360px;overflow-y:auto;padding:8px 10px;border-radius:6px;background:rgba(255,255,255,0.04);border:1px solid var(--border);font-size:11.5px;color:#e5e7eb;white-space:pre-wrap;line-height:1.6;">${escapeHtml(previewBody)}</div>`;
                 })()
+              : view.replaceSegments?.segments?.length
+              ? (() => {
+                  const rs = view.replaceSegments;
+                  const fromN = String(Number(rs.replaceFromSegNum || 1)).padStart(2, "0");
+                  const toN = String(Number(rs.replaceToSegNum || rs.replaceFromSegNum || 1)).padStart(2, "0");
+                  return (
+                    `<div style="margin-bottom:8px;padding:7px 9px;border-radius:6px;background:rgba(139,92,246,0.14);border:1px solid rgba(139,92,246,0.42);font-size:11.5px;color:#e9d5ff;">
+                      🟣 <strong>多段联动重排（原第${fromN}~${toN}段 → 新 ${rs.segments.length} 段完整分镜）</strong>：其余未改动段一字不动自动顺延，同步更新 <code>03_分镜成品</code>、<code>02_拆段大纲</code> 与台词审校单。
+                    </div>` +
+                    rs.segments
+                      .map((seg, sIdx) => {
+                        const sNo = String(Number(rs.replaceFromSegNum || 1) + sIdx).padStart(2, "0");
+                        const sDur = (seg.shots || []).reduce((a, x) => a + (Number(x.duration) || 0), 0);
+                        return (
+                          `<div style="margin:8px 0 4px;font-weight:700;color:#d8b4fe;font-size:12px;">🟣 新第${sNo}段 · ${escapeHtml(seg.title || "")}（${sDur.toFixed(1)}s · ${(seg.shots || []).length}镜）</div>` +
+                          (seg.shots || [])
+                            .map(
+                              (s, idx) => `<div style="margin-bottom:5px;padding:6px 8px;border-radius:6px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.3);font-size:11.5px;">
+                                <div style="color:#6ee7b7;font-weight:600;">🟢 镜${idx + 1}（${Number(s.duration || 3.0).toFixed(1)}s）· ${escapeHtml(s.title || "")} ｜ ${escapeHtml(s.camera || "")}</div>
+                                <div style="color:#e5e7eb;margin-top:2px;">动作：${escapeHtml(s.action || "")}</div>
+                                <div style="margin-top:2px;">特效：${renderVfxInlineBadge(s.vfx)}</div>
+                                ${hasRealFeedback(s.reaction) ? `<div style="color:#fdba74;margin-top:2px;">反馈：${escapeHtml(s.reaction)}</div>` : ""}
+                                <div style="color:#cbd5e1;margin-top:2px;">台词：${escapeHtml(s.dialogue || "无对白")}</div>
+                              </div>`
+                            )
+                            .join("")
+                        );
+                      })
+                      .join("")
+                  );
+                })()
               : view.insertSegment?.shots?.length
               ? (() => {
                   const iseg = view.insertSegment;
@@ -4171,6 +4842,8 @@ function renderCompareModal() {
                         (s, idx) => `<div style="margin-bottom:6px;padding:6px 8px;border-radius:6px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.3);font-size:11.5px;">
                           <div style="color:#6ee7b7;font-weight:600;">🟢 新段·镜${idx + 1}（${Number(s.duration || 3.0).toFixed(1)}s）· ${escapeHtml(s.title || "")} ｜ ${escapeHtml(s.camera || "")}</div>
                           <div style="color:#e5e7eb;margin-top:2px;">动作：${escapeHtml(s.action || "")}</div>
+                          <div style="margin-top:2px;">特效：${renderVfxInlineBadge(s.vfx)}</div>
+                          ${hasRealFeedback(s.reaction) ? `<div style="color:#fdba74;margin-top:2px;">反馈：${escapeHtml(s.reaction)}</div>` : ""}
                           <div style="color:#cbd5e1;margin-top:2px;">台词：${escapeHtml(s.dialogue || "无对白")}</div>
                         </div>`
                       )
@@ -4193,6 +4866,8 @@ function renderCompareModal() {
                             <div style="font-size:11.5px;color:#e5e7eb;line-height:1.5;">
                               <strong>运镜：</strong>${escapeHtml(ns.camera || "—")}<br>
                               <strong>动作：</strong>${escapeHtml(ns.action || "—")}<br>
+                              <strong>特效：</strong>${renderVfxInlineBadge(ns.vfx)}<br>
+                              ${hasRealFeedback(ns.reaction) ? `<strong>反馈：</strong>${escapeHtml(ns.reaction)}<br>` : ""}
                               <strong>台词：</strong>${escapeHtml(ns.dialogue || "无对白")}
                             </div>
                           </div>`
@@ -4211,7 +4886,7 @@ function renderCompareModal() {
                         <div style="font-size:11.5px;font-weight:700;color:#fde68a;margin-bottom:4px;">🟡 ✂️ 拆镜：原镜${op.shotNo} → 拆为 ${op.shots.length} 镜</div>
                         ${op.shots
                           .map(
-                            (ns, si) => `<div style="font-size:11.5px;color:#e5e7eb;margin-top:4px;"><strong>[${si + 1}] ${Number(ns.duration || 2.2).toFixed(1)}s · ${escapeHtml(ns.camera || "")}</strong>：${escapeHtml(ns.action || "")} ｜ 台词：${escapeHtml(ns.dialogue || "无对白")}</div>`
+                            (ns, si) => `<div style="font-size:11.5px;color:#e5e7eb;margin-top:4px;"><strong>[${si + 1}] ${Number(ns.duration || 2.2).toFixed(1)}s · ${escapeHtml(ns.camera || "")}</strong>：${escapeHtml(ns.action || "")} ｜ ${renderVfxInlineBadge(ns.vfx)} ｜ 台词：${escapeHtml(ns.dialogue || "无对白")}</div>`
                           )
                           .join("")}
                       </div>`;
@@ -4223,6 +4898,9 @@ function renderCompareModal() {
                         ${renderDiffRow("时长", `${sOrig.duration ?? "?"}s`, op.duration != null ? fmtD(op.duration) : "", "保持")}
                         ${renderDiffRow("运镜", sOrig.camera || "—", op.camera, "保持")}
                         ${renderDiffRow("动作", sOrig.action || "—", op.action, "保持")}
+                        ${renderDiffRow("✨特效", sOrig.vfx || "无特效与碰撞", op.vfx, "保持")}
+                        ${op.reaction || hasRealFeedback(sOrig.reaction) ? renderDiffRow("💥反馈", sOrig.reaction || "无", op.reaction, "保持") : ""}
+                        ${op.sfx ? renderDiffRow("🔊音效", sOrig.sfx || "—", op.sfx, "保持") : ""}
                         ${renderDiffRow("台词", sOrig.dialogue || "无", op.dialogue, "未改动")}
                       </div>
                     </div>`;
@@ -4242,6 +4920,8 @@ function renderCompareModal() {
                           ${renderDiffRow("时长", idx === 0 ? `${orig.duration || "?"}s` : "（新增拆镜）", fmtD(s.duration), "保持")}
                           ${renderDiffRow("运镜", idx === 0 ? orig.camera || "—" : "—", s.camera, "保持")}
                           ${renderDiffRow("动作", idx === 0 ? orig.action || "—" : "—", s.action, "保持")}
+                          ${renderDiffRow("✨特效", idx === 0 ? orig.vfx || "无特效与碰撞" : "—", s.vfx || "无特效与碰撞", "无特效与碰撞")}
+                          ${s.reaction ? renderDiffRow("💥反馈", idx === 0 ? orig.reaction || "无" : "—", s.reaction, "无") : ""}
                           ${renderDiffRow("台词", idx === 0 ? orig.dialogue || "无" : "—", s.dialogue, "无对白")}
                         </div>
                       </div>`)
@@ -4257,6 +4937,9 @@ function renderCompareModal() {
                         ${renderDiffRow("时长", `${ms.origDuration ?? sOrig.duration ?? "?"}s`, ms.duration != null ? fmtD(ms.duration) : "", "保持")}
                         ${renderDiffRow("运镜", ms.origCamera || sOrig.camera || "—", ms.camera, "保持")}
                         ${renderDiffRow("动作", ms.origAction || sOrig.action || "—", ms.action, "保持")}
+                        ${renderDiffRow("✨特效", ms.origVfx || sOrig.vfx || "无特效与碰撞", ms.vfx, "保持")}
+                        ${ms.reaction || hasRealFeedback(sOrig.reaction) ? renderDiffRow("💥反馈", sOrig.reaction || "无", ms.reaction, "保持") : ""}
+                        ${ms.sfx ? renderDiffRow("🔊音效", sOrig.sfx || "—", ms.sfx, "保持") : ""}
                         ${renderDiffRow("台词", ms.origDialogue || sOrig.dialogue || "无", ms.dialogue, "未改动")}
                       </div>
                     </div>`;
@@ -4266,6 +4949,10 @@ function renderCompareModal() {
                   ${renderDiffRow("时长", ba.duration?.[0] || `${orig.duration || "?"}s`, ba.duration?.[1], "保持")}
                   ${renderDiffRow("运镜", ba.camera?.[0] || orig.camera || "—", ba.camera?.[1], "保持")}
                   ${renderDiffRow("动作", ba.action?.[0] || orig.action || "—", ba.action?.[1], "保持")}
+                  ${renderDiffRow("✨特效", ba.vfx?.[0] || orig.vfx || "无特效与碰撞", ba.vfx?.[1], "保持")}
+                  ${ba.reaction?.[1] || hasRealFeedback(orig.reaction) ? renderDiffRow("💥反馈", ba.reaction?.[0] || orig.reaction || "无", ba.reaction?.[1], "保持") : ""}
+                  ${ba.env?.[1] ? renderDiffRow("🌿环境", ba.env?.[0] || orig.env || "—", ba.env?.[1], "保持") : ""}
+                  ${ba.sfx?.[1] ? renderDiffRow("🔊音效", ba.sfx?.[0] || orig.sfx || "—", ba.sfx?.[1], "保持") : ""}
                   ${renderDiffRow("台词", ba.dialogue?.[0] || orig.dialogue || "无", ba.dialogue?.[1], "未改动")}
                 </div>`
           }
@@ -4409,12 +5096,19 @@ function playNeighborSequenceFromModal(onlySplit = false) {
   if (nextS) queue.push({ label: `后镜·镜${nextS.shotNo}`, shot: nextS, duration: Number(nextS.duration) || 2.5, dialogue: nextS.dialogue });
 
   clearTimeout(state.compareDemoTimer);
+  const demoSeq = ++state.compareDemoSeq;
   const prevTts = $("reelTtsChk").checked;
   $("reelTtsChk").checked = true;
   if (prevS || curS) syncBgmPlay((prevS || curS).startSec || 0);
 
+  const waitMs = (ms) =>
+    new Promise((resolve) => {
+      state.compareDemoTimer = setTimeout(resolve, ms);
+    });
+
   let step = 0;
-  const playNext = () => {
+  const playNext = async () => {
+    if (demoSeq !== state.compareDemoSeq) return;
     if (step >= queue.length) {
       pauseBgm();
       $("reelTtsChk").checked = prevTts;
@@ -4422,10 +5116,32 @@ function playNeighborSequenceFromModal(onlySplit = false) {
       return;
     }
     const item = queue[step++];
+    // Prefetch next item in queue so transitions stay gapless
+    const nextItem = queue[step];
+    if (nextItem && state.ttsAvailable) {
+      const nextReq = buildTtsRequestForShot(nextItem.shot, nextItem.dialogue);
+      if (nextReq && !state.ttsUrlCache[ttsCacheKey(nextReq)]) getOrSynthesizeTtsUrl(nextReq);
+    }
     const isSilent = !item.dialogue || /^(无|无对白|（无对白）|\(无对白\))$/.test(String(item.dialogue).trim());
+    const rate = Math.max(0.5, Number(state.playbackRate) || 1.0);
+    const nominalMs = Math.max(800, (item.duration * 1000) / rate);
     showToast(`🎧 ${item.label}（${item.duration.toFixed(1)}s）${isSilent ? " · 无对白留白" : ""}`);
-    if (!isSilent) speakShotDialogue(item.shot, item.dialogue);
-    state.compareDemoTimer = setTimeout(playNext, Math.max(800, item.duration * 1000));
+    if (isSilent) {
+      await waitMs(nominalMs);
+    } else {
+      const handle = await speakShotDialogue(item.shot, item.dialogue);
+      if (demoSeq !== state.compareDemoSeq) return;
+      const startedAt = performance.now();
+      await Promise.all([waitMs(nominalMs), handle.done]);
+      if (demoSeq !== state.compareDemoSeq) return;
+      const elapsed = performance.now() - startedAt;
+      if (handle.played && elapsed > nominalMs + 120) {
+        const overSec = (((elapsed - nominalMs) * rate) / 1000).toFixed(1);
+        showToast(`⚠️ ${item.label} 台词超标称时长 +${overSec}s（已读完）`);
+        await waitMs(Math.round(160 / rate));
+      }
+    }
+    if (demoSeq === state.compareDemoSeq) playNext();
   };
   playNext();
 }
@@ -4951,13 +5667,19 @@ function renderScriptBoardPage() {
     scopeWrap.querySelectorAll("[data-sbscope]").forEach((b) => b.classList.toggle("active", b.dataset.sbscope === state.sbScriptScope));
   }
 
-  // 本集剧本定稿闸门按钮状态
+  // 本集剧本定稿闸门按钮状态（v2.5 方案 C：已有分镜时弱化为“分镜直审模式”静默胶囊，不阻断导演）
   const lockBtn = $("sbEpisodeLockBtn");
   if (lockBtn && state.draft) {
     const docKey = v.docName || "__default__";
     const isLocked = Boolean(state.draft.episodeScriptLocked?.[docKey]);
-    lockBtn.textContent = isLocked ? "🟢 剧本已定稿（可放行分镜）" : "🟡 剧本审定中 · 点此定稿";
-    lockBtn.className = `btn btn-xs ${isLocked ? "btn-success" : "btn-warn-ghost"}`;
+    if (!v.isScriptOnly) {
+      lockBtn.textContent = isLocked ? "🟢 分镜直审 · 已定稿" : "🟢 分镜直审模式";
+      lockBtn.className = "btn btn-xs btn-ghost";
+      lockBtn.title = "v2.5 分镜直审模式：改分镜自动反向同步剧本，无需再手动定稿剧本";
+    } else {
+      lockBtn.textContent = isLocked ? "🟢 剧本已定稿（可放行分镜）" : "🟡 剧本审定中 · 点此定稿";
+      lockBtn.className = `btn btn-xs ${isLocked ? "btn-success" : "btn-warn-ghost"}`;
+    }
   }
 
   if (v.isScriptOnly && state.sbViewMode === "shots") {
@@ -5381,7 +6103,7 @@ function bindGlobalEvents() {
     const vid = $("mainVideo");
     if (vid) vid.playbackRate = next;
     const tts = $("ttsAudio");
-    if (tts) tts.playbackRate = Math.min(2.5, Math.max(0.75, next));
+    if (tts) tts.playbackRate = Math.min(2.5, Math.max(0.5, next));
     if ($("speedBtn")) $("speedBtn").textContent = `${next}x`;
   };
   $("speedBtn").onclick = () => {
@@ -5456,6 +6178,11 @@ function bindGlobalEvents() {
     const v = getCurrentVideo();
     if (v) renderInScreenSubtitle(getEffectiveShots(v)[state.reelShotIdx]);
   };
+  document.addEventListener("click", (e) => {
+    const pop = $("vfxDetailPopover");
+    if (!pop || pop.classList.contains("hidden")) return;
+    if (!e.target.closest("#vfxDetailPopover, #hudVfxBadge")) pop.classList.add("hidden");
+  });
   $("showSymbolsChk").onchange = () => {
     const v = getCurrentVideo();
     if (v) renderReelActiveShot(v, state.reelShotIdx, 0);
@@ -5574,6 +6301,13 @@ function bindGlobalEvents() {
     syncTimeUi(vid.currentTime || 0);
   };
   vid.onended = () => {
+    if (shouldAutoAdvanceSegment()) {
+      if (advanceToNextSegmentAndPlay("video")) return;
+      setPlayBtnState(false);
+      pauseBgm();
+      showToast("🎬 本集所有段落已连播完毕");
+      return;
+    }
     setPlayBtnState(false);
     pauseBgm();
   };
@@ -6715,7 +7449,49 @@ function bindGlobalEvents() {
       segSt.invalidatedShots[k] = { at: new Date().toISOString(), reason: "已按AI方案拍板改写，旧图已撤下待重画" };
     };
 
-    // v2.4.6 ⓪: 大影响改动 → 上游剧本重构定稿落盘，自动切到「② 剧本分镜 → 📖 剧本」验收
+    // v2.5.0 ⓪-A: 🟣 多段联动重排（方案 C 核心：一步替换受影响连续段 → N 段完整新版分镜 + 自动双轨同步剧本/台词单 + 顺延未改动段）
+    const repSegsSpec = activePlan?.replaceSegments;
+    if (Array.isArray(repSegsSpec?.segments) && repSegsSpec.segments.length && !ann.aiResponse?.segOpAppliedAt) {
+      try {
+        const rr = await reviewApi.replaceSegments({
+          dramaId: state.currentDramaId,
+          docName: v?.docName || state.currentDocName,
+          annId: ann.id,
+          replaceFromSegNum: Number(repSegsSpec.replaceFromSegNum || 1),
+          replaceToSegNum: Number(repSegsSpec.replaceToSegNum || repSegsSpec.replaceFromSegNum || 1),
+          segments: repSegsSpec.segments,
+          bridgePlan: repSegsSpec.bridgePlan || null,
+          fullScriptMarkdown: repSegsSpec.fullScriptMarkdown || "",
+        });
+        if (rr?.ok) {
+          const fresh = await reviewApi.loadDrama(state.currentDramaId);
+          if (fresh?.drama) state.drama = fresh.drama;
+          if (fresh?.draft) state.draft = fresh.draft;
+          if (rr.firstNewVideoId && (state.drama?.videos || []).some((x) => x.id === rr.firstNewVideoId)) {
+            state.currentVideoId = rr.firstNewVideoId;
+          }
+          $("compareAnnModal")?.classList.add("hidden");
+          state.sbViewMode = "shots";
+          renderAll();
+          window.DirectorChat?.render?.();
+          const warnCnt = rr.validation?.warnings?.length || 0;
+          showToast(
+            rr.alreadyApplied
+              ? "✅ 该多段重排方案此前已落盘"
+              : `🟣 已一步重排为 ${rr.newSegNums?.length || repSegsSpec.segments.length} 段新版分镜（全集现共 ${rr.totalSegments} 段，未改动段自动顺延，剧本与台词单已同步${warnCnt ? ` · 提示${warnCnt}项` : " · 质检全绿"}）`
+          );
+          return;
+        } else {
+          showToast(`多段重排落盘失败：${rr?.error || "未知错误"}`);
+          return;
+        }
+      } catch (err) {
+        showToast(`多段重排落盘异常：${err?.message || err}`);
+        return;
+      }
+    }
+
+    // v2.4.6 ⓪-B: 整集剧本大重构兜底 → 落盘后服务端已自动派活后台重排受影响分镜，不再停机干等
     const scriptRewriteSpec = activePlan?.scriptRewrite;
     if (
       scriptRewriteSpec &&
@@ -6734,15 +7510,14 @@ function bindGlobalEvents() {
           if (fresh?.drama) state.drama = fresh.drama;
           if (fresh?.draft) state.draft = fresh.draft;
           $("compareAnnModal")?.classList.add("hidden");
-          state.sbViewMode = "script";
-          state.sbScope = "full";
-          switchPage("scriptboard");
           renderAll();
           window.DirectorChat?.render?.();
           showToast(
             sr.alreadyApplied
-              ? "✅ 该剧本重构方案此前已定稿写入"
-              : `📜 新版剧本已写入「${sr.scriptFileName || "02_拆段大纲"}」并切换至「剧本分镜」视图（受影响段已标待重排分镜）`
+              ? "✅ 该重构方案此前已落盘"
+              : sr.autoRebuildDispatched
+              ? `🚀 已落盘并自动派活后台重排受影响分镜，完成后将自动热刷新！`
+              : `📜 新版剧本已写入「${sr.scriptFileName || "02_拆段大纲"}」（请触发重排受影响段分镜）`
           );
           return;
         } else {
@@ -6912,10 +7687,11 @@ function bindGlobalEvents() {
         const sNo = Number(ms.shotNo);
         if (!sNo) continue;
         const rawShot = (v.shots || []).find((x) => Number(x.shotNo) === sNo);
-        if (!ms.camera && !ms.action && !ms.dialogue && ms.duration == null) continue;
+        if (!ms.camera && !ms.action && !ms.vfx && !ms.reaction && !ms.env && !ms.sfx && !ms.dialogue && ms.duration == null) continue;
         const visualChanged = Boolean(
           (ms.camera && ms.camera.trim() !== String(rawShot?.camera || "").trim()) ||
-          (ms.action && ms.action.trim() !== String(rawShot?.action || "").trim())
+          (ms.action && ms.action.trim() !== String(rawShot?.action || "").trim()) ||
+          (ms.vfx && ms.vfx.trim() !== String(rawShot?.vfx || "").trim())
         );
         try {
           const r = await reviewApi.updateShotFields({
@@ -6926,6 +7702,9 @@ function bindGlobalEvents() {
             duration: ms.duration != null && Number(ms.duration) > 0 ? Number(ms.duration) : undefined,
             camera: ms.camera || rawShot?.camera || "",
             action: ms.action || rawShot?.action || "",
+            vfx: ms.vfx || undefined,
+            reaction: ms.reaction || undefined,
+            env: ms.env || undefined,
             sfx: ms.sfx || rawShot?.sfx || "",
             dialogue: ms.dialogue || rawShot?.dialogue || "无对白",
           });
@@ -6936,6 +7715,10 @@ function bindGlobalEvents() {
               if (ms.duration != null && Number(ms.duration) > 0) rawShot.duration = Number(ms.duration);
               if (ms.camera) rawShot.camera = ms.camera.trim();
               if (ms.action) rawShot.action = ms.action.trim();
+              if (ms.vfx) rawShot.vfx = ms.vfx.trim();
+              if (ms.reaction) rawShot.reaction = ms.reaction.trim();
+              if (ms.env) rawShot.env = ms.env.trim();
+              if (ms.sfx) rawShot.sfx = ms.sfx.trim();
               if (ms.dialogue) {
                 rawShot.dialogue = ms.dialogue.trim() || "无对白";
                 rawShot.isSilent = rawShot.dialogue === "无对白";
@@ -6956,14 +7739,19 @@ function bindGlobalEvents() {
       const newDur = pc.duration != null ? Number(pc.duration) : Array.isArray(ba.duration) ? parseFloat(ba.duration[1]) : NaN;
       const newCam = pc.camera || (Array.isArray(ba.camera) ? ba.camera[1] : "");
       const newAct = pc.action || (Array.isArray(ba.action) ? ba.action[1] : "");
+      const newVfx = pc.vfx || (Array.isArray(ba.vfx) ? ba.vfx[1] : "");
+      const newReact = pc.reaction || (Array.isArray(ba.reaction) ? ba.reaction[1] : "");
+      const newEnv = pc.env || (Array.isArray(ba.env) ? ba.env[1] : "");
+      const newSfx = pc.sfx || (Array.isArray(ba.sfx) ? ba.sfx[1] : "");
       const newDlg = pc.dialogue || (Array.isArray(ba.dialogue) ? ba.dialogue[1] : "");
       const targetSingleShotNo = Number(pc.shotNo || activePlan?.autoJudgment?.targetShotNo || ann.shotNo || 0);
 
-      if (v && targetSingleShotNo && (newCam || newAct || newDlg || (!Number.isNaN(newDur) && newDur > 0))) {
+      if (v && targetSingleShotNo && (newCam || newAct || newVfx || newReact || newEnv || newSfx || newDlg || (!Number.isNaN(newDur) && newDur > 0))) {
         const rawShot = (v.shots || []).find((x) => Number(x.shotNo) === targetSingleShotNo);
         const visualChanged = Boolean(
           (newCam && newCam.trim() !== String(rawShot?.camera || "").trim()) ||
-          (newAct && newAct.trim() !== String(rawShot?.action || "").trim())
+          (newAct && newAct.trim() !== String(rawShot?.action || "").trim()) ||
+          (newVfx && newVfx.trim() !== String(rawShot?.vfx || "").trim())
         );
         try {
           const r = await reviewApi.updateShotFields({
@@ -6974,7 +7762,10 @@ function bindGlobalEvents() {
             duration: !Number.isNaN(newDur) && newDur > 0 ? newDur : undefined,
             camera: newCam || rawShot?.camera || "",
             action: newAct || rawShot?.action || "",
-            sfx: rawShot?.sfx || "",
+            vfx: newVfx || undefined,
+            reaction: newReact || undefined,
+            env: newEnv || undefined,
+            sfx: newSfx || rawShot?.sfx || "",
             dialogue: newDlg || rawShot?.dialogue || "无对白",
           });
           if (r?.ok) {
@@ -6984,6 +7775,10 @@ function bindGlobalEvents() {
               if (!Number.isNaN(newDur) && newDur > 0) rawShot.duration = newDur;
               if (newCam) rawShot.camera = newCam.trim();
               if (newAct) rawShot.action = newAct.trim();
+              if (newVfx) rawShot.vfx = newVfx.trim();
+              if (newReact) rawShot.reaction = newReact.trim();
+              if (newEnv) rawShot.env = newEnv.trim();
+              if (newSfx) rawShot.sfx = newSfx.trim();
               if (newDlg) {
                 rawShot.dialogue = newDlg.trim() || "无对白";
                 rawShot.isSilent = rawShot.dialogue === "无对白";
@@ -7042,6 +7837,7 @@ function bindGlobalEvents() {
             shotNo: Number(np.shotNo),
             camera: np.camera || "",
             action: np.action || "",
+            vfx: np.vfx || undefined,
             sfx: np.sfx || "",
             dialogue: np.dialogue || "无对白",
           });
@@ -7170,6 +7966,13 @@ function bindGlobalEvents() {
     if ($("reelTtsChk").checked) prefetchCurrentSegmentTts(true);
     else stopTtsAudio();
   };
+  if ($("autoNextSegChk")) {
+    $("autoNextSegChk").onchange = () => {
+      state.autoNextSeg = Boolean($("autoNextSegChk").checked);
+      try { localStorage.setItem(AUTO_NEXT_SEG_STORAGE_KEY, state.autoNextSeg ? "1" : "0"); } catch {}
+      showToast(state.autoNextSeg ? "⏭️ 已开启整集连播：播完当前段自动接播下一段" : "已关闭整集连播：仅播当前段");
+    };
+  }
   $("dlgBodyInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();

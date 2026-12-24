@@ -300,7 +300,7 @@ def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
         # 3) 无对白单镜 > 4.5s 给 Warning（兼容“无对白”与“（无对白）”）
         # 4) 同一角色连续 >= 3 镜且累计 > 13.5s 无打断说话给站桩 Warning
         shot_blocks = re.findall(
-            r"\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)s[^\n]*\n([\s\S]*?)(?=\n\[镜头\d+\]|\n【负面提示】|\Z)",
+            r"\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)s([^\n]*)\n([\s\S]*?)(?=\n\[镜头\d+\]|\n【负面提示】|\Z)",
             prompt_block,
         )
         streak_speaker = None
@@ -320,7 +320,7 @@ def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
             streak_dur = 0.0
             streak_warned = False
 
-        for s_no, s_dur_str, s_body in shot_blocks:
+        for s_no, s_dur_str, s_hdr, s_body in shot_blocks:
             s_dur = float(s_dur_str)
             if single_anchor_clk:
                 m_st = re.search(r"【极速动势与拆招与肢体表演】：【([^｜|】]+)", s_body)
@@ -355,6 +355,29 @@ def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
                         f"⚠️ [{title} 镜{s_no}] 无对白单镜时长 {s_dur}s > 4.5s，请确认是否节奏偏慢或发呆"
                     )
                     warnings += 1
+                else:
+                    # 按内容定秒：无对白瞬间特写/近景防注水（豁免大场面/升格/环绕/穿越等）
+                    wide_or_slow = any(
+                        k in (s_hdr + s_body[:100])
+                        for k in ("大远景", "远景", "全景", "航拍", "升格", "长镜", "拉升", "环绕", "穿越", "流光", "破土", "砸立")
+                    )
+                    is_tight = any(k in s_hdr for k in ("特写", "近景", "反打"))
+                    if is_tight and not wide_or_slow and s_dur > 2.2:
+                        print(
+                            f"⚠️ [{title} 镜{s_no}] 无对白瞬间动作/特写镜时长 {s_dur}s > 2.2s（建议 1.0~1.8s，防节奏发呆）"
+                        )
+                        warnings += 1
+                m_act = re.search(r"【极速动势与拆招与肢体表演】：([^\n]+)", s_body)
+                if m_act:
+                    act_txt = m_act.group(1)
+                    if re.search(
+                        r"(?:大字标题|标题[：:]|系统提示|公告|新帖|弹窗|面板|屏幕)[^。\n]{0,18}[《「][^》」]{4,}[》」]",
+                        act_txt,
+                    ):
+                        print(
+                            f"⚠️ [{title} 镜{s_no}] 画面含关键屏幕标题/提示文字但为无对白且缺【信息音频】，若AI生图乱码将导致关键信息哑火，建议补极短界面信息音轨或角色低念兜底"
+                        )
+                        warnings += 1
             else:
                 if info_meta is None and s_dur > 4.8:
                     print(
@@ -398,6 +421,11 @@ def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
                                 f"⚠️ [{title} 镜{s_no}] `【信息音频】` 语速 {info_rate:.1f}字/秒（{cjk_cnt}字/{s_dur}s）偏快（建议 3.5~4.5 字/秒保证清晰可听）"
                             )
                             warnings += 1
+                        elif cjk_cnt >= 4 and s_dur > 3.0 and info_rate < 2.2:
+                            print(
+                                f"⚠️ [{title} 镜{s_no}] `【信息音频】` 语速 {info_rate:.1f}字/秒（{cjk_cnt}字/{s_dur}s）偏拖（建议压紧至 3.5~4.5 字/秒）"
+                            )
+                            warnings += 1
                     elif s_dur > 0.6:
                         rate = cjk_cnt / (s_dur - 0.6)
                         if rate > 6.0:
@@ -405,6 +433,27 @@ def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
                                 f"⚠️ [{title} 镜{s_no}] 净语速 {rate:.1f}字/秒（{cjk_cnt}字/{s_dur}s）偏快（>6.0字/秒），请拉长镜长或按气口拆镜防吞字"
                             )
                             warnings += 1
+                        else:
+                            # 按字数定秒上限：防短句过度拉长注水（含慢语速/停顿合理豁免 +0.6s）
+                            slow_exempt = 0.6 if any(
+                                k in dia_val
+                                for k in ("……", "——", "缓慢", "低沉", "阴森", "悲壮", "迟疑", "哽咽", "极缓", "停顿", "森然", "悠长")
+                            ) else 0.0
+                            if 1 <= cjk_cnt <= 5 and s_dur > 2.4 + slow_exempt:
+                                print(
+                                    f"⚠️ [{title} 镜{s_no}] 短句爆点（{cjk_cnt}字）给了 {s_dur}s 偏拖（建议 1.4~2.2s）"
+                                )
+                                warnings += 1
+                            elif 6 <= cjk_cnt <= 11 and s_dur > 3.2 + slow_exempt:
+                                print(
+                                    f"⚠️ [{title} 镜{s_no}] 短句台词（{cjk_cnt}字）给了 {s_dur}s 偏拖（建议 2.0~3.0s）"
+                                )
+                                warnings += 1
+                            elif 12 <= cjk_cnt <= 16 and s_dur > 3.8 + slow_exempt:
+                                print(
+                                    f"⚠️ [{title} 镜{s_no}] 常规台词（{cjk_cnt}字）给了 {s_dur}s 偏拖（建议 2.8~3.4s）"
+                                )
+                                warnings += 1
                     spoken_joined = "".join(quotes)
                     for pat, reason in VAGUE_DIALOGUE_CHECKS:
                         if pat.search(spoken_joined):

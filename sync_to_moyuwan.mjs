@@ -86,14 +86,103 @@ function assetHasReferenceImages(a) {
   return Array.isArray(a?.referenceImages) && a.referenceImages.length > 0;
 }
 
+function deriveDirectPromptFromTurnaround(turnaround) {
+  const raw = String(turnaround || "").trim();
+  if (!raw) return "";
+  return raw
+    .replace(/^Use the attached\s+(?:MG|MJ)\s+[^.]*?\.\s*/i, "")
+    .replace(/^Use the attached\s+(?:MG|MJ)\s+[^,]*?,\s*and\s+(?:refine it into|create)\s+/i, "")
+    .replace(/^([a-z])/, (m) => m.toUpperCase())
+    .trim();
+}
+
+function parseAssetCardPromptBlocks(blk, isMj) {
+  const named = [];
+  const reBlock = /```(?:text)?\s*\r?\n([\s\S]*?)\r?\n```/g;
+  let lastEnd = 0;
+  let m;
+  while ((m = reBlock.exec(blk)) !== null) {
+    const body = m[1].trim();
+    const between = blk.slice(lastEnd, m.index);
+    const headings = [...between.matchAll(/^####\s*([^\n]+)$/gm)];
+    const heading = headings.length ? headings[headings.length - 1][1].trim() : "";
+    lastEnd = reBlock.lastIndex;
+    if (body) named.push({ heading, body });
+  }
+  if (!named.length) return { directPrompt: "", mjSeedPrompt: "", turnaroundPrompt: "" };
+  if (!isMj) {
+    return { directPrompt: named[0].body, mjSeedPrompt: "", turnaroundPrompt: "" };
+  }
+  let directPrompt = "";
+  let mjSeedPrompt = "";
+  let turnaroundPrompt = "";
+  for (const item of named) {
+    const h = item.heading;
+    if (/完整|一键|直出|常规|默认|GPT/i.test(h)) {
+      if (!directPrompt) directPrompt = item.body;
+    } else if (/①|Seed|抽卡|(?:MJ|MG)\s*(?:Prompt|提示词)/i.test(h)) {
+      if (!mjSeedPrompt) mjSeedPrompt = item.body;
+    } else if (/②|Reference|Turnaround|三转|精修|Final/i.test(h)) {
+      if (!turnaroundPrompt) turnaroundPrompt = item.body;
+    }
+  }
+  if (named.length >= 3) {
+    if (!directPrompt) directPrompt = named[0].body;
+    if (!mjSeedPrompt) mjSeedPrompt = named[1].body;
+    if (!turnaroundPrompt) turnaroundPrompt = named[2].body;
+  } else if (named.length === 2) {
+    if (!mjSeedPrompt && !turnaroundPrompt) {
+      if (/--profile\b/i.test(named[0].body) && !/--profile\b/i.test(named[1].body)) {
+        mjSeedPrompt = named[0].body;
+        if (/Use the attached/i.test(named[1].body)) turnaroundPrompt = named[1].body;
+        else directPrompt = named[1].body;
+      } else if (/--profile\b/i.test(named[1].body)) {
+        directPrompt = named[0].body;
+        mjSeedPrompt = named[1].body;
+      } else {
+        mjSeedPrompt = named[0].body;
+        turnaroundPrompt = named[1].body;
+      }
+    } else if (directPrompt && !mjSeedPrompt) {
+      mjSeedPrompt = named.find((x) => x.body !== directPrompt)?.body || "";
+    } else if (mjSeedPrompt && !turnaroundPrompt && !directPrompt) {
+      const other = named.find((x) => x.body !== mjSeedPrompt)?.body || "";
+      if (/Use the attached/i.test(other)) turnaroundPrompt = other;
+      else directPrompt = other;
+    }
+  } else if (named.length === 1) {
+    if (/--profile\b/i.test(named[0].body)) {
+      mjSeedPrompt = named[0].body;
+      directPrompt = named[0].body.replace(/\s*--(?:p|profile)\s+\S+/gi, "").trim();
+    } else {
+      directPrompt = named[0].body;
+    }
+  }
+  if (!directPrompt && turnaroundPrompt) {
+    directPrompt = deriveDirectPromptFromTurnaround(turnaroundPrompt);
+  }
+  if (!directPrompt && mjSeedPrompt) {
+    directPrompt = mjSeedPrompt.replace(/\s*--(?:p|profile)\s+\S+/gi, "").trim();
+  }
+  return { directPrompt, mjSeedPrompt, turnaroundPrompt };
+}
+
 function applyAssetCardToAsset(assetObj, card) {
   if (!card) return false;
   const baseDesc = stripMjBadgePrefix(card.description || assetObj.description || "");
   if (card.isMj) {
+    let changed = false;
+    if (card.mjSeedPrompt && assetObj.mjSeedPrompt !== card.mjSeedPrompt) {
+      assetObj.mjSeedPrompt = card.mjSeedPrompt;
+      changed = true;
+    }
+    if (card.turnaroundPrompt && assetObj.turnaroundPrompt !== card.turnaroundPrompt) {
+      assetObj.turnaroundPrompt = card.turnaroundPrompt;
+      changed = true;
+    }
     if (assetHasReferenceImages(assetObj)) {
       const targetPrompt = card.turnaroundPrompt || card.prompt || "";
       const targetDesc = baseDesc ? `[MJ ② 待转三视图] ${baseDesc}` : "[MJ ② 待转三视图]";
-      let changed = false;
       if (targetPrompt && assetObj.prompt !== targetPrompt) {
         assetObj.prompt = targetPrompt;
         changed = true;
@@ -106,11 +195,11 @@ function applyAssetCardToAsset(assetObj, card) {
     }
     const seedBlock = card.mjSeedPrompt ? `\n\n【MJ 抽卡提示词】\n${card.mjSeedPrompt}` : "";
     const targetDesc = (baseDesc
-      ? `[MJ ① 待抽参考图 · 已跳过GPT] ${baseDesc}`
-      : "[MJ ① 待抽参考图 · 已跳过GPT]") + seedBlock;
-    let changed = false;
-    if (assetObj.prompt !== "") {
-      assetObj.prompt = "";
+      ? `[MJ ① 可一键直出 · 附MG词] ${baseDesc}`
+      : "[MJ ① 可一键直出 · 附MG词]") + seedBlock;
+    const directTargetPrompt = card.prompt || card.turnaroundPrompt || card.mjSeedPrompt || "";
+    if (directTargetPrompt && assetObj.prompt !== directTargetPrompt) {
+      assetObj.prompt = directTargetPrompt;
       changed = true;
     }
     if (assetObj.description !== targetDesc) {
@@ -146,37 +235,12 @@ function loadAssetCardPrompts(filePath) {
       /^[-*]?\s*(?:生成模式|生成引擎)\s*[：:]\s*(?:MJ|MG)\b/im.test(blk) ||
       /^####\s*①\s*(?:MJ|MG)\b/im.test(blk);
     const descM = blk.match(/^[-*]?\s*中文简述[：:]\s*(.+)$/m);
-    const codeBlocks = [];
-    const reBlock = /```(?:text)?\s*\r?\n([\s\S]*?)\r?\n```/g;
-    let m;
-    while ((m = reBlock.exec(blk)) !== null) {
-      const body = m[1].trim();
-      if (body) codeBlocks.push(body);
-    }
-    if (codeBlocks.length > 0 || isMj) {
-      let mjSeedPrompt = "";
-      let turnaroundPrompt = "";
-      let prompt = codeBlocks[0] || "";
-      if (isMj) {
-        if (codeBlocks.length >= 2) {
-          mjSeedPrompt = codeBlocks[0];
-          turnaroundPrompt = codeBlocks[1];
-          prompt = turnaroundPrompt;
-        } else if (codeBlocks.length === 1) {
-          if (/--profile\b|--ar\b/i.test(codeBlocks[0])) {
-            mjSeedPrompt = codeBlocks[0];
-            turnaroundPrompt = "";
-            prompt = "";
-          } else {
-            turnaroundPrompt = codeBlocks[0];
-            prompt = turnaroundPrompt;
-          }
-        }
-      }
+    const { directPrompt, mjSeedPrompt, turnaroundPrompt } = parseAssetCardPromptBlocks(blk, isMj);
+    if (directPrompt || mjSeedPrompt || turnaroundPrompt || isMj) {
       const entry = {
         isMj,
         description: descM ? descM[1].trim() : "",
-        prompt,
+        prompt: directPrompt,
         mjSeedPrompt,
         turnaroundPrompt,
       };
@@ -226,6 +290,7 @@ function parseArgs(argv) {
     preflight: false,
     staging: false,
     direct: false,
+    overwriteAssets: false,
     useActive: false,
     drama: null,
     workspace: process.env.REVIEW_WORKSPACE || __dirname,
@@ -238,6 +303,7 @@ function parseArgs(argv) {
     else if (a === "--preflight") args.preflight = true;
     else if (a === "--staging") args.staging = true;
     else if (a === "--direct") args.direct = true;
+    else if (a === "--overwrite-assets") args.overwriteAssets = true;
     else if (a === "--use-active") args.useActive = true;
     else if (a === "--drama" && argv[i + 1]) args.drama = argv[++i];
     else if (a === "--workspace" && argv[i + 1]) args.workspace = path.resolve(argv[++i]);
@@ -472,7 +538,9 @@ async function main() {
   }));
 
   const stripInfoAudioMeta = (segText) =>
-    segText.replace(/^[ \t]*【信息音频(?:】\s*[：:]|[：:])[^\n]+\r?\n/gm, "");
+    segText
+      .replace(/^[ \t]*【信息音频(?:】\s*[：:]|[：:])[^\n]+\r?\n/gm, "")
+      .replace(/\[\s*\d+(?:\.\d+)?\s*[-–~～]\s*\d+(?:\.\d+)?\s*(?:s|秒)?\s*\]\s*/gi, "");
   const stripOuterSixAndFence = (segText) =>
     stripInfoAudioMeta(
       segText.replace(
@@ -560,7 +628,7 @@ async function main() {
   const assetCards = loadAssetCardPrompts(ASSET_CARDS_FILE);
   let assetsUpdated = 0;
   for (const a of nextState.assets || []) {
-    if (a.locked || (Array.isArray(a.images) && a.images.length > 0)) continue;
+    if (a.locked || (!args.overwriteAssets && Array.isArray(a.images) && a.images.length > 0)) continue;
     const card = assetCards.get(a.name);
     if (!card) continue;
     if (applyAssetCardToAsset(a, card)) assetsUpdated++;

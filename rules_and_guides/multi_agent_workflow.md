@@ -1,133 +1,93 @@
-# 多智能体总控调度与上下文隔离架构规范（v2.3.0 · 双轨调度＋审片台直通＋三级回查版）
+# 大觉工作流 v3.0.0 总控调度与上下游解耦架构规范（上游热插拔 × 墨鱼丸硬契约锁死版）
 
-本规范定义了如何以**「故事因果前置卡死 ＋ 上下半场解耦 ＋ 单棒顺写不断轴 ＋ 脚本硬质检闭环」**的方式稳定推进长篇小说（如 250～562 章体量）的漫剧生产。**双轨并存原则**：
-- **默认 `manual`（手动审片台极速直通模式 · 日常主力）**：因用户本人在场并通过「导演审片台」亲自试听剧本与精审分镜，**跳过耗时的 Stage 1.5 与 Stage 2.5 独立 AI 复审子代理（提速 50%+）**，改为「单遍写作强制带防偷懒质量锚点 ＋ 1 秒本地硬格式脚本兜底 ＋ 审片台 `05_审片复盘/active_marks.json` 实时对接 ＋ L1/L2/L3 三级改稿回查」。
-- **备选 `auto`（无人值守全自动严审模式 · 完整保留 v2.2 体系）**：当用户指令挂机批量跑（如「自动跑到第 X 集」）且不在旁盯审片台时，**自动启用完整 Stage 0 大纲盲审 ＋ Stage 1.5 `script_director` 盲审 ＋ Stage 2.5 6 维体检与按需 `storyboard_reviewer` ＋ 满窗同步换窗 ＋ 3 次返工熔断**，确保无人看管时质量零滑坡。
+> **核心全局架构（上下游彻底解耦）**：
+> - **上游可变创作区（Step 1 大纲 → Step 2A 剧本 → Step 2B 拆段 → Step 3 导演分镜）**：负责把小说/原稿变成剧本和分镜。**允许随时切换、升级、热插拔不同的创作 Skill**（当前默认引擎为 v3.0.0：弹性切章 3D 剧作 ＋ V6.3 事件状态机纯拆段 ＋ 电影导演 17 条铁律与双向定秒）。
+> - **中间标准接口契约（只读锁死 · 严禁损伤）**：[`rules_and_guides/moyuwan_io_contract.md`](moyuwan_io_contract.md) 定义下游墨鱼丸消费的两大标准端口（① 分镜格式端口；② 资产图与出卡端口），由独立脚本 **`scripts/validate_moyuwan_contract.py`** 与 **`scripts/validate_asset_cards.py`** 守门。
+> - **下游稳定执行区（Step 4 资产出卡 & 墨鱼丸同步）**：**100% 锁定保护**原汁原味的 **MJ `--profile j43anr6` / GPT 双轨资产出卡标准** 与 **墨鱼丸 / 审片台无缝同步交付层**（`sync_to_moyuwan.mjs`、`moyuwan_adapter.mjs`）。无论上游如何切换小说/剧本/分镜 Skill，**绝不损伤下游接入端口**。
+
+```text
+【上游：内容创作与视听转译区（可自由切换/魔改 Skill）】
+  Step 1 分集大纲 ─▶ Step 2A 改编剧本 ─▶ Step 2B V6.3 拆段 ─▶ Step 3 导演分镜 Skill
+                                                                     │
+   ══════════════════════════════════════════════════════════════════▼══════════════════════════════════════════════════════════════════
+   【中间保护层：墨鱼丸接出 / 接入硬契约（rules_and_guides/moyuwan_io_contract.md · 只读锁死）】
+     ① 分镜接口校验：python3 scripts/validate_moyuwan_contract.py（外框6行/纯资产名/段标题/首代码块/逐镜锚点）
+     ② 资产图接口校验：python3 scripts/validate_asset_cards.py（双轨出卡结果.md + 账本白名单一致）
+   ══════════════════════════════════════════════════════════════════▼══════════════════════════════════════════════════════════════════
+                                                                     │
+【下游：墨鱼丸工作台 + 导演审片台（稳定生产消费端）】
+  sync_to_moyuwan.mjs（热桥 Staging 候选轨 + 任务熔断）─▶ project_doctor.py 全绿 ✅ ─▶ 出片
+```
 
 ---
 
 ## 一、 核心设计原则
 
-1. **总控零长篇写稿、但必须守住跨集逻辑账本**：主会话（总控）**不直接读取大段原著小说**，仅用 `scripts/locate_chapters.py`（支持 `--workspace`）定位章节行号，负责派活调度、维护《世界观已揭秘铁律》与近 3 集套路避重摘要、运行确定性脚本（`validate_script.py` / `validate_storyboard.py` / `check_continuity.py` / `validate_asset_cards.py`）与墨鱼丸同步，**绝不亲自长篇输出剧本或分镜正文**。
-2. **上下半场彻底解耦 ＋ 双轨模式分流（`manual` 极速直通 vs `auto` 完整严审）**：
-   - **上半场 · 剧作工坊（只读 `rules_and_guides/script_adaptation_guide.md`，禁读 `director_skill/SKILL.md`）**：
-     - **Stage 0（`arc_planner` · 单元统筹，每 5 集跑一次）**：一次扫 5～8 章，锁死每集章节边界、水章折叠、情绪曲线轮换，文首置顶 **《单元四维锁死表》**（① 独立时钟规则与时间轴 ② 一句话空间拓扑图防场景卡一卡两用 ③ 关键道具/伤势生命周期 ④ 情绪与观察者/嘴替轮换），并强制**先定下集完整开场（15s）再切片做本集断头台结尾（5s）**。用户在对话窗口花 1～2 分钟拍板。
-     - **Stage 1（`script_writer` · 剧作编剧，台词与因果的唯一母本）**：开工必读 **上一集《台词审校单.md》（或批量顺写时直接读刚落盘的上一集完整《分集剧本.md》）＋ 上一集末段《本集交接因果卡》＋ 账本《世界观已揭秘铁律》**，严守**【无损脱水铁律：删过程不删动因】**与**【因果优先于篇幅指标】**，一气呵成产出自然完整《分集剧本》（正文 `1000～2800 字` 软参考、纯台词推荐 `380～650 字`、常规单句 `6～20 字` 完整口语，允许受控旁白、可选段首标注 `[节拍：...]` 或 `[自由调度]`、文末必附**防偷懒质量锚点 `《本集交接因果卡》`**）；落盘后立刻跑 `validate_script.py` 扫红线（第 1 集起缺《交接因果卡》字段直接报 Error）。
-       - **`manual` 手动模式**：直接落盘正式文件 `02_拆段大纲/第XX集_分集剧本.md`（不留 `_draft_`），**跳过 Stage 1.5 AI 盲审** → 交由用户在审片台「① 创作」**▶ 试听剧本**、双击顺词或标意见写入 `05_审片复盘/active_marks.json` → 确认锁定后进下半场。（**新书节律**：第 1 集单集走通定调并沉淀品味库；第 2 集起可按 4～5 集一批顺序接力直出剧本。）
-       - **`auto` 自动模式**：落盘 `_draft_第XX集_分集剧本.md` 并进入完整 Stage 1.5。
-     - **Stage 1.5（`script_director` · 仅 `auto` 模式或用户显式要求 AI 复审时启用，废除《假设清单》放行权）**：采用**两遍盲审法**：第一遍去文采只查「段间过桥 3 问」（人怎么来 / 话怎么接 / 时间对不对）与先因后果，对照前一集《台词审校单》和《已公开事实表》核验；第二遍掐表查节奏呼吸与活人口语。**改稿必须先标出“0 修改锁定段”，仅对真硬伤做最小局部 `edit_file`，严禁整段重写** → 再跑一次 `validate_script.py` 0 Error 闭环定稿。
-   - **下半场 · 视听工坊（禁读原著小说，100% 忠实磁盘最新版已锁定剧本）**：
-     - **出分镜前强制重读磁盘**：无论刚聊过什么，Stage 2 开工前**必须重新读取磁盘最新版 `02_拆段大纲/第XX集_分集剧本.md` 并跑 1 秒 `validate_script.py`**，100% 继承用户在审片台双击修改或锁定的最新台词，严禁凭聊天记忆写分镜。
-     - **Stage 2（`storyboard_drafter` · 执行分镜师，镜数与秒数的唯一母本，默认单棒顺写）**：**100% 只读复用剧本台词，严禁私改哪怕一个标点**，全部算力投入景别运镜、屏幕绝对坐标系、连续时钟锚点、防跳切/背景绑定/角力锁死、局部特效与整数秒核算；每段代码块外**强制附带防偷懒质量锚点 `**【本段节奏设计原因】**` 与 `【时长核算计算器】`**（同步墨鱼丸自动剥离，不污染视频提示词）。**彻底禁止两棒/三棒并行盲写拼车**：常规 5～6 段由 1 个子代理单棒顺写到底；仅 `≥7` 段必须分段时，**必须等前棒落盘并抽出 `--skeleton` 喂给后棒顺序接力**。
-     - **Stage 2.5（分轨闸门）**：
-       - **两条轨道共有的 1 秒代码硬闸门（严禁跳过，0 模型耗时）**：总控必实跑 `validate_storyboard.py`（含防偷懒锚点存在性硬校验、秒数三合一、时钟防倒流、语速/盲听红线）＋ `check_continuity.py --workspace <项目目录>`（台词 1:1 严格核验、跨集时钟与账本一致），0 Error 才放行。
-       - **`manual` 手动模式**：代码硬闸门 0 Error 后**跳过独立 AI 6 维复审与 `storyboard_reviewer`**，直接进 Stage 3/4 出卡并落盘，交由用户在审片台「② 剧本分镜 / ③ 精审」看逐镜卡、听动态预演、一键推墨鱼丸 Staging 候选轨。
-       - **`auto` 自动模式**：保留完整 `--skeleton` 6 维只读体检与按需 `storyboard_reviewer` 轻手微修。
-3. **审片台 `active_marks.json` 双向对接 ＋ 分镜改稿 L1/L2/L3 三级回查保护**：
-   - 用户在审片台标记剧本或分镜意见后，总控直接读取工作区 `05_审片复盘/active_marks.json` 精准修改，改完落盘后审片台自动刷新，并顺手把共性审美沉淀入 `rules_and_guides/taste_script.md` / `taste_storyboard.md`。
-   - **三级改稿回查红线**（防止审片台大改节奏把剧本或原著改穿帮）：
-     - **L1 级（纯视听与节奏改：调秒数/景别/运镜/反应镜/特效）**：只做对应 `[镜头X]` 局部 `edit_file`，加秒直接顺延更新段长与计算器（严禁拆东墙补西墙挤压邻镜），不碰剧本与原著。
-     - **L2 级（改台词 / 删减或调换戏份）**：坚持**单向真相源**——先反向同步修改 `02_拆段大纲/第XX集_分集剧本.md`（重跑 `validate_script.py` 0 Error），排查前后段因果/道具是否被误删，再同步分镜并重跑 `check_continuity.py` 确认 1:1 对齐。
-     - **L3 级（动到核心剧情/胜负/人设/道具归属/提前揭秘/昼夜变更）**：必须用 `locate_chapters.py` **定向回查原著对应 15～30 行切片** ＋ 核对账本《世界观已揭秘铁律》与单元大纲 ＋ 复核 `第 N-1 集末镜 ↔ 第 N 集首镜 ↔ 第 N+1 集首镜` 三端接口；**一旦检出与原著主线或后集伏笔冲突，先亮黄牌提供 A（兜回原轨）/ B（顺新改法同步调整后集大纲）两方案由用户拍板，严禁静默硬改**。
-4. **子代理全部“用完即弃”，5 分钟看门狗防卡死，满批换新窗防变笨**：
-   - 所有子代理完成后销毁，仅靠磁盘文件（`分集剧本.md`、`台词审校单.md`、`--skeleton`、账本、`.handoff/LATEST.md`）接力；
-   - 派发重型子代理时同步挂上 **5 分钟一次性 `schedule` 看门狗**；超时或报临时传输错误时先查磁盘文件与 `manage_subagents` 活跃时间；
-   - 手动模式下每完成 **2～3 集全流程**（或 **1 个 5 集阶段**），更新账本与 `.handoff/LATEST.md` 后直接换全新窗口接力（仅单集精调中途聊长时可用一次 `/compact` 救急），保持满血规则遵循度。
-5. **改稿三联动硬规则（防回头修改留下错位尾巴）**：
-   - 只要返修了第 N 集的任意时间锚点、末镜画面/台词、人物去向或分段数，收尾前**必须同步完成**：① 复核 `第 N-1 集末镜 ↔ 第 N 集首镜 ↔ 第 N+1 集首镜` 三端对齐；② 刷新台词审校单、`assets_and_progress.md/.json`；③ 推入审片台/墨鱼丸 Staging 或标明重导 `sync_to_moyuwan.mjs`。
+1. **总控零长篇写稿、专注调度与硬质检**：主会话仅用 `scripts/locate_chapters.py --workspace <项目目录>` 定位章节行号、派发用完即弃的空白子代理、维护账本与品味库、实跑确定性校验脚本（`validate_script.py` / `validate_storyboard.py` / `check_continuity.py` / `validate_asset_cards.py` / `project_doctor.py`）与墨鱼丸同步。
+2. **严格上下文隔离（上下游绝不串味）**：
+   - **上游剧作与拆段（禁读 `director_skill/SKILL.md`）**：不写运镜/画质/负面提示词，只专注剧情闭环、高潮钩子、台词血肉、物理因果与 V6.3 事件拆段；
+   - **下游视听导演（禁读原著小说）**：100% 忠实磁盘最新版已拆段剧本的台词与【信息音频】，全部算力投入表演设计、运镜调度、17 条铁律与双向定秒；
+   - **资产出卡与画风解耦**：每个项目由独立本地文件 `rules_and_guides/project_style_and_rules.md` 锁定画风前缀与 MJ/GPT 双轨出卡标准，互不污染。
+3. **极简双人工节点（前台分镜单一入口）**：
+   - **★ 人工关卡 ①**：每 5 集拍板一次 **Step 1 单元分集大纲**（可在对话或审片台「📖 小说原著」一键拍板）；
+   - **★ 人工关卡 ②**：第 1 集一条龙跑完（剧本 → V6.3 拆段 → 3D 导演分镜 → 资产出卡 → 推入审片台与墨鱼丸）后，在分镜/审片台看片定调；第 2 集起错峰流水线高速推进。
+4. **子代理用完即弃 ＋ 5 分钟看门狗 ＋ 满批换窗**：所有子代理落盘后销毁，仅靠磁盘文件接力；派发重型子代理必挂 `schedule` 看门狗；每 2～3 集或 1 个 5 集单元归档 `.handoff/LATEST.md` 换新窗防注意力衰减。
 
 ---
 
-## 二、 上下半场双轨流水线（v2.3.0：`manual` 审片台极速直通 vs `auto` 完整严审）
+## 二、 v3.0.0 新三段式全栈流水线（4 大步闭环）
 
 ```text
 ═══════════════════════════════════════════════════════════
-【上半场：剧作工坊】（严禁读取 SKILL.md，不写运镜/画质/负面词）
+【上游①：剧作工坊】（只读 script_adaptation_guide.md，禁读 SKILL.md）
 ═══════════════════════════════════════════════════════════
 
-Stage 0：单元分集统筹（arc_planner，每 5 集新开 1 次空白子代理）
-   ├─ 只读：01_原著小说/ 连续 5～8 章切片（locate_chapters.py --workspace 定位）+ context_and_assets/assets_and_progress.md + 上一单元末集《台词审校单.md》+ rules_and_guides/script_adaptation_guide.md + rules_and_guides/taste_script.md
-   ├─ 做：锁死 5 集的章节边界、置顶《单元四维锁死表》、轮换情绪曲线、写出每集前 10 秒黄金开场、先定下集 15s 完整开场再切片本集 5s 断头台结尾
+Step 1：5 集单元分集大纲（arc_planner，每 5 集新开空白子代理）
+   ├─ 只读：原著切片（locate_chapters.py 定位）+ 全书宏观图谱.md + assets_and_progress.md + script_adaptation_guide.md + taste_script.md
+   ├─ 做：按剧情精彩度与情绪闭环弹性分集（第 1 集 1～5 章，第 2 集起 1～3 章/支持半章切，严禁机械按 2 章硬切）；置顶《单元四维锁死表》；写前 10 秒黄金开场与 15s→5s 断头台同帧咬合
    ├─ 产：02_拆段大纲/第XX-XX集_分集大纲.md
-   └─ ★ 人工关卡 ①（对话窗口）：用户花 1～2 分钟拍板 5 集大纲（auto 模式走独立盲审子代理）
+   └─ ★ 人工关卡 ①：导演拍板 5 集怎么切
 
-Stage 1：分集剧本撰写（script_writer，台词与因果唯一母本）
-   ├─ 只读：01_原著小说/ 本集锁定章节切片 + Stage 0 本集大纲 + 上一集《台词审校单.md》（批量顺写时直接读刚落盘的上一集完整《分集剧本.md》）+ 上一集《交接因果卡》+ assets_and_progress.md + script_adaptation_guide.md + taste_script.md + project_style_and_rules.md
-   ├─ 做：无损脱水 + 盲听可读 + 物理三元因果链 + 独白博弈外化 + V6.3 语义归属/问答完整链切段 + 必附防偷懒锚点《本集交接因果卡》
-   ├─ 产：
-   │    • [manual 模式] 直接落盘正式文件 02_拆段大纲/第XX集_分集剧本.md → 跑 1 秒 validate_script.py 0 Error → 跳过 Stage 1.5
-   │      ★ 人工审片台关卡：用户去审片台「① 创作」▶ 试听剧本、双击顺词或标意见写进 05_审片复盘/active_marks.json → 锁定后进 Stage 2（第 1 集单集走通定调，第 2 集起可 4～5 集一批顺序出剧本）
-   │    • [auto 模式] 落盘 02_拆段大纲/_draft_第XX集_分集剧本.md → 跑 validate_script.py → 进 Stage 1.5
-
-Stage 1.5：爆款导演盲审真剧本（script_director；仅 auto 模式或用户显式要求复审时运行）
-   ├─ 只读：_draft_第XX集_分集剧本.md + 上一集《台词审校单.md》+ Stage 0 大纲 + assets_and_progress.md + validate_script.py 结果 + script_adaptation_guide.md + taste_script.md
-   ├─ 做：段间过桥 3 问 + 五查盲审 + 局部 edit_file 外科修补（废除《假设清单》放行权）
-   └─ 产：02_拆段大纲/第XX集_分集剧本.md → 二次跑 validate_script.py 0 Error
+Step 2：单集改编正式剧本 ＋ V6.3 纯拆分计时（script_writer，默认 1 棒合并直出提速）
+   ├─ 只读：本集锁定章节切片 + 已拍板大纲 + 上一集《台词审校单.md》/《分集剧本.md》+ 上一集《交接因果卡》+ assets_and_progress.md + script_adaptation_guide.md + segment_splitter_v63.md + taste_script.md + project_style_and_rules.md
+   ├─ 做：先按 script_adaptation_guide.md 写足高潮前置、无情脱水 6 法则、认知时空墙、对话 5 铁律、动作三元因果链、3D 大片五维视觉细节（1500～5000 字），随即按 segment_splitter_v63.md 完成 V6.3 语义归属/沉降尾/信息音频可听化/17～30 秒弹性装箱（不死卡 4–7 段），附抖音精选 4 标准 + 物理因果自检 + 《本集交接因果卡》
+   ├─ 产：02_拆段大纲/第XX集_分集剧本.md
+   └─ 闸门：python3 scripts/validate_script.py 02_拆段大纲/第XX集_分集剧本.md（0 Error 放行；仅超长复杂集按需拆 2A/2B）
 
 ═══════════════════════════════════════════════════════════
-【下半场：视听工坊】（禁读原著小说，100% 忠实磁盘最新版已锁定剧本）
+【上游③：3D 电影导演分镜 ＋ 双向定秒质检】（可热插拔 Skill · 禁读原著小说）
 ═══════════════════════════════════════════════════════════
 
-Stage 2：多镜分镜落地（storyboard_drafter，默认单棒从第 01 段顺写至末段）
-   ├─ 前置必做：重新读取磁盘最新版 02_拆段大纲/第XX集_分集剧本.md（继承审片台最新改词）+ 跑 1 秒 validate_script.py
-   ├─ 只读：已锁定分集剧本 + director_skill/SKILL.md + storyboard_and_script_guide.md + beat_cards.md + project_style_and_rules.md + taste_storyboard.md + assets_and_progress.md + 上一集末段锚点
-   ├─ 铁律：台词（含【信息音频】）100% 忠实剧本；常规 5～6 段单棒顺写（≥7 段先抽前棒 --skeleton 顺接）；融入声画并行原子计时、反打背景绑定、物理隔离带、双人角力因果锁死、跨段防跳切、情绪分轨克制与画风解耦三级碰撞；每段外框强制保留防偷懒锚点 `**【本段节奏设计原因】**` 与 `【时长核算计算器】`
-   └─ 产：03_分镜成品/第XX集.md
+Step 3：多镜分镜提示词落地（storyboard_drafter，默认全集 1 棒顺写到底提速）
+   ├─ 只读：磁盘最新版 02_拆段大纲/第XX集_分集剧本.md + rules_and_guides/moyuwan_io_contract.md（锁死外壳）+ director_skill/SKILL.md + storyboard_and_script_guide.md + project_style_and_rules.md + taste_storyboard.md + assets_and_progress.md + 上一集末段锚点
+   ├─ 做：先读懂情感意图与表演设计 → 再写运镜与 17 条铁律（零模糊代词/零外貌描写/绝对坐标系/角力锁死/反打背景绑定/物理剥离/空间清算/发声分轨克制/音色去情绪化）；严格执行 008 按单镜内容双向定秒（1.0–1.8s 短动作特写、1.4–3.6s 阶梯台词、≤4.8s 极少长镜、净语速 ≤6.0 字/秒、【信息音频】独立成行）；原字复用项目 5 段画风前缀，外壳严格遵守 moyuwan_io_contract.md
+   ├─ 产：03_分镜成品/第XX集.md
+   └─ 硬闸门（1 秒本地三脚本，0 Error 才放行）：
+        python3 scripts/validate_moyuwan_contract.py 03_分镜成品/第XX集.md（下游墨鱼丸接口硬守门 · 换任何 Skill 必过）
+        ＋ python3 scripts/validate_storyboard.py 03_分镜成品/第XX集.md（大觉 3.0 双向定秒与导演质量哨兵）
+        ＋ python3 scripts/check_continuity.py --workspace <项目目录> [集号]
 
-Stage 2.5：分轨质检闸门
-   ├─ [manual + auto 必跑 · 1 秒本地代码硬闸门]：
-   │    python3 scripts/validate_storyboard.py <分镜文件>（含防偷懒锚点存在性硬校验）
-   │    ＋ python3 scripts/check_continuity.py --workspace <项目目录> [集号]（台词 1:1 / 跨集时钟 / 账本一致）
-   ├─ [manual 模式]：双脚本 0 Error 即直通进 Stage 3/4（跳过独立 AI 复审），落盘供用户在审片台「② 剧本分镜 / ③ 精审」验收与局部标改（直读 active_marks.json 并执行 L1/L2/L3 三级回查）
-   └─ [auto 模式]：保留完整 --skeleton 6 维只读体检与按需 storyboard_reviewer 轻手微修（严禁拆东墙补西墙，改词必先改剧本）
+═══════════════════════════════════════════════════════════
+【下游接口与交付层：资产图出卡 & 墨鱼丸同步（只读锁死保护区）】
+═══════════════════════════════════════════════════════════
 
-Stage 3：抽提收口 + 账本更新（纯本地 Python，0 模型消耗）
-   ├─ 确认双脚本 0 Error，清理临时分片
-   ├─ 运行：extract_dialogue_sheet.py 生成第XX集_台词审校单.md；extract_asset_brief.py 生成 _asset_brief_epXX.md
-   └─ 更新：context_and_assets/assets_and_progress.md 与 .json
-
-Stage 4：出卡工坊 & 推送审片台/墨鱼丸 & 换窗归档
-   ├─ 出卡（asset_card_artist，仅针对本集新增资产且执行专卡防串位）→ 落盘 04_资产与参考图/出卡结果.md → 跑 validate_asset_cards.py 0 Error
-   ├─ 入库墨鱼丸：manual 模式推荐在审片台一键「推入墨鱼丸候选轨（Staging）」免重启；auto/命令行模式走 sync_to_moyuwan.mjs --workspace <项目目录> 自动开关门同步
-   └─ 换窗归档：每完成 2～3 集全流程（或 1 个 5 集阶段）更新 .handoff/LATEST.md 换全新窗口接力防变笨
+Step 4：抽提收口 ＋ MJ/GPT 双轨出卡 ＋ 推入审片台与墨鱼丸
+   ├─ 抽提：extract_dialogue_sheet.py 生成台词审校单；extract_asset_brief.py 生成 _asset_brief_epXX.md；更新 assets_and_progress.md/.json
+   ├─ 出卡（asset_card_artist）：严格按 project_style_and_rules.md 第三节（全量一键直出 ＋ MG --profile j43anr6 双轨标准）输出 04_资产与参考图/出卡结果.md → validate_asset_cards.py 0 Error
+   ├─ 交付：sync_to_moyuwan.mjs --workspace <项目目录> 免重启推入墨鱼丸 Staging 候选轨 → 实跑 project_doctor.py 全绿 ✅
+   └─ ★ 人工关卡 ②（第 1 集）：导演在审片台/墨鱼丸看片定调；改稿走分镜单一入口（L1 调镜 / L2 改词自动 sync_storyboard_to_script.py 反向同步剧本 / L3 replaceSegments 多段重排）
 ```
 
 ---
 
-## 三、 子代理派活契约（极简回执 + 增效自证）
+## 三、 交付自检红线（全项目通用）
 
-所有子代理落盘完成后，向总控汇报仅限以下内容（禁止把长篇剧本或提示词全文吐回主会话）：
-1. 落盘文件路径；
-2. 规模统计：段数、预估/真实整数秒总时长（剧本阶段附正文总字数与纯台词字数）；
-3. **增效对比（Stage 1.5 / Stage 2.5 必填）**：只列动过的核心改动（`[第X段] 原版问题 → 精修后增益`），没动则写“达标直通，0 修改”；或新增资产清单（Stage 4）。
+凡执行过「新建项目 / 清空重置 / 绑定剧目 / 同步墨鱼丸 / 重启服务」，汇报前必实跑 `python3 scripts/project_doctor.py --workspace <项目目录>`，退出码 0 才允许汇报完成；需要导演拍板时后台挂起 `python3 scripts/wait_gate.py --workspace <项目目录>`。
 
 ---
 
-## 四、 模型档位分配策略
+## 四、 上游 Skill 热插拔切换守则（不损伤墨鱼丸铁律）
 
-- **总控（主窗口）**：当前主窗口模型（零原文污染，只做章节行号定位、派活调度、脚本双跑与最终复核）
-- **Stage 0（`arc_planner`）**：`inherit`（继承主窗口，确保 5 集边界锁死、情绪曲线轮换与跨集断头台精准）
-- **Stage 1（`script_writer`）**：`inherit`（继承主窗口，专注网感对话、无情脱水、安全转译与认知时空墙）
-- **Stage 1.5（`script_director`）**：`inherit`（继承主窗口，盲审真剧本真台词，磨尖金句与破防回弹）
-- **Stage 2（`storyboard_drafter`）**：`inherit`（继承主窗口，100% 忠实定稿剧本，专注六维表演与整数秒落地）
-- **Stage 2.5（轻装防呆）**：总控运行 `validate_storyboard.py` ＋ `--skeleton` 15 秒复核（仅大面积返工才按需拉起 `storyboard_reviewer` / `inherit`）
-- **Stage 3 质检/抽提 & 墨鱼丸同步**：本地 Python / Node 确定性脚本（0 模型消耗）
-- **Stage 4（`asset_card_artist`）**：`inherit`（继承主窗口，先读 `_asset_brief_epXX.md` 再按三刀切规范出卡）
-
----
-
-## 五、 交付自检红线（全项目通用 · 禁止让导演人工帮 AI 验收）
-
-凡执行过「新建项目 / 绑定或改绑墨鱼丸剧目 / 同步墨鱼丸 / 重启审片台或墨鱼丸 / 移动或改名项目目录」，总控汇报前必须实跑 `python3 scripts/project_doctor.py --workspace <项目目录>`：退出码 0（剧库存在 · 热同步绑定正确 · 身份证一致 · 热桥在线 · 审片台在线且已注册并能读到原著大纲）才允许汇报“已完成”；任一 ❌ 先自修重跑，修不了如实报告卡点，严禁笼统说完成。
-
----
-
-## 六、 v2.4.8 生产节奏定案（导演拍板 · 优先级高于上文 manual 模式中「剧本停顿等锁定」的旧描述）
-
-1. **只保留两个人工节点**：① 每 5 集拍板一次 Stage 0 单元大纲（审片台「📖 小说原著」拍板卡一键交棒）；② 导演在分镜 / 审片台里看片改稿。**单集剧本写完不停顿**，直接「剧本 → 分镜 → 双脚本质检 → 抽提账本 → 双轨资产卡 → 同步墨鱼丸 → project_doctor 全绿」一条龙交付；改稿按 L1/L2/L3 三级回查（小改直改分镜，大改先回剧本再重排受影响段）。
-2. **第 1 集定调**：每个新项目 / 新单元的第 1 集一条龙交付后，等导演审完定调，再开启后续集连续生产。
-3. **错峰流水线（第 2 集起）**：第 N 集 Stage 2 分镜与第 N+1 集 Stage 1 剧本同时进行（剧本只依赖上一集剧本《交接因果卡》）；第 N 集 Stage 4 出卡与第 N+1 集 Stage 2 分镜同时进行。每个环节仍由**单个子代理单棒顺写**，严禁把同一集分镜拆给多个子代理并行盲写。
-4. **大改跨集保护**：导演对已产出集做 L2/L3 大改时，必须复核「第 N-1 集末镜 ↔ 第 N 集首镜 ↔ 第 N+1 集首镜」三端接口，受影响的已写后续集剧本先修复再继续流水线。
-5. **品味自动沉淀**：导演每轮审片修改，总控提炼共性偏好追加进项目级 `taste_script.md` / `taste_storyboard.md`，后续集开写即生效。
-6. **上下文管理**：所有 Stage 子代理用完即弃，只靠磁盘文件（剧本 / 交接因果卡 / 账本 / 品味库 / `--skeleton`）接力；总控主窗口每完成 2～3 集或 1 个 5 集单元，更新 `.handoff/LATEST.md` 后换新窗口接力。
-7. **审片台一键交棒**：总控在需要导演拍板的节点后台挂起 `python3 scripts/wait_gate.py --workspace <项目目录>`，导演在审片台点按钮即由当前总控对话直接接力（总控不在线时自动兜底新开 AI 对话）。
+1. **允许自由替换/迭代的上游文件**：`script_adaptation_guide.md`（小说→剧本）、`segment_splitter_v63.md`（剧本拆段）、`director_skill/SKILL.md` 与 `storyboard_and_script_guide.md`（分镜导演方法论）。
+2. **严禁被上游切换波及的锁死保护区**：`rules_and_guides/moyuwan_io_contract.md`、`rules_and_guides/project_style_and_rules.md`、`scripts/validate_moyuwan_contract.py`、`scripts/validate_asset_cards.py`、`sync_to_moyuwan.mjs`、`tools/moyuwan_adapter.mjs`。
+3. **切换验证底线**：无论上游更换为哪套新分镜 Skill，落盘后必须先实跑 `python3 scripts/validate_moyuwan_contract.py 03_分镜成品/第XX集.md --assets 04_资产与参考图/出卡结果.md`（0 Error），确保下游墨鱼丸接入端口零损伤。

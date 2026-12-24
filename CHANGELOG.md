@@ -1,5 +1,23 @@
 # 版本更新记录（CHANGELOG）
 
+## v2.4.12（2026-12-25）— 审片台轻量讨论区 + 一键体检 + 5.3/5.4 双模型快/慢车道分流
+- **右侧轻量讨论区（[director_chat_panel.js](tools/review_ui/director_chat_panel.js) / [director_chat_panel.css](tools/review_ui/director_chat_panel.css) / [review_server.mjs](tools/review_server.mjs)）**：默认进入「💬 讨论」模式（防语音说即发误触改稿），直连智谱 API（`glm-5.3` 流式秒回 + `glm-5.3-flash/5.4` 兜底），自动注入上一集回顾、本集大纲、本段分镜/时长/语速/特效与面板焦点，并内置防串戏大纲匹配与禁画外字幕/花字/BGM 红线；拍板落盘后自动插「已落盘」分割线防旧上下文污染。
+- **🔍 一键体检（查卡顿/逻辑/转场）**：讨论区顶部新增一键检测按钮，结合上下文排查剧情断层、单镜动作过密卡顿风险与转场穿帮，严守不篡改原故事逻辑与不强行挑刺原则。
+- **本轮待办单 + ⚡ 秒改/删镜快车道（`glm-5.4`）**：整理修改单支持单条 `✕` 叉掉、点坐标跳镜复核、快/慢车道标签一键互切与硬规则双层兜底；单镜/相邻 2 镜微调及单镜无台词删镜走 `glm-5.4` 快车道（只看目标镜 + 上下各 1 镜，5 秒出原生原/新版对比弹窗并自动修顺相邻镜连戏）；拆镜/插镜/插删段/带台词删镜/新资产自动走 CLI 并精准透传 `shotIntent` 与 `episodeAction`。
+
+## v3.0.0（2026-12-24）— 新三段式全栈替代升级（上游剧作 ＋ V6.3 拆段计时 ＋ 下游电影导演内核 ＋ 双向定秒）
+- **上游① 全面替换（[script_adaptation_guide.md](rules_and_guides/script_adaptation_guide.md)）**：彻底废除旧版“机械每 2 章 = 1 集”与“死卡 4–7 段 / 120–185 秒”；全量替换为新《剧本》弹性章节锁死契约（第 1 集 1–5 章、第 2 集起按剧情精彩度与情绪闭环弹性切 1–3 章或半章 ＋ 水章折叠）、黄金前 10 秒事件压缩与顺向空间并置、断头台三式、无情脱水 6 法则、角色认知时空墙、独白戏剧博弈外化、对话 5 铁律、动作三元因果链、3D 大片五维视觉细节与 1500–5000 字正文空间。
+- **上游② 独立新增（[segment_splitter_v63.md](rules_and_guides/segment_splitter_v63.md)）**：全量引入 V6.3 事件状态机纯拆分计时规范（冷启动重算、冻结原文零改写、台词语义归属优先/后向收束与前向触发分离、事件与情绪沉降尾、发声/界面启动不分离、问答完整表演链、多人运动独立渲染、屏幕乱码剥离测试与知情隔离、反向重装箱），主力区间升级适配即梦 2.5 为 `17～30 秒`。
+- **下游全面替换（[director_skill/SKILL.md](director_skill/SKILL.md) / [storyboard_and_script_guide.md](rules_and_guides/storyboard_and_script_guide.md)）**：全量替换写入新《视频提示词》30 年电影导演内核（第一核心能力表演设计 > 第二核心能力镜头语言、完整 17 条铁律、电影叙事 5 大增强手法、格斗编排、运镜提示词库、音色去情绪化 8 规则），并与 `008` 按单镜内容双向定秒、`【信息音频】` 独立成行、墨鱼丸外框 6 行及项目激活画风包 5 段前缀深度融合。
+- **总控与脚本对齐（[multi_agent_workflow.md](rules_and_guides/multi_agent_workflow.md) / [validate_script.py](scripts/validate_script.py)）**：架构升级为 4 大步全栈闭环，`validate_script.py` 解除旧 `4–7 段 / 250–720 字` 过时上限；100% 保留原有 **MJ `--profile j43anr6` / GPT 双轨出卡标准**与墨鱼丸热同步交付层。
+
+## v2.5.1（2026-12-24）
+- **融合 008 三段式升级版核心规范（[director_skill/SKILL.md](director_skill/SKILL.md) / [multi_agent_workflow.md](rules_and_guides/multi_agent_workflow.md) / [validate_storyboard.py](scripts/validate_storyboard.py)）**：
+  - **按单镜内容双向定秒铁律 & 双向哨兵**：在原有防太快吞字（`>6.0字/秒`）基础上，新增防太慢注水发呆校验（无对白特写/瞬间动作 `1.0–1.8s` 超 `2.2s` 报警，1–5 字短句超 `2.4s`、6–11 字超 `3.2s`、12–16 字超 `3.8s` 报警，含慢语速/停顿词 `+0.6s` 与大场面奇观合理豁免），经 `004`/`007`/`008` 三稿回归验证 0 误杀、精准抓注水；
+  - **适配即梦 2.5 30 秒上限**：单段弹性主力放宽至 `17–30 秒`，不再硬压 25 秒；
+  - **三大 AI 防翻车硬规写入母库**：镜头正文零模糊代词、零外貌服装描写（全交参考图控）、固定音色去情绪化，以及 `【信息音频】` 必须独立成行防被配音念出；
+  - **旧版完整备份**：升级前旧版规则与脚本已完整备份至 `/Users/zhishu/Downloads/大觉工作流/backups/duanji-momo_v2.5_pre008_2026-12-24/`，随时可无损回滚。
+
 ## v2.4.9（2026-12-23）
 - **▶ 审片式快播（[quick_screening.js](tools/review_ui/quick_screening.js)）**：AI 改完的剧本重写 / 插新段 / 多镜联动 / 单镜微调，一键变成可听可看的动态预演——逐拍字幕卡（段落·人物·动作·台词）＋多角色 edge-tts 配音＋按剧本段时长收紧动作拍＋可点跳节拍时间轴＋倍速＋A/B 方案一键切换；看完直接「✅ 用这版」拍板或「↩ 退回」。大改方案首次打开自动进入快播；「② 剧本分镜」新增「▶ 快播本集」整集预演。
 - **墨鱼丸换装别名吞并修复（[repair_moyuwan_variants.py](scripts/repair_moyuwan_variants.py)）**：换装先出场时常服角色被吞成别名的问题，可体检并一键拆分迁移 refs、灌入出卡提示词；project_doctor 新增 ⑥ 本地分镜与墨鱼丸逐段一致校验。

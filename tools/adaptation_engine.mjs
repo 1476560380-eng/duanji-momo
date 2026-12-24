@@ -149,7 +149,7 @@ function listNovelSourceFiles() {
     !f.startsWith(".") &&
     !f.startsWith("_") &&
     !/^(readme|changelog|license|claude|agents)\./i.test(f) &&
-    !/原著情报卡|审片|复盘|大纲|分镜|提示词/.test(f);
+    !/原著情报卡|宏观图谱|全书图谱|审片|复盘|大纲|分镜|提示词/.test(f);
 
   const inSubdir = fs.existsSync(novelDir)
     ? fs

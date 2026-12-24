@@ -22,7 +22,6 @@ DESC_RE = re.compile(r"^中文简述：(.+)$", re.MULTILINE)
 PROMPT_RE = re.compile(r"```(?:text)?\s*\r?\n([\s\S]*?)\r?\n```")
 
 SCENE_REQUIRED_PHRASES = (
-    "dramatic chiaroscuro",
     "volumetric god rays",
     "wide-angle perspective",
     "deep 3d space",
@@ -179,13 +178,106 @@ def validate_cards(cards_path: Path, whitelist_path: Path | None = None) -> int:
             print(f"❌ [{label}] 缺少 `中文简述：` 行")
             errors += 1
 
-        pm = PROMPT_RE.search(blk)
-        if not pm or not pm.group(1).strip():
+        named_blocks: list[tuple[str, str]] = []
+        last_end = 0
+        for m in PROMPT_RE.finditer(blk):
+            body = m.group(1).strip()
+            between = blk[last_end : m.start()]
+            headings = re.findall(r"^####\s*([^\n]+)$", between, flags=re.MULTILINE)
+            heading = headings[-1].strip() if headings else ""
+            last_end = m.end()
+            if body:
+                named_blocks.append((heading, body))
+
+        code_blocks = [b for _, b in named_blocks]
+        if not code_blocks:
             print(f"❌ [{label}] 缺少 ```text 代码块或提示词为空")
             errors += 1
             continue
 
-        prompt = pm.group(1).strip()
+        is_mj = bool(
+            re.search(r"^(?:[-*]\s*)?(?:生成模式|生成引擎)\s*[：:]\s*(?:MJ|MG)\b", blk, re.MULTILINE | re.IGNORECASE)
+            or re.search(r"^####\s*①\s*(?:MJ|MG)\b", blk, re.MULTILINE | re.IGNORECASE)
+        )
+        direct_prompt = ""
+        seed_prompt = ""
+        turnaround_prompt = ""
+        if is_mj:
+            for heading, body in named_blocks:
+                if re.search(r"完整|一键|直出|常规|默认|GPT", heading, re.IGNORECASE):
+                    if not direct_prompt:
+                        direct_prompt = body
+                elif re.search(r"①|Seed|抽卡|(?:MJ|MG)\s*(?:Prompt|提示词)", heading, re.IGNORECASE):
+                    if not seed_prompt:
+                        seed_prompt = body
+                elif re.search(r"②|Reference|Turnaround|三转|精修|Final", heading, re.IGNORECASE):
+                    if not turnaround_prompt:
+                        turnaround_prompt = body
+            if len(named_blocks) >= 3:
+                if not direct_prompt:
+                    direct_prompt = named_blocks[0][1]
+                if not seed_prompt:
+                    seed_prompt = named_blocks[1][1]
+                if not turnaround_prompt:
+                    turnaround_prompt = named_blocks[2][1]
+            elif len(named_blocks) == 2:
+                if not seed_prompt and not turnaround_prompt:
+                    if re.search(r"--profile\b", named_blocks[0][1], re.IGNORECASE):
+                        seed_prompt = named_blocks[0][1]
+                        if re.search(r"Use the attached", named_blocks[1][1], re.IGNORECASE):
+                            turnaround_prompt = named_blocks[1][1]
+                        else:
+                            direct_prompt = named_blocks[1][1]
+                    elif re.search(r"--profile\b", named_blocks[1][1], re.IGNORECASE):
+                        direct_prompt = named_blocks[0][1]
+                        seed_prompt = named_blocks[1][1]
+                    else:
+                        seed_prompt = named_blocks[0][1]
+                        turnaround_prompt = named_blocks[1][1]
+            elif len(named_blocks) == 1:
+                if re.search(r"--profile\b", named_blocks[0][1], re.IGNORECASE):
+                    seed_prompt = named_blocks[0][1]
+                else:
+                    direct_prompt = named_blocks[0][1]
+
+            if seed_prompt:
+                # Validate ① MG Seed Prompt
+                if not re.search(r"(?:^|\s)--ar\s+\d+:\d+\b", seed_prompt, re.IGNORECASE):
+                    print(f"❌ [{label}] ① MG Seed Prompt 缺少 `--ar` 画幅参数")
+                    errors += 1
+                if not re.search(r"(?:^|\s)--(?:p|profile)\s+\S+", seed_prompt, re.IGNORECASE):
+                    print(f"⚠️ [{label}] ① MG Seed Prompt 建议包含 `--profile` 画风码")
+                    warnings += 1
+                if re.search(r"(?:^|\s)--(?:v|version)\b", seed_prompt, re.IGNORECASE):
+                    print(f"⚠️ [{label}] ① MG Seed Prompt 建议不要写死 `--v` 版本后缀")
+                    warnings += 1
+                if code.startswith("C"):
+                    if "--ar 3:4" not in seed_prompt:
+                        print(f"⚠️ [{label}] 角色 ① MG Seed Prompt 固定标准为 `--ar 3:4` 单视图角色设定（三视图放在 GPT 一键直出 / ② Reference-to-Turnaround）")
+                        warnings += 1
+                    if "character design sheet" in seed_prompt.lower() or "three-view turnaround" in seed_prompt.lower():
+                        print(f"⚠️ [{label}] 角色 ① MG Seed Prompt 应为单视图，不应写成三视图（三视图放在 GPT 一键直出 / ② Reference-to-Turnaround）")
+                        warnings += 1
+                    is_live_action_card = bool(
+                        re.search(r"真人质感|真人写实|韩剧高定|live-action\s+(?:film|drama)|k-drama\s+cinema", direct_prompt or turnaround_prompt or "", re.IGNORECASE)
+                    )
+                    if not is_live_action_card:
+                        if not re.search(r"\bdigital\s+painting\b.*\bconcept\s+illustration\b|\bcharacter\s+concept\s+illustration\b", seed_prompt, re.IGNORECASE):
+                            print(f"⚠️ [{label}] 非真人画风角色 ① MG Seed Prompt 缺少 `digital painting character concept illustration` 防仿真人锚点，现代日常服极易飘成真人写真")
+                            warnings += 1
+                        if not re.search(r"--no\s+[^\n]*\bphoto(?:graphy)?\b", seed_prompt, re.IGNORECASE):
+                            print(f"⚠️ [{label}] 非真人画风角色 ① MG Seed Prompt 缺少 `--no photo, photography` 防仿真人后缀")
+                            warnings += 1
+                        if re.search(r"\b(?:film realism|photorealistic|photoreal|ue5 path tracing)\b", seed_prompt, re.IGNORECASE):
+                            print(f"⚠️ [{label}] 非真人画风角色 ① MG Seed Prompt 严禁夹带 `film realism / photorealistic / UE5` 等写实词，仅保留 `digital painting character concept illustration` + `--no photo, photography` + `--profile`")
+                            warnings += 1
+            if direct_prompt and re.search(r"^Use the attached\s+(?:MG|MJ)\b", direct_prompt, re.IGNORECASE):
+                print(f"⚠️ [{label}] 完整一键直出提示词不应依赖附件参考图（请移除开头的 `Use the attached ...`）")
+                warnings += 1
+            prompt = direct_prompt or turnaround_prompt or seed_prompt
+        else:
+            prompt = code_blocks[0]
+
         pos, _neg = split_positive_and_negative(prompt)
         pos_lower = pos.lower()
         zh_mode = is_chinese_prompt(prompt)
@@ -244,10 +336,16 @@ def validate_cards(cards_path: Path, whitelist_path: Path | None = None) -> int:
                         print(f"⚠️ [{label}] 纯中文角色卡建议包含三视图关键词 `{kw}`")
                         warnings += 1
             else:
-                for kw in ("four-panel", "front view", "back view"):
-                    if kw not in pos_lower:
-                        print(f"⚠️ [{label}] 角色卡建议包含四视图关键词 `{kw}`")
-                        warnings += 1
+                has_sheet = any(k in pos_lower for k in ("four-panel", "character design sheet", "three-view turnaround"))
+                has_views = ("front view" in pos_lower and "back view" in pos_lower) or (
+                    "front" in pos_lower and "side" in pos_lower and "back" in pos_lower
+                )
+                if not has_sheet:
+                    print(f"⚠️ [{label}] 角色卡建议包含设定图版式词 `character design sheet` / `three-view turnaround` / `four-panel`")
+                    warnings += 1
+                if not has_views:
+                    print(f"⚠️ [{label}] 角色卡建议包含正/侧/背三视图关键词 `(front, side, back)`")
+                    warnings += 1
             cleaned_pos = strip_no_clauses(pos_lower)
             for pat, desc in CHAR_FORBIDDEN_VFX:
                 if re.search(pat, cleaned_pos):
@@ -257,6 +355,13 @@ def validate_cards(cards_path: Path, whitelist_path: Path | None = None) -> int:
                 if re.search(pat, cleaned_pos):
                     print(f"❌ [{label}] 角色基准卡严禁自带特效，检测到 `{desc}`（请移至分镜锚定特效）")
                     errors += 1
+            if not zh_mode:
+                if re.search(r"\b(?:film realism|natural skin texture|realistic skin texture|refined skin texture|rugged skin texture)\b", pos_lower):
+                    print(f"⚠️ [{label}] 角色三视图包含真人实拍触发词（`film realism` / `skin texture`），画境/GPT 直出极易变真人照")
+                    warnings += 1
+                if "office worker" in pos_lower and "clean studio lighting" in pos_lower and "not a real photo" not in pos_lower:
+                    print(f"⚠️ [{label}] 现代职场服角色三视图含 `office worker` + `Clean studio lighting`，未加防真人媒介锚易变男装电商模特照")
+                    warnings += 1
 
         elif code.startswith("P"):
             pass

@@ -1051,17 +1051,53 @@ function buildWorkspaceContextMap(wsCur, docName = "") {
   }
 
   let novelFile = "";
+  let macroMapFile = "";
   const novelDir = path.join(root, "01_原著小说");
+  const isExcludeNovel = (f) => /原著情报卡|宏观图谱|全书图谱|审片|复盘|大纲|分镜|提示词/.test(f) || /^(readme|changelog|license)\./i.test(f);
   if (fs.existsSync(novelDir)) {
-    const hit = fs.readdirSync(novelDir).find((f) => /\.(txt|md)$/i.test(f) && !f.startsWith("_"));
-    if (hit) novelFile = path.join(novelDir, hit);
+    const entries = fs.readdirSync(novelDir);
+    const mapHit = entries.find((f) => /全书宏观图谱\.md$|宏观图谱.*\.md$|全书图谱.*\.md$/i.test(f));
+    if (mapHit) macroMapFile = path.join(novelDir, mapHit);
+    const novelCands = entries
+      .filter((f) => /\.(txt|md)$/i.test(f) && !f.startsWith("_") && !f.startsWith(".") && !isExcludeNovel(f))
+      .map((f) => {
+        const full = path.join(novelDir, f);
+        let size = 0;
+        try {
+          const st = fs.statSync(full);
+          if (!st.isFile()) return null;
+          size = st.size;
+        } catch {
+          return null;
+        }
+        return { full, isTxt: /\.txt$/i.test(f), size };
+      })
+      .filter(Boolean)
+      .sort((a, b) => Number(b.isTxt) - Number(a.isTxt) || b.size - a.size);
+    if (novelCands.length) novelFile = novelCands[0].full;
   }
   if (!novelFile && fs.existsSync(root)) {
-    const hit = fs.readdirSync(root).find((f) => /\.txt$/i.test(f) && !f.startsWith("_") && fs.statSync(path.join(root, f)).size > 20000);
+    const hit = fs.readdirSync(root).find((f) => /\.txt$/i.test(f) && !f.startsWith("_") && !isExcludeNovel(f) && fs.statSync(path.join(root, f)).size > 20000);
     if (hit) novelFile = path.join(root, hit);
   }
 
-  return { storyboardFile, scriptFile, assetsFile, ledgerFiles: ledgerFiles.slice(0, 4), novelFile };
+  return { storyboardFile, scriptFile, assetsFile, ledgerFiles: ledgerFiles.slice(0, 4), novelFile, macroMapFile };
+}
+
+function detectMacroCreativeIntent(anns = []) {
+  const joined = (anns || [])
+    .map((a) => `${a?.note || ""} ${a?.targetLabel || ""} ${a?.episodeAction || ""}`)
+    .join("\n");
+  const isMacroCreative =
+    (anns || []).some((a) => a?.scopeMode === "episode" || a?.episodeAction === "insert_segment") ||
+    /整篇|整本|全书|整个小说|全剧|全局|开场|开头|楔子|人物小传|小传|人物揭示|人物底色|更好.{0,4}节奏|找.{0,6}节奏|有意思的点|换个角度|换个思路|跳出.{0,6}几集|前几集|这几集|三四集|3[～~-]?4集|宏观/.test(
+      joined
+    );
+  const isRejectingPriorDraft =
+    /还是不行|不行|重来|推翻|扣着外面|困在|不对|太碎|别照搬|不要刚才|换一版|彻底重写|不是我要的/.test(joined);
+  const wantsLessNarration =
+    /口述|阐述|旁白|解释|说明书|留白|让观众.{0,4}思考|不要每.{0,4}说|少说话|画外音/.test(joined);
+  return { isMacroCreative, isRejectingPriorDraft, wantsLessNarration };
 }
 
 function isAnnotationPendingForAi(a) {
@@ -1209,8 +1245,18 @@ function buildEmbeddedReviewSlices({ targetVideos, anns, ctxMap }) {
     }
     for (const s of shots) {
       const act = String(s.action || "").replace(/\s+/g, " ").trim();
+      const vfx = String(s.vfx || "无特效与碰撞").replace(/\s+/g, " ").trim();
+      const react = String(s.reaction || "").replace(/\s+/g, " ").trim();
+      const env = String(s.env || "").replace(/\s+/g, " ").trim();
+      const sfx = String(s.sfx || "").replace(/\s+/g, " ").trim();
       const dlg = s.dialogue && s.dialogue !== "无对白" ? String(s.dialogue).replace(/\s+/g, " ").trim() : "无对白";
-      out.push(`- **镜${s.shotNo}（${s.duration}s）**｜运镜：${s.camera || "未标"}｜动作：${act}｜台词：${dlg}`);
+      const extraParts = [
+        `特效：${vfx}`,
+        react && react !== "无" ? `反馈：${react}` : "",
+        env && env !== "无" ? `环境：${env}` : "",
+        sfx ? `音效：${sfx}` : "",
+      ].filter(Boolean);
+      out.push(`- **镜${s.shotNo}（${s.duration}s）**｜运镜：${s.camera || "未标"}｜动作：${act}｜${extraParts.join("｜")}｜台词：${dlg}`);
     }
     out.push("");
   }
@@ -1293,11 +1339,14 @@ function buildEmbeddedReviewSlices({ targetVideos, anns, ctxMap }) {
     } catch {}
   }
 
-  // 3.5 Novel Studio world rules, open foreshadowing & director ⭐ must-keep marks (anti-lore-drift!)
+  // 3.5 Novel Studio full-book macro map, world rules, open foreshadowing & director ⭐ must-keep marks
   try {
     const epM = String(ctxMap.scriptFile || ctxMap.storyboardFile || "").match(/第\s*0*(\d+)\s*集/);
     const epNum = epM ? Number(epM[1]) : 0;
-    const novelLines = buildNovelReviewSliceBlock(epNum);
+    const intent = detectMacroCreativeIntent(anns);
+    const novelLines = buildNovelReviewSliceBlock(epNum, {
+      macroMode: Boolean(intent.isMacroCreative || intent.isRejectingPriorDraft),
+    });
     if (novelLines.length) out.push(...novelLines);
   } catch {}
 
@@ -1347,29 +1396,40 @@ function buildReviewPackMarkdown({ drama, docName, draft, roundNo, targetAnnIds 
   const statusUrl = `http://${HOST}:${PORT}/api/ai-status/${encodeURIComponent(drama.id)}?ws=${wsParamEnc}`;
   const pushbackUrl = `http://${HOST}:${PORT}/api/ai-response/${encodeURIComponent(drama.id)}?ws=${wsParamEnc}`;
   const ctxMap = buildWorkspaceContextMap(wsCur, docName);
+  const creativeIntent = detectMacroCreativeIntent(anns);
+  const locatePyPath = path.join(TOOL_ROOT, "scripts", "locate_chapters.py");
 
   const lines = [];
   lines.push(`# 导演对标审片包 · ${drama.name}（${docName || "全剧"} · 第 ${roundNo} 轮）`);
   lines.push("");
   lines.push(`> 生成时间：${new Date().toLocaleString("zh-CN", { hour12: false })}`);
   lines.push(`> 当前工作区：**${wsCur.name || wsCur.id}** (\`${wsCur.root}\`)`);
-  lines.push(`> **AI 强制执行协议（5件套溯源 + 多镜联动回写 + 审片台可视化验收）**：`);
-  lines.push(`> 1. **先读上下文防改偏原著**：按下方「〇、工作区 5 件套路径地图」核对本集分镜、剧本大纲、资产表与品味库；涉及动机/剧情改写（L2/L3）必须用 \`locate_chapters.py\` 抽读原著对应 1~2 章核对，绝不破坏前后集伏笔；`);
-  lines.push(`> 2. **读图与看片核验**：如有附带的现片视频 / 参考图 / Depth 深度图 / 三色涂鸦图，先用 \`read_file\` 核验真实细节（图例：🔴红笔=问题要改｜🟡黄箭头=运镜与动作方向｜🟢绿框=保留别动）；`);
-  lines.push(`> 3. **严守保护锁与不直接改原稿**：先回写方案等导演拍板；参考图带 \`🛡️防穿帮\` 严禁换脸/换衣/换景，带 \`🔗查前后镜\` 必须顺带核对前后镜过渡；`);
-  lines.push(`> 4. **带 \`?ws=\` 实时回写审片台**：进度推送 \`POST ${statusUrl}\`；方案回写 \`POST ${pushbackUrl}\`（**多镜联动如 镜1+镜2+镜3 必须填完整 \`multiShotChanges\` 数组**，需动剧本填 \`scriptPatch\`）；`);
-  lines.push(`> 5. 导演拍板确认后自动落盘；标有 \`★ 沉淀品味库\` 与 \`👍 黄金正例\` 的条目同步沉淀至品味库。`);
+  lines.push(`> **AI 强制执行协议（全书视野选材 + 5件套溯源 + 多镜联动回写 + 审片台可视化验收）**：`);
+  lines.push(`> 1. **先立全书视野，严禁被当前 1～4 集困死**：按下方「〇、工作区上下文路径地图」先看全书宏观图谱与本集 5 件套；**凡涉及开场设计、人物小传/人物揭示、长线节奏重构、核心母题，或导演指出“别只看眼前几集”时，必须从整本小说制高点选材**——用 \`locate_chapters.py --search / --toc / --extract\` 跨全书抽读中后期关键章原文，把整本书真正迷人的反差与人物魂魄化用进来（绝不限于前 1～4 集，也绝不把前几集设定当说明书提前念完）；`);
+  lines.push(`> 2. **视觉留白与反说明书旁白（让观众去思考）**：严禁“每个场面都配旁白/口述把画面演什么直白阐述一遍”！旁白只用来做反差刺点、情绪留钩或悬念发问，必须留足无对白纯视听呼吸与未说破的暗味，让观众自己观察、好奇和思考；`);
+  lines.push(`> 3. **读图与看片核验**：如有附带的现片视频 / 参考图 / Depth 深度图 / 三色涂鸦图，先用 \`read_file\` 核验真实细节（图例：🔴红笔=问题要改｜🟡黄箭头=运镜与动作方向｜🟢绿框=保留别动）；`);
+  lines.push(`> 4. **严守保护锁与不直接改原稿**：先回写方案等导演拍板；参考图带 \`🛡️防穿帮\` 严禁换脸/换衣/换景，带 \`🔗查前后镜\` 必须顺带核对前后镜过渡；`);
+  lines.push(`> 5. **带 \`?ws=\` 实时回写审片台**：进度推送 \`POST ${statusUrl}\`；方案回写 \`POST ${pushbackUrl}\`（**多镜联动如 镜1+镜2+镜3 必须填完整 \`multiShotChanges\` 数组**，需动剧本填 \`scriptPatch\`）；`);
+  lines.push(`> 6. 导演拍板确认后自动落盘；标有 \`★ 沉淀品味库\` 与 \`👍 黄金正例\` 的条目同步沉淀至品味库。`);
   lines.push("");
 
-  lines.push(`## 〇、 工作区 5 件套上下文路径地图（防失忆 / 防改偏原著）`);
+  lines.push(`## 〇、 工作区全书视野与 5 件套上下文路径地图（破除局部盲区 / 防改偏原著）`);
   lines.push(`- **① 本集分镜稿**：${ctxMap.storyboardFile ? `\`${ctxMap.storyboardFile}\`` : "（未找到同名分镜文件，请核查 03_分镜成品/）"}`);
   lines.push(`- **② 本集剧本 / 拆段大纲**：${ctxMap.scriptFile ? `\`${ctxMap.scriptFile}\`` : "（未找到同集号剧本，若需改剧情请查 02_拆段大纲/）"}`);
   lines.push(`- **③ 资产与进度总表**：${ctxMap.assetsFile ? `\`${ctxMap.assetsFile}\`` : "（未找到资产总表）"}`);
   lines.push(`- **④ 改编账本 / 交接卡 / 品味库**：${ctxMap.ledgerFiles.length ? ctxMap.ledgerFiles.map((p) => `\`${p}\``).join("、") : "（无）"}`);
   lines.push(
-    `- **⑤ 原著小说按章抽读（L2/L3 动机改写必查，绝不整本硬塞）**：${
+    `- **⑤-A 全书宏观图谱（整本小说大脉络、人物完整弧光与高光索引，做开场/人物小传/节奏必读）**：${
+      ctxMap.macroMapFile ? `\`${ctxMap.macroMapFile}\`` : "（尚未建 01_原著小说/全书宏观图谱.md，请先用下方 --toc / --search 跨全书摸底）"
+    }`
+  );
+  lines.push(
+    `- **⑤-B 原著小说跨全书检索与定向抽读（支持全书 500+ 章任意抽查，严禁只看前 1～5 章！）**：${
       ctxMap.novelFile
-        ? `\`${ctxMap.novelFile}\` → 抽章命令：\`python3 "${path.join(TOOL_ROOT, "scripts", "locate_chapters.py")}" --workspace "${wsCur.root}" --range 1 5\``
+        ? `\`${ctxMap.novelFile}\`\n` +
+          `  - 跨全书关键词检索（按人物/母题/伏笔均匀覆盖全书）：\`python3 "${locatePyPath}" --workspace "${wsCur.root}" --search "角色名|核心词"\`\n` +
+          `  - 全书章节总目录鸟瞰：\`python3 "${locatePyPath}" --workspace "${wsCur.root}" --toc\`\n` +
+          `  - 定向抽读任意章节原文（含中后期高光章）：\`python3 "${locatePyPath}" --workspace "${wsCur.root}" --extract 257\``
         : "（未检测到原著 .txt）"
     }`
   );
@@ -1379,10 +1439,22 @@ function buildReviewPackMarkdown({ drama, docName, draft, roundNo, targetAnnIds 
     (a) => a.aiResponse && (a.aiResponse.status === "approved" || a.aiResponse.status === "rejected")
   );
   if (priorHistory.length) {
-    lines.push(`## 〇·续、 本集前序轮次拍板与退回记录（防左右互搏，共 ${priorHistory.length} 条）`);
-    priorHistory.slice(-10).forEach((a, i) => {
+    const canOverridePrior = Boolean(creativeIntent.isRejectingPriorDraft || creativeIntent.isMacroCreative);
+    const activeVideoIds = new Set(anns.map((a) => String(a.videoId || "")).filter(Boolean));
+    lines.push(
+      canOverridePrior
+        ? `## 〇·续、 本集前序轮次历史记录（⚠️ 本轮导演已提出新方向/重构要求，以下旧版仅作反面参考，允许并鼓励彻底跳出旧框架重构，严禁把多轮旧要求硬叠进同一段！）`
+        : `## 〇·续、 本集前序轮次参考记录（同段迭代可推翻旧版，严禁叠补丁；其他未改动段保持连戏，共 ${priorHistory.length} 条）`
+    );
+    priorHistory.slice(-6).forEach((a, i) => {
       const v = segById.get(a.videoId);
-      const stLbl = a.aiResponse.status === "approved" ? "✅已拍板勿推翻" : "✏️导演退回纠偏";
+      const isSameSegOrFree = !a.videoId || activeVideoIds.has(String(a.videoId || "")) || a.freeDirect;
+      const stLbl =
+        a.aiResponse.status === "approved"
+          ? canOverridePrior || isSameSegOrFree
+            ? "📜同段/前序历史（本轮可完全推翻，勿叠补丁）"
+            : "✅其他段已落盘（保持连戏）"
+          : "✏️导演退回纠偏（避坑）";
       const shiftHint = a.originShotNo && a.shotNo && Number(a.originShotNo) !== Number(a.shotNo) ? `（原镜${a.originShotNo}因拆镜顺延为现镜${a.shotNo}）` : "";
       lines.push(
         `${i + 1}. **[${stLbl}] ${a.targetLabel || `${v ? v.title : a.videoId}${a.shotNo ? ` · 镜${a.shotNo}` : ""}`}${shiftHint}**：原意见「${(a.note || "").slice(0, 60)}」${a.aiResponse.rejectNote ? ` → 退回原因：「${a.aiResponse.rejectNote}」` : ""}`
@@ -1521,6 +1593,11 @@ function buildReviewPackMarkdown({ drama, docName, draft, roundNo, targetAnnIds 
         lines.push(
           `     - 自主裁决要求：① 自己判断应采用「单镜微调 / \`shotOps\` 段内前插·后插·删·拆 / \`insertSegment\` 插独立新段（若两条路都成立请主动给 \`variants\` 双版 PK）」；② **自动前瞻后顾检查紧邻前后镜、相邻段首尾与后文伏笔**（无需导演提醒，如需顺接请一并给出衔接修改，无需动则明说其余未动）；③ 必须填完整 \`autoJudgment\` 判断书置顶汇报！`
         );
+        if (creativeIntent.isMacroCreative || creativeIntent.isRejectingPriorDraft || creativeIntent.wantsLessNarration) {
+          lines.push(
+            `     - 🌐 **全书上帝视角与破锚指令（最高优先级）**：本轮导演明确在要求跳出前几集/做宏观构思/人物小传/留白节奏——**① 立即跳出上一版旧稿与当前 1～4 集的局部思维**，先读上方「🌍 全书宏观视野与长线节奏总图谱」并用 \`locate_chapters.py --search / --extract\` 跨全书抽读中后期最迷人的母题与人物真底色，站在整本小说高度选材；**② 反说明书留白铁律**：严禁每个场面都配旁白把画面演什么直白解释一遍，旁白必须极度克制且有刺点/反差，留足无对白视听呼吸，让观众自己去好奇与思考！`
+          );
+        }
       } else if (a.scopeMode === "episode") {
         const epAct = a.episodeAction || "review_all";
         if (epAct === "insert_segment") {
@@ -2423,13 +2500,18 @@ const server = http.createServer((req, res) => {
           }
         }
       } else if (!oldQuote && newQuote) {
-        scriptNote = "分镜已新增台词（原镜无对白，剧本未自动插入）";
+        scriptNote = "分镜已新增台词，已触发后台反向同步剧本与台词单";
       }
+
+      const reverseSync = storyboardUpdated
+        ? await syncStoryboardBackToScript(getWs(), path.join(getWs().storyboardDir, path.basename(docName)), segNum)
+        : null;
 
       sendJson(res, 200, {
         ok: true,
         storyboardUpdated,
-        scriptUpdated,
+        scriptUpdated: scriptUpdated || Boolean(reverseSync?.scriptSynced),
+        dialogueSheetRefreshed: Boolean(reverseSync?.dialogueSheetRefreshed),
         scriptNote,
         dialogue: cleanNew,
       });
@@ -2541,18 +2623,71 @@ const server = http.createServer((req, res) => {
       const sumSec = Number(segs.reduce((a, x) => a + (Number(x[1]) || 0), 0).toFixed(1));
       const sumStr = String(sumSec).replace(/\.0$/, "");
       return fullText.replace(
-        /^(#\s+[^\n（(]+[（(]全集\s*)\d+(\s*段\s*·\s*)\d+(\s*镜\s*·\s*)\d+(?:\.\d+)?(\s*秒[）)])/m,
+        /^(#\s+[^\n（(|｜]+[（(|｜]\s*全集\s*)\d+(\s*段\s*·\s*)\d+(\s*镜\s*·\s*)\d+(?:\.\d+)?(\s*秒[）)]?)/m,
         `$1${segCount}$2${allShots.length}$3${sumStr}$4`
       );
     };
+
+    const runLocalPythonTool = (scriptName, args = [], timeoutMs = 8000) =>
+      new Promise((resolve) => {
+        const scriptPath = path.join(REPO_ROOT, "scripts", scriptName);
+        if (!fs.existsSync(scriptPath)) {
+          resolve({ ok: false, code: -1, stdout: "", stderr: `missing ${scriptName}` });
+          return;
+        }
+        execFile("python3", [scriptPath, ...args], { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
+          resolve({
+            ok: !err,
+            code: err ? Number(err.code || 1) : 0,
+            stdout: String(stdout || ""),
+            stderr: String(stderr || ""),
+          });
+        });
+      });
+
+    const syncStoryboardBackToScript = async (wsCur, sbPath, segNum = null) => {
+      try {
+        if (!sbPath || !fs.existsSync(sbPath)) return null;
+        const args = [sbPath, "--workspace", wsCur.root, "--json"];
+        if (segNum != null && Number(segNum) > 0) args.push("--seg", String(Number(segNum)));
+        const r = await runLocalPythonTool("sync_storyboard_to_script.py", args, 8000);
+        if (r.stdout.trim()) {
+          try {
+            return JSON.parse(r.stdout.trim().split("\n").pop());
+          } catch {}
+        }
+        return { ok: r.ok, raw: r.stdout.trim() };
+      } catch {
+        return null;
+      }
+    };
+
+    const runQuickValidator = async (scriptName, filePath, wsCur = null) => {
+      const args = [filePath];
+      if (wsCur && scriptName === "validate_storyboard.py") args.push("--workspace", wsCur.root);
+      const r = await runLocalPythonTool(scriptName, args, 8000);
+      const lines = (r.stdout + "\n" + r.stderr).split(/\r?\n/).filter(Boolean);
+      const errors = lines.filter((l) => l.includes("❌"));
+      const warnings = lines.filter((l) => l.includes("⚠️"));
+      return { ok: r.ok && errors.length === 0, errors, warnings, summary: lines.slice(-3).join(" | ") };
+    };
+
+    const stripSubSecondTimecodes = (text) =>
+      String(text || "")
+        .replace(/\[\s*\d+(?:\.\d+)?\s*[-–~～]\s*\d+(?:\.\d+)?\s*(?:s|秒)?\s*\]\s*/gi, "")
+        .replace(/[；;]\s*(?=[；;]|$)/g, "")
+        .trim();
 
     const computeAiQualityWarnings = (raw) => {
       const warns = [];
       const diagLen = String(raw.understoodIntent || "").trim().length + String(raw.visualDiagnosis || "").trim().length;
       if (diagLen < 35) warns.push("诊断与意图说明过短（<35字），疑似敷衍跳过思考");
-      const checkShot = (label, dur, action, dlg) => {
+      const checkShot = (label, dur, action, dlg, cam) => {
         const d = Number(dur || 0);
-        if (d > 4.8) warns.push(`${label} 时长 ${d}s 超过 4.8s 防漂移红线，建议拆镜`);
+        if (d > 4.2) warns.push(`${label} 时长 ${d}s 偏长易发僵，建议压回 1.6~3.2s 或拆镜保持节奏灵动`);
+        if (/\[\s*\d+(?:\.\d+)?\s*[-–~]\s*\d+(?:\.\d+)?\s*s?\s*\]/i.test(String(action || ""))) {
+          warns.push(`${label} 含镜内 [0.0-1.2s] 分秒硬切片（易致视频模型卡顿跳切），已要求回归单镜单一连贯动作`);
+        }
         const rawDlg = String(dlg || "").trim();
         if (d > 0 && rawDlg && !/^(无|无对白|（无对白）|\(无对白\)|未改动)$/.test(rawDlg)) {
           const stripped = rawDlg
@@ -2561,27 +2696,51 @@ const server = http.createServer((req, res) => {
             .replace(/[\s“”"'‘’`·，。！？、…—\-,.!?]/g, "");
           if (stripped.length > 0) {
             const cps = stripped.length / d;
-            if (cps > 4.55) warns.push(`${label} 净语速约 ${cps.toFixed(1)} 字/秒（>${4.5}），建议拉长时长或精简`);
+            if (cps > 5.6) warns.push(`${label} 净语速约 ${cps.toFixed(1)} 字/秒（>5.5），建议微调时长或拆气口防吞字`);
           }
         }
       };
-      const inspectPlan = (plan, prefix = "") => {
-        if (plan.insertSegment && Array.isArray(plan.insertSegment.shots) && plan.insertSegment.shots.length) {
-          const sumSeg = plan.insertSegment.shots.reduce((acc, s) => acc + (Number(s.duration) || 0), 0);
-          if (sumSeg < 12 || sumSeg > 45) {
-            warns.push(`${prefix}新插入段落总时长 ${sumSeg.toFixed(1)}s 超出 15～45s 推荐区间`);
+      const checkSegmentSmoothness = (seg, prefixLabel) => {
+        const sList = Array.isArray(seg.shots) ? seg.shots : [];
+        const sumSeg = sList.reduce((acc, s) => acc + (Number(s.duration) || 0), 0);
+        if (sumSeg < 12 || sumSeg > 42) {
+          warns.push(`${prefixLabel} 总时长 ${sumSeg.toFixed(1)}s 超出推荐区间（主力 18~28s，单场景高潮 ≤38s）`);
+        }
+        const scenes = String(seg.scene || "").split(/[→,，、/]/).map((x) => x.trim()).filter(Boolean);
+        if (scenes.length >= 3 && sumSeg > 32) {
+          warns.push(`${prefixLabel} 含 ${scenes.length} 个场景且时长 ${sumSeg.toFixed(1)}s > 32s，多场景循环切镜/蒙太奇建议压在 18～30s 内并靠运镜方向/动作匹配顺接`);
+        } else if (scenes.length === 2 && sumSeg > 32) {
+          warns.push(`${prefixLabel} 跨场景且时长 ${sumSeg.toFixed(1)}s > 32s，建议压至 20～30s 防漂移`);
+        }
+        if (sList.length >= 4) {
+          const arrowCnt = sList.filter((s) => /⇒|→/.test(String(s.camera || ""))).length;
+          if (arrowCnt < Math.floor(sList.length * 0.4)) {
+            warns.push(`${prefixLabel} 缺少「起幅景别 ⇒ 连续运镜」过渡（仅 ${arrowCnt}/${sList.length} 镜），画面易发死`);
           }
-          plan.insertSegment.shots.forEach((s, idx) => {
-            checkShot(`${prefix}新段·镜${idx + 1}`, s.duration, s.action, s.dialogue);
+          const slowCnt = sList.filter((s) => Number(s.duration || 0) >= 3.5).length;
+          if (slowCnt > Math.ceil(sList.length * 0.3)) {
+            warns.push(`${prefixLabel} 超过 3.5s 的慢镜占比偏高（${slowCnt}/${sList.length}），建议增加 1.4~2.4s 短镜打出快慢变速`);
+          }
+        }
+        sList.forEach((s, idx) => {
+          checkShot(`${prefixLabel}·镜${idx + 1}`, s.duration, s.action, s.dialogue, s.camera);
+        });
+      };
+      const inspectPlan = (plan, prefix = "") => {
+        if (plan.replaceSegments && Array.isArray(plan.replaceSegments.segments) && plan.replaceSegments.segments.length) {
+          plan.replaceSegments.segments.forEach((seg, sIdx) => {
+            checkSegmentSmoothness(seg, `${prefix}重排段#${sIdx + 1}`);
           });
+        } else if (plan.insertSegment && Array.isArray(plan.insertSegment.shots) && plan.insertSegment.shots.length) {
+          checkSegmentSmoothness(plan.insertSegment, `${prefix}新段`);
         } else if (Array.isArray(plan.shotOps) && plan.shotOps.length) {
           plan.shotOps.forEach((op, idx) => {
             if (op.op === "insert" && op.shot) {
-              checkShot(`${prefix}新增镜#${idx + 1}`, op.shot.duration, op.shot.action, op.shot.dialogue);
+              checkShot(`${prefix}新增镜#${idx + 1}`, op.shot.duration, op.shot.action, op.shot.dialogue, op.shot.camera);
             } else if (op.op === "update") {
-              checkShot(`${prefix}改镜${op.shotNo || "?"}`, op.duration, op.action, op.dialogue);
+              checkShot(`${prefix}改镜${op.shotNo || "?"}`, op.duration, op.action, op.dialogue, op.camera);
             } else if (op.op === "split" && Array.isArray(op.shots)) {
-              op.shots.forEach((s, si) => checkShot(`${prefix}拆镜${op.shotNo || "?"}-${si + 1}`, s.duration, s.action, s.dialogue));
+              op.shots.forEach((s, si) => checkShot(`${prefix}拆镜${op.shotNo || "?"}-${si + 1}`, s.duration, s.action, s.dialogue, s.camera));
             }
           });
         } else if (plan.splitShot && Array.isArray(plan.splitShot.shots) && plan.splitShot.shots.length >= 2) {
@@ -2601,9 +2760,9 @@ const server = http.createServer((req, res) => {
         raw.variants.forEach((vr, idx) => inspectPlan(vr, `[${vr.label || `方案${String.fromCharCode(65 + idx)}`}] `));
         const sig = (vr) =>
           JSON.stringify({
-            sp: vr.splitShot?.shots?.map((s) => `${s.camera}|${s.action}|${s.dialogue}`),
-            ms: vr.multiShotChanges?.map((m) => `${m.shotNo}|${m.camera}|${m.action}|${m.dialogue}`),
-            pc: vr.proposedChanges ? `${vr.proposedChanges.camera}|${vr.proposedChanges.action}|${vr.proposedChanges.dialogue}` : "",
+            sp: vr.splitShot?.shots?.map((s) => `${s.camera}|${s.action}|${s.vfx || ""}|${s.dialogue}`),
+            ms: vr.multiShotChanges?.map((m) => `${m.shotNo}|${m.camera}|${m.action}|${m.vfx || ""}|${m.dialogue}`),
+            pc: vr.proposedChanges ? `${vr.proposedChanges.camera}|${vr.proposedChanges.action}|${vr.proposedChanges.vfx || ""}|${vr.proposedChanges.dialogue}` : "",
           });
         if (sig(raw.variants[0]) === sig(raw.variants[1])) {
           warns.push("方案A 与 方案B 内容高度雷同，疑似凑数敷衍，建议重做实质差异版本");
@@ -2615,7 +2774,7 @@ const server = http.createServer((req, res) => {
     };
 
     if (pathname === "/api/update-shot-fields" && req.method === "POST") {
-      const { dramaId, docName, segNum, shotNo, duration, camera, action, sfx, dialogue } = await readJsonBody(req);
+      const { dramaId, docName, segNum, shotNo, duration, camera, action, vfx, reaction, env, sfx, dialogue } = await readJsonBody(req);
       if (!docName) {
         sendJson(res, 400, { ok: false, error: "未指定分镜文档" });
         return;
@@ -2656,6 +2815,32 @@ const server = http.createServer((req, res) => {
           if (typeof action === "string") {
             out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:])([^\n]*)/, `$1${action.trim()}`);
           }
+          if (typeof vfx === "string") {
+            const vVal = vfx.trim() || "无特效与碰撞";
+            if (/(【锚定特效与碰撞】[：:])/.test(out)) {
+              out = out.replace(/(【锚定特效与碰撞】[：:])([^\n]*)/, `$1${vVal}`);
+            } else {
+              out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:][^\n]*)/, `$1\n【锚定特效与碰撞】：${vVal}`);
+            }
+          }
+          if (typeof reaction === "string") {
+            const rVal = reaction.trim() || "无";
+            if (/(【受击反馈与对手反应】[：:])/.test(out)) {
+              out = out.replace(/(【受击反馈与对手反应】[：:])([^\n]*)/, `$1${rVal}`);
+            } else if (/(【锚定特效与碰撞】[：:][^\n]*)/.test(out)) {
+              out = out.replace(/(【锚定特效与碰撞】[：:][^\n]*)/, `$1\n【受击反馈与对手反应】：${rVal}`);
+            }
+          }
+          if (typeof env === "string") {
+            const eVal = env.trim();
+            if (eVal) {
+              if (/(【环境反馈】[：:])/.test(out)) {
+                out = out.replace(/(【环境反馈】[：:])([^\n]*)/, `$1${eVal}`);
+              } else if (/(【受击反馈与对手反应】[：:][^\n]*)/.test(out)) {
+                out = out.replace(/(【受击反馈与对手反应】[：:][^\n]*)/, `$1\n【环境反馈】：${eVal}`);
+              }
+            }
+          }
           if (typeof sfx === "string") {
             out = out.replace(/(【音效】[：:])([^\n]*)/, `$1${sfx.trim()}`);
           }
@@ -2671,11 +2856,18 @@ const server = http.createServer((req, res) => {
         return meta.blk;
       });
 
-      if (updated) fs.writeFileSync(sbPath, recalcEpisodeHeader(nextBlocks.join("")), "utf8");
+      let reverseSync = null;
+      if (updated) {
+        fs.writeFileSync(sbPath, recalcEpisodeHeader(nextBlocks.join("")), "utf8");
+        if (typeof dialogue === "string") {
+          reverseSync = await syncStoryboardBackToScript(getWs(), sbPath, segNum);
+        }
+      }
       sendJson(res, 200, {
         ok: updated,
         totalDuration: segTotalDuration,
         shotCount: segShotCount,
+        scriptSynced: Boolean(reverseSync?.scriptSynced),
         error: updated ? null : "未找到对应镜头区块",
       });
       return;
@@ -2740,8 +2932,8 @@ const server = http.createServer((req, res) => {
           const dVal = Math.max(1.0, Number(ns.duration) || 2.2);
           const dStr = dVal.toFixed(1);
           const title = String(ns.title || `${origTitle}(${String.fromCharCode(65 + idx)})`).trim();
-          const cam = String(ns.camera || "50mm中近景").trim();
-          const act = String(ns.action || "").trim();
+          const cam = String(ns.camera || "中近景 ⇒ 缓慢平推").trim();
+          const act = stripSubSecondTimecodes(ns.action || "");
           const vfx = String(ns.vfx || "无特效与碰撞").trim();
           const react = String(ns.reaction || "无").trim();
           const env = String(ns.env || origEnv).trim();
@@ -2895,9 +3087,9 @@ const server = http.createServer((req, res) => {
         const dVal = Math.max(1.0, Number(s.duration) || 2.5);
         const dStr = dVal.toFixed(1);
         const title = String(s.title || defaults.title || `镜头${shotNo}`).trim();
-        const cam = String(s.camera || defaults.camera || "50mm中近景").trim();
+        const cam = String(s.camera || defaults.camera || "中近景 ⇒ 缓慢平推").trim();
         const actKey = defaults.actionKey || "【极速动势与拆招与肢体表演】";
-        const act = String(s.action || "").trim();
+        const act = stripSubSecondTimecodes(s.action || "");
         const vfx = String(s.vfx || "无特效与碰撞").trim();
         const react = String(s.reaction || "无").trim();
         const env = String(s.env || defaults.env || "柔和自然光影层次通透").trim();
@@ -2966,6 +3158,25 @@ const server = http.createServer((req, res) => {
           if (typeof op.action === "string" && op.action.trim()) {
             out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:])([^\n]*)/, `$1${op.action.trim()}`);
             visChg = true;
+          }
+          if (typeof op.vfx === "string" && op.vfx.trim()) {
+            const vVal = op.vfx.trim();
+            if (/(【锚定特效与碰撞】[：:])/.test(out)) {
+              out = out.replace(/(【锚定特效与碰撞】[：:])([^\n]*)/, `$1${vVal}`);
+            } else {
+              out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:][^\n]*)/, `$1\n【锚定特效与碰撞】：${vVal}`);
+            }
+            visChg = true;
+          }
+          if (typeof op.reaction === "string" && op.reaction.trim()) {
+            if (/(【受击反馈与对手反应】[：:])/.test(out)) {
+              out = out.replace(/(【受击反馈与对手反应】[：:])([^\n]*)/, `$1${op.reaction.trim()}`);
+            }
+          }
+          if (typeof op.env === "string" && op.env.trim()) {
+            if (/(【环境反馈】[：:])/.test(out)) {
+              out = out.replace(/(【环境反馈】[：:])([^\n]*)/, `$1${op.env.trim()}`);
+            }
           }
           if (typeof op.sfx === "string" && op.sfx.trim()) {
             out = out.replace(/(【音效】[：:])([^\n]*)/, `$1${op.sfx.trim()}`);
@@ -3145,11 +3356,15 @@ const server = http.createServer((req, res) => {
         saveDraft(dramaId, draft);
       }
 
+      const reverseSync = await syncStoryboardBackToScript(getWs(), sbPath, segNum);
+      const sbValidation = await runQuickValidator("validate_storyboard.py", sbPath, getWs());
       sendJson(res, 200, {
         ok: true,
         summaryOps,
         totalDuration: segTotalDuration,
         shotCount: segShotCount,
+        scriptSynced: Boolean(reverseSync?.scriptSynced),
+        validation: sbValidation,
         draft,
       });
       return;
@@ -3204,8 +3419,8 @@ const server = http.createServer((req, res) => {
       const formattedShots = shots.map((s, idx) => {
         const dStr = shotDurs[idx].toFixed(1);
         const title = String(s.title || `新镜${idx + 1}`).trim();
-        const cam = String(s.camera || "50mm中景").trim();
-        const act = String(s.action || "").trim();
+        const cam = String(s.camera || "中景 ⇒ 缓慢推进").trim();
+        const act = stripSubSecondTimecodes(s.action || "");
         const vfx = String(s.vfx || s.effect || "无特效与碰撞").trim();
         const react = String(s.reaction || "无").trim();
         const env = String(s.env || s.envFeedback || "柔和自然光影层次通透").trim();
@@ -3486,6 +3701,382 @@ const server = http.createServer((req, res) => {
       return;
     }
 
+    // v2.5.0: 🟣 多段联动重排引擎（方案 C 核心：一步替换受影响连续段 [replaceFromSegNum..replaceToSegNum] → N 个新版分镜段，未改动段锁死自动顺延 + 双轨同步剧本/台词单 + 1秒硬质检）
+    if (pathname === "/api/replace-segments" && req.method === "POST") {
+      const {
+        dramaId,
+        docName,
+        annId,
+        replaceFromSegNum = 1,
+        replaceToSegNum = 1,
+        segments = [],
+        bridgePlan = null,
+        fullScriptMarkdown = "",
+      } = await readJsonBody(req);
+      if (!docName || !Array.isArray(segments) || !segments.length) {
+        sendJson(res, 400, { ok: false, error: "参数不足：需要 docName 与至少 1 个新版分镜段 segments" });
+        return;
+      }
+      if (segments.some((seg) => !Array.isArray(seg?.shots) || !seg.shots.length)) {
+        sendJson(res, 400, { ok: false, error: "每个新版分镜段都必须包含至少 1 条 shots" });
+        return;
+      }
+      const wsCur = getWs();
+      const sbPath = path.join(wsCur.storyboardDir, path.basename(docName));
+      if (!fs.existsSync(sbPath)) {
+        sendJson(res, 404, { ok: false, error: `找不到分镜文件: ${docName}` });
+        return;
+      }
+
+      const draft = dramaId ? loadDraft(dramaId) : null;
+      if (draft && annId) {
+        const hitAnn = (draft.annotations || []).find((a) => a.id === annId);
+        if (hitAnn?.aiResponse?.segOpAppliedAt) {
+          sendJson(res, 200, { ok: true, alreadyApplied: true, draft });
+          return;
+        }
+      }
+
+      try {
+        await createContentSnapshot(dramaId, docName, `多段联动重排第${replaceFromSegNum}~${replaceToSegNum}段前自动备份`);
+      } catch {}
+
+      const pad2 = (n) => String(n).padStart(2, "0");
+      const sbText = fs.readFileSync(sbPath, "utf8");
+      const parts = sbText.split(/(?=\n##\s+第\d+集)/);
+      const docHeader = parts[0] || "";
+      const segBlocks = parts.slice(1);
+      // Separate trailing non-segment summary section (e.g. "## 五类新增资产独立代码块汇总") if attached to last block
+      let trailingAssetSection = "";
+      if (segBlocks.length) {
+        const lastIdx = segBlocks.length - 1;
+        const trailM = segBlocks[lastIdx].match(/(\n##\s+(?:五类新增资产|新增资产)[\s\S]*)$/);
+        if (trailM) {
+          trailingAssetSection = trailM[1];
+          segBlocks[lastIdx] = segBlocks[lastIdx].slice(0, trailM.index);
+        }
+      }
+
+      const totalExisting = segBlocks.length;
+      const fromNum = Math.max(1, Math.min(totalExisting, Number(replaceFromSegNum) || 1));
+      const toNum = Math.max(fromNum, Math.min(totalExisting, Number(replaceToSegNum) || fromNum));
+      const oldSpan = toNum - fromNum + 1;
+      const newSpan = segments.length;
+      const delta = newSpan - oldSpan;
+
+      const epNumMatch = (segBlocks[0] || docHeader).match(/第\s*(\d+)\s*集/);
+      const epNum = epNumMatch ? Number(epNumMatch[1]) : 1;
+      const styleBlockMatch = (segBlocks[0] || "").match(/(全局核心要求复核确认：[\s\S]*?)(?=\n【画幅比例】)/);
+      const inheritedStyle = styleBlockMatch
+        ? styleBlockMatch[1].trim()
+        : "全局核心要求复核确认：\n【画面风格】顶级影视高定写实美学，16:9 电影宽银幕，严禁死黑糊暗、严禁画外字幕与 BGM：";
+      const negPromptMatch = (segBlocks[0] || "").match(/(【负面提示】[^\n]*)/);
+      const inheritedNeg = negPromptMatch
+        ? negPromptMatch[1]
+        : "【负面提示】2D扁平纸片人、CG建模塑料脸、暗黑死黑糊暗、画外附加台词字幕、平台水印、背景音乐、环境杂音。";
+
+      const newBlocks = [];
+      const newSegMeta = [];
+      for (let idxSeg = 0; idxSeg < segments.length; idxSeg++) {
+        const segment = segments[idxSeg] || {};
+        const segNo = fromNum + idxSeg;
+        const shots = segment.shots || [];
+        const shotDurs = shots.map((s) => Math.max(0.8, Number(s.duration) || 3.0));
+        const newSegTotal = Number(shotDurs.reduce((a, b) => a + b, 0).toFixed(1));
+        const newSegTotalStr = String(newSegTotal).replace(/\.0$/, "");
+        const formattedShots = shots.map((s, idx) => {
+          const dStr = shotDurs[idx].toFixed(1);
+          const title = String(s.title || `新镜${idx + 1}`).trim();
+          const cam = String(s.camera || "中景 ⇒ 缓慢推进").trim();
+          const act = stripSubSecondTimecodes(s.action || "");
+          const vfx = String(s.vfx || s.effect || "无特效与碰撞").trim();
+          const react = String(s.reaction || "无").trim();
+          const env = String(s.env || s.envFeedback || "柔和自然光影层次通透").trim();
+          const sfx = String(s.sfx || "自然环境微响").trim();
+          const dlg = String(s.dialogue || "无对白").trim() || "无对白";
+          const infoLine = s.infoAudio ? `【信息音频】：${String(s.infoAudio).trim()}` : "";
+          const lines = [
+            `[镜头${idx + 1}] ${dStr}s | ${title} | ${cam}`,
+            `【极速动势与拆招与肢体表演】：${act}`,
+            `【锚定特效与碰撞】：${vfx}`,
+            `【受击反馈与对手反应】：${react}`,
+            `【环境反馈】：${env}`,
+            `【音效】：${sfx}`,
+          ];
+          if (infoLine) lines.push(infoLine);
+          lines.push(`【台词】：${dlg}`);
+          return lines.join("\n");
+        });
+
+        const voiceLines =
+          Array.isArray(segment.voiceAnchors) && segment.voiceAnchors.length
+            ? segment.voiceAnchors.map((v) => (String(v).startsWith("-") ? String(v) : `- ${v}`)).join("\n")
+            : `- ${segment.characters || "主角"}（保持全集统一音色与气质锚点）`;
+        const prevRefNum = pad2(Math.max(0, segNo - 1));
+        const prevTrans =
+          segment.prevTransition ||
+          (segNo === 1 ? "全集全新开篇冷开场：先立高概念钩子，顺滑切入后续正片。" : `承接第${prevRefNum}段尾镜自然转入。`);
+        const sumExpr = shotDurs.map((d) => d.toFixed(1)).join(" + ");
+        const isInt = Math.abs(newSegTotal - Math.round(newSegTotal)) < 0.05;
+        const inRange = newSegTotal >= 15 && newSegTotal <= 45;
+
+        const blockStr = [
+          `\n## 第${epNum}集 · 第${pad2(segNo)}段（${newSegTotalStr}秒）`,
+          ``,
+          `场景：${segment.scene || "待定场景"}`,
+          `场景布局：${segment.sceneLayout || segment.scene || "保持全集统一视觉美学与高定写实质感"}`,
+          `人物：${segment.characters || "无"}`,
+          `人物状态：${segment.characterState || "保持与本集绑定资产一致"}`,
+          `道具：${segment.props || "无"}`,
+          ``,
+          "```text",
+          inheritedStyle,
+          ``,
+          `【画幅比例】16:9电影宽银幕 | 【总时长】${newSegTotalStr}秒（共${shots.length}镜）`,
+          `←承上${prevRefNum}段末镜：${prevTrans}`,
+          `【统一时间与光影锚点】`,
+          `${segment.lightingAnchor || "保持自然电影光影层次，暗部通透绝不糊黑"}`,
+          `【出场角色与音色锚点】`,
+          voiceLines,
+          ``,
+          `【镜头脚本序列】：`,
+          formattedShots.join("\n\n"),
+          ``,
+          inheritedNeg,
+          "```",
+          ``,
+          `**【本段节奏设计原因】** ${segment.paceReason || "按导演最新节奏与呈现意图重排本段结构，保持前因后果完整、防漂移并无缝衔接相邻段。"}`,
+          ``,
+          "```text",
+          `【时长核算计算器】`,
+          `逐镜累加：${sumExpr} = ${newSegTotalStr} 秒`,
+          `总镜数核验：共 ${shots.length} 镜（表头标注：共${shots.length}镜）✅`,
+          `时长区间核验：${newSegTotalStr} 秒（15～45秒弹性安全区间${isInt ? "，整数秒达标" : "，自然顺延·待终审收整"}）${inRange ? "✅" : "⚠️"}`,
+          "```",
+          ``,
+          `---`,
+          ``,
+        ].join("\n");
+
+        newBlocks.push(blockStr);
+        newSegMeta.push({ segNo, totalStr: newSegTotalStr, shotCount: shots.length, segment });
+      }
+
+      const finalSegBlocks = [];
+      for (const blk of segBlocks) {
+        const m = blk.match(/^(\n?##\s+第\d+集\s*·\s*第)0*(\d+)(段)/);
+        const oldNum = m ? Number(m[2]) : 0;
+        if (oldNum < fromNum) {
+          finalSegBlocks.push(blk);
+        } else if (oldNum === fromNum) {
+          finalSegBlocks.push(...newBlocks);
+        } else if (oldNum > toNum) {
+          const nextNum = oldNum + delta;
+          let shifted = blk.replace(/^(\n?##\s+第\d+集\s*·\s*第)0*\d+(段)/, `$1${pad2(nextNum)}$2`);
+          if (oldNum === toNum + 1 && (bridgePlan?.nextSegBridgeClean || bridgePlan?.nextSegBridgeNote)) {
+            const cleanBridge = String(bridgePlan.nextSegBridgeClean || bridgePlan.nextSegBridgeNote || "")
+              .replace(/需提醒导演[：:][\s\S]*$/m, "")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (cleanBridge) {
+              shifted = shifted.replace(/(←承上)0*\d+(段末镜：)[^\n]*/, `$1${pad2(fromNum + newSpan - 1)}$2${cleanBridge}`);
+            } else {
+              shifted = shifted.replace(/(←承上)0*\d+(段末镜：)/, `$1${pad2(fromNum + newSpan - 1)}$2`);
+            }
+          } else {
+            shifted = shifted.replace(/(←承上)0*(\d+)(段末镜：)/, (f, p1, nStr, p3) => {
+              const prevN = Number(nStr);
+              return prevN >= toNum ? `${p1}${pad2(Math.max(1, prevN + delta))}${p3}` : f;
+            });
+          }
+          finalSegBlocks.push(shifted);
+        }
+      }
+
+      const nextSbFull = recalcEpisodeHeader(docHeader + finalSegBlocks.join("") + trailingAssetSection);
+      fs.writeFileSync(sbPath, nextSbFull, "utf8");
+
+      // Dual-track sync: 02_拆段大纲/第XX集_分集剧本.md + 第XX集_台词审校单.md
+      let scriptSynced = false;
+      const ctxMap = buildWorkspaceContextMap(wsCur, docName);
+      if (ctxMap.scriptFile && fs.existsSync(ctxMap.scriptFile)) {
+        try {
+          if (typeof fullScriptMarkdown === "string" && fullScriptMarkdown.trim().length > 80) {
+            fs.writeFileSync(ctxMap.scriptFile, fullScriptMarkdown.trim() + "\n", "utf8");
+            scriptSynced = true;
+          } else {
+            let scText = fs.readFileSync(ctxMap.scriptFile, "utf8");
+            // Remove old outline rows & script sections in [fromNum..toNum], shift > toNum by delta, insert new ones
+            if (delta !== 0) {
+              const order = [];
+              for (let k = toNum + 1; k <= totalExisting; k++) order.push(k);
+              if (delta > 0) order.reverse();
+              for (const k of order) {
+                const nk = k + delta;
+                scText = scText.replace(new RegExp(`(###\\s+第\\s*)0*${k}(\\s*段)`, "g"), `$1${pad2(nk)}$2`);
+                scText = scText.replace(new RegExp(`(\\|\\s*第)0*${k}(段\\s*\\|)`, "g"), `$1${pad2(nk)}$2`);
+              }
+            }
+            // Strip replaced outline rows & replaced script sections
+            for (let k = fromNum; k <= toNum; k++) {
+              scText = scText.replace(new RegExp(`^\\|\\s*第0*${k}段\\s*\\|[^\\n]*\\n?`, "gm"), "");
+              scText = scText.replace(
+                new RegExp(`^###\\s+第\\s*0*${k}\\s*段[^\\n]*\\n[\\s\\S]*?(?=\\n---\\n|\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`, "m"),
+                ""
+              );
+            }
+            const newRows = newSegMeta
+              .map(
+                ({ segNo, totalStr, shotCount, segment }) =>
+                  `| 第${pad2(segNo)}段 | ${totalStr}秒 | ${shotCount}镜 | ${segment.scene || "新场景"} | ${segment.outlineRow?.coreEvent || segment.title || "重排情节"} | ${segment.outlineRow?.transition || "顺滑衔接下一段"} |`
+              )
+              .join("\n");
+            const nextAnchorRowNum = toNum + 1 + delta;
+            const nextRowRe = new RegExp(`(^\\|\\s*第0*${nextAnchorRowNum}段\\s*\\|)`, "m");
+            if (nextRowRe.test(scText)) {
+              scText = scText.replace(nextRowRe, `${newRows}\n$1`);
+            }
+
+            const newScriptSecs = newSegMeta
+              .map(({ segNo, totalStr, segment }) => {
+                const segTitle = segment.title || `第${pad2(segNo)}段`;
+                const rawBody = (
+                  segment.scriptText ||
+                  `【人物：${segment.characters || "主角"}】\n` +
+                    (segment.shots || [])
+                      .map((s) => (s.dialogue && s.dialogue !== "无对白" ? s.dialogue : s.action))
+                      .filter(Boolean)
+                      .join("\n\n")
+                )
+                  .trim()
+                  .replace(/^#{2,4}\s+[^\n]*\n+/, "");
+                return `### 第${pad2(segNo)}段 · ${segTitle}（${totalStr}秒）\n${rawBody}\n\n---\n\n`;
+              })
+              .join("");
+            const nextSecRe = new RegExp(`(^###\\s+第\\s*0*${nextAnchorRowNum}\\s*段)`, "m");
+            if (nextSecRe.test(scText)) {
+              scText = scText.replace(nextSecRe, `${newScriptSecs}$1`);
+            } else {
+              scText = scText.replace(/(^##\s+四、[^\n]*\n+)/m, `$1${newScriptSecs}`);
+            }
+
+            const allNewSegs = [...nextSbFull.matchAll(/^##\s+第\d+集\s*·\s*第0*\d+段（(\d+(?:\.\d+)?)秒）/gm)];
+            const sumAllSec = Math.round(allNewSegs.reduce((a, x) => a + (Number(x[1]) || 0), 0));
+            scText = scText.replace(
+              /(>\s*\*\*全集规模\*\*[：:]\s*全集\s*)\d+(\s*段\s*·\s*(?:预估)?总时长\s*)\d+(?:\.\d+)?(\s*秒)/,
+              `$1${allNewSegs.length}$2${sumAllSec}$3`
+            );
+            fs.writeFileSync(ctxMap.scriptFile, scText, "utf8");
+            scriptSynced = true;
+          }
+        } catch {}
+      }
+      await syncStoryboardBackToScript(wsCur, sbPath, null);
+      const sbValidation = await runQuickValidator("validate_storyboard.py", sbPath, wsCur);
+
+      let moyuwanWarning = false;
+      let docPrefix = "";
+      try {
+        const dramaNow = await loadDramaData(dramaId);
+        const docVids = (dramaNow.videos || []).filter((v) => v.docName === docName);
+        moyuwanWarning = docVids.some((v) => (v.moyuwanVideos || []).length > 0);
+        const sampleVid = docVids.find((v) => typeof v.id === "string" && /:\d+$/.test(v.id));
+        if (sampleVid) docPrefix = sampleVid.id.replace(/:\d+$/, "");
+      } catch {}
+
+      const firstNewVideoId = docPrefix ? `${docPrefix}:${pad2(fromNum)}` : "";
+      if (draft) {
+        if (docPrefix) {
+          const oldSegSt = draft.segmentState || {};
+          const nextSegSt = {};
+          for (const [k, val] of Object.entries(oldSegSt)) {
+            if (!k.startsWith(`${docPrefix}:`)) {
+              nextSegSt[k] = val;
+              continue;
+            }
+            const m = k.slice(docPrefix.length + 1).match(/^0*(\d+)$/);
+            if (!m) {
+              nextSegSt[k] = val;
+              continue;
+            }
+            const oldN = Number(m[1]);
+            if (oldN < fromNum) {
+              nextSegSt[k] = val;
+            } else if (oldN > toNum) {
+              nextSegSt[`${docPrefix}:${pad2(oldN + delta)}`] = val;
+            }
+          }
+          for (const { segNo } of newSegMeta) {
+            nextSegSt[`${docPrefix}:${pad2(segNo)}`] = {
+              status: "待出分镜图",
+              shotImages: {},
+              shotImageHashes: {},
+              shotDurationOverrides: {},
+              lockedShots: [],
+              aiShotOverrides: {},
+              invalidatedShots: {},
+              upstreamChanged: false,
+              directorVision: "",
+            };
+          }
+          draft.segmentState = nextSegSt;
+
+          for (const a of draft.annotations || []) {
+            if (typeof a.videoId !== "string" || !a.videoId.startsWith(`${docPrefix}:`)) continue;
+            const m = a.videoId.slice(docPrefix.length + 1).match(/^0*(\d+)$/);
+            if (!m) continue;
+            const oldN = Number(m[1]);
+            if (a.id === annId) {
+              a.videoId = firstNewVideoId;
+              if (a.passiveContext) {
+                a.passiveContext.segNum = fromNum;
+                a.passiveContext.segTitle = `第${pad2(fromNum)}段`;
+              }
+            } else if (oldN > toNum && delta !== 0) {
+              const nn = oldN + delta;
+              a.videoId = `${docPrefix}:${pad2(nn)}`;
+              if (a.passiveContext && Number(a.passiveContext.segNum) === oldN) {
+                a.passiveContext.segNum = nn;
+                a.passiveContext.segTitle = `第${pad2(nn)}段`;
+              }
+            }
+          }
+          for (const p of draft.positives || []) {
+            if (typeof p.videoId !== "string" || !p.videoId.startsWith(`${docPrefix}:`)) continue;
+            const m = p.videoId.slice(docPrefix.length + 1).match(/^0*(\d+)$/);
+            if (m && Number(m[1]) > toNum && delta !== 0) {
+              p.videoId = `${docPrefix}:${pad2(Number(m[1]) + delta)}`;
+            }
+          }
+        }
+        if (annId) {
+          const nowIso = new Date().toISOString();
+          const hitAnn = (draft.annotations || []).find((a) => a.id === annId);
+          if (hitAnn) {
+            if (!hitAnn.aiResponse) hitAnn.aiResponse = {};
+            hitAnn.aiResponse.status = "approved";
+            hitAnn.aiResponse.segOpAppliedAt = nowIso;
+            hitAnn.aiStatus = "done";
+          }
+        }
+        saveDraft(dramaId, draft);
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        replacedRange: [fromNum, toNum],
+        newSegNums: newSegMeta.map((x) => x.segNo),
+        delta,
+        firstNewVideoId,
+        totalSegments: finalSegBlocks.length,
+        scriptSynced,
+        moyuwanWarning,
+        validation: sbValidation,
+        draft,
+      });
+      return;
+    }
+
     // v2.4.4: 🗑️ 整集删除指定段落（双轨同步移除 03_分镜成品 + 02_拆段大纲 并顺延后续段号）
     if (pathname === "/api/delete-segment" && req.method === "POST") {
       const { dramaId, docName, annId, targetSegNum } = await readJsonBody(req);
@@ -3688,6 +4279,8 @@ const server = http.createServer((req, res) => {
       }
 
       fs.writeFileSync(ctxMap.scriptFile, nextScriptText, "utf8");
+      const wsCur = getWs();
+      const scriptValidation = await runQuickValidator("validate_script.py", ctxMap.scriptFile, wsCur);
 
       const affectedSegNums = Array.isArray(scriptRewrite.affectedSegNums)
         ? scriptRewrite.affectedSegNums.map((n) => Number(n)).filter((n) => n > 0)
@@ -3703,7 +4296,7 @@ const server = http.createServer((req, res) => {
               const key = `${docPrefix}:${String(n).padStart(2, "0")}`;
               draft.segmentState[key] = draft.segmentState[key] || {};
               draft.segmentState[key].upstreamChanged = true;
-              draft.segmentState[key].status = "剧本已定稿·待重排分镜";
+              draft.segmentState[key].status = "后台自动重排分镜中…";
               draft.segmentState[key].upstreamSourceTitle = scriptRewrite.summary || "上游剧本重构已定稿";
             }
           }
@@ -3721,10 +4314,69 @@ const server = http.createServer((req, res) => {
         saveDraft(dramaId, draft);
       }
 
+      // v2.5.0 方案 C 兜底：剧本落盘后不再停机干等，自动派活后台仅重排受影响分镜段 + 顺延段号 + 双质检
+      let autoRebuildDispatched = false;
+      const epM = String(docName || "").match(/第\s*0*(\d+)\s*集/);
+      const epNum = epM ? Number(epM[1]) : 1;
+      const epStr = String(epNum).padStart(2, "0");
+      const affTxt = affectedSegNums.length ? affectedSegNums.map((n) => `第${String(n).padStart(2, "0")}段`).join("、") : "受影响段";
+      const rebuildPrompt = [
+        `【方案 C 自动接力 · 仅重排受影响分镜】导演已拍板更新 \`${ctxMap.scriptFile}\`（摘要：${scriptRewrite.summary || "结构重排"}）。`,
+        `请立刻在后台一步完成分镜同步，不要让导演再手动点定稿：`,
+        `1. 先读磁盘最新剧本 \`${ctxMap.scriptFile}\` 与现行分镜 \`${path.join(wsCur.storyboardDir, path.basename(docName))}\`；若 \`validate_script.py\` 有任何 Error/超24字长句先顺手修平；`,
+        `2. 锁死未改动段落一字不动，仅按最新剧本重排受影响段（${affTxt}，跨场景严守 ≤32s 防漂移、关键大字配信息音频防乱码），并自动顺延后续段号与更新 \`02_拆段大纲/第${epStr}集_台词审校单.md\`；`,
+        `3. 实跑 \`validate_storyboard.py\` + \`check_continuity.py --workspace "${wsCur.root}" ${epNum} ${epNum}\` 确认 0 Error，写完落盘后审片台 SSE 会自动热刷新展示新版分镜。`,
+      ].join("\n");
+
+      try {
+        if (isControllerListening(wsCur)) {
+          enqueueGateEvent(wsCur, {
+            type: "script_locked",
+            fileName: docName,
+            epNum,
+            note: `方案C自动接力重排 ${affTxt}`,
+            nextStep: `仅重排受影响段(${affTxt})分镜 → 顺延段号 → 双脚本 0 Error`,
+            prompt: rebuildPrompt,
+          });
+          autoRebuildDispatched = true;
+        } else {
+          const cfg = resolveAntigravityConfig();
+          if (cfg.lsAddress && cfg.csrfToken) {
+            const payload = {
+              title: `🎬自动重排分镜 · 第${epStr}集 (${affTxt})`,
+              model: "pro",
+              tags: ["review-studio", safeId(wsCur.id || "default")],
+              prompt: [{ text: rebuildPrompt }],
+            };
+            if (cfg.projectId) payload.projectId = cfg.projectId;
+            const resp = await fetch(`http://${cfg.lsAddress}/product.v1.ConversationService/CreateConversation`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "x-antigravity-csrf-token": cfg.csrfToken,
+              },
+              body: JSON.stringify(payload),
+              signal: AbortSignal.timeout(10_000),
+            });
+            const json = await resp.json().catch(() => ({}));
+            if (resp.ok && json?.conversation?.id) autoRebuildDispatched = true;
+          }
+        }
+        if (autoRebuildDispatched && dramaId) {
+          saveAiStatus(dramaId, {
+            state: "running",
+            stage: `📜 剧本已落盘，后台正自动重排受影响分镜（${affTxt}），完成后自动刷新…`,
+          });
+        }
+      } catch {}
+
       sendJson(res, 200, {
         ok: true,
         scriptFileName: path.basename(ctxMap.scriptFile),
         affectedSegNums,
+        scriptValidation,
+        autoRebuildDispatched,
         draft,
       });
       return;
@@ -3803,6 +4455,10 @@ const server = http.createServer((req, res) => {
           duration: rawBa.duration || (pc.duration != null ? [fmtDur(orig.duration ?? "?"), fmtDur(pc.duration)] : undefined),
           camera: rawBa.camera || (pc.camera ? [orig.camera || "—", pc.camera] : undefined),
           action: rawBa.action || (pc.action ? [orig.action || "—", pc.action] : undefined),
+          vfx: rawBa.vfx || (pc.vfx ? [orig.vfx || "无特效与碰撞", pc.vfx] : undefined),
+          reaction: rawBa.reaction || (pc.reaction ? [orig.reaction || "无", pc.reaction] : undefined),
+          env: rawBa.env || (pc.env ? [orig.env || "—", pc.env] : undefined),
+          sfx: rawBa.sfx || (pc.sfx ? [orig.sfx || "—", pc.sfx] : undefined),
           dialogue: rawBa.dialogue || (pc.dialogue ? [orig.dialogue || "无", pc.dialogue] : undefined),
         };
         const scriptImpact =
@@ -3839,6 +4495,10 @@ const server = http.createServer((req, res) => {
             duration: rb.duration || (p.duration != null ? [fmtDur(orig.duration ?? "?"), fmtDur(p.duration)] : undefined),
             camera: rb.camera || (p.camera ? [orig.camera || "—", p.camera] : undefined),
             action: rb.action || (p.action ? [orig.action || "—", p.action] : undefined),
+            vfx: rb.vfx || (p.vfx ? [orig.vfx || "无特效与碰撞", p.vfx] : undefined),
+            reaction: rb.reaction || (p.reaction ? [orig.reaction || "无", p.reaction] : undefined),
+            env: rb.env || (p.env ? [orig.env || "—", p.env] : undefined),
+            sfx: rb.sfx || (p.sfx ? [orig.sfx || "—", p.sfx] : undefined),
             dialogue: rb.dialogue || (p.dialogue ? [orig.dialogue || "无", p.dialogue] : undefined),
           };
           if (planSplit && !outBa.duration) {
@@ -3847,6 +4507,9 @@ const server = http.createServer((req, res) => {
           }
           if (planSplit && !outBa.camera) {
             outBa.camera = [orig.camera || "—", planSplit.shots.map((x, idx) => `[${idx + 1}] ${x.camera}`).join(" / ")];
+          }
+          if (planSplit && !outBa.vfx && planSplit.shots.some((x) => x.vfx && x.vfx !== "无特效与碰撞")) {
+            outBa.vfx = [orig.vfx || "无特效与碰撞", planSplit.shots.map((x, idx) => `[${idx + 1}] ${x.vfx || "无特效与碰撞"}`).join(" ｜ ")];
           }
           if (planSplit && !outBa.dialogue) {
             outBa.dialogue = [orig.dialogue || "无", planSplit.shots.map((x, idx) => `[${idx + 1}] ${x.dialogue}`).join(" ｜ ")];
@@ -3874,6 +4537,7 @@ const server = http.createServer((req, res) => {
                   splitShot: vSplit,
                   shotOps: Array.isArray(vr.shotOps) && vr.shotOps.length ? vr.shotOps : null,
                   insertSegment: vr.insertSegment && typeof vr.insertSegment === "object" ? vr.insertSegment : null,
+                  replaceSegments: vr.replaceSegments && typeof vr.replaceSegments === "object" ? vr.replaceSegments : null,
                   deleteSegment: vr.deleteSegment && typeof vr.deleteSegment === "object" ? vr.deleteSegment : null,
                   scriptRewrite: vr.scriptRewrite && typeof vr.scriptRewrite === "object" ? vr.scriptRewrite : null,
                   autoJudgment: vr.autoJudgment && typeof vr.autoJudgment === "object" ? vr.autoJudgment : null,
@@ -3898,6 +4562,8 @@ const server = http.createServer((req, res) => {
         const shotOpsObj = Array.isArray(raw.shotOps) && raw.shotOps.length ? raw.shotOps : primaryVar?.shotOps || null;
         const insertSegObj =
           raw.insertSegment && typeof raw.insertSegment === "object" ? raw.insertSegment : primaryVar?.insertSegment || null;
+        const replaceSegsObj =
+          raw.replaceSegments && typeof raw.replaceSegments === "object" ? raw.replaceSegments : primaryVar?.replaceSegments || null;
         const deleteSegObj =
           raw.deleteSegment && typeof raw.deleteSegment === "object" ? raw.deleteSegment : primaryVar?.deleteSegment || null;
         const scriptRewriteObj =
@@ -3914,6 +4580,7 @@ const server = http.createServer((req, res) => {
           splitShot: splitObj,
           shotOps: shotOpsObj,
           insertSegment: insertSegObj,
+          replaceSegments: replaceSegsObj,
           variants: normVariants,
         });
         return {
@@ -3933,6 +4600,7 @@ const server = http.createServer((req, res) => {
           splitShot: splitObj,
           shotOps: shotOpsObj,
           insertSegment: insertSegObj,
+          replaceSegments: replaceSegsObj,
           deleteSegment: deleteSegObj,
           scriptRewrite: scriptRewriteObj,
           multiShotChanges:
@@ -4029,27 +4697,25 @@ const server = http.createServer((req, res) => {
       const relMd = path.relative(wsCur.root, mdPath);
       const docShort = String(docName || "全集").replace(/\.md$/i, "");
       const triggerPrompt = [
-        `你是导演审片台的专属深度精审改稿导演（v2.4.5 自由直说·自主裁决满血标准 · 质量绝对优先于速度）。请完整处理审片包：\`${mdPath}\``,
-        `【反偷懒铁律 · 必须严格遵守】质量绝对优先于速度！你必须以院线级执行导演标准完整推演每个镜头的视听逻辑、物理时长与前后衔接，**严禁为了省思考而敷衍交差，严禁跳读上下文，严禁为了凑原秒数硬塞动作或照搬旧文案凑数**；宁可多推演一步把戏做透，也绝不交“纸面通顺、拍出来必崩”的省事稿。`,
-        `1. 先用 \`read_file\` 完整读取 \`${mdPath}\`。审片包「〇·切片」已永久顶置「本集全段鸟瞰目录与首尾锚点」以及涉及段落的「统一时间与光影锚点」「人物状态（含脱衣/摘镜）」「完整分镜原文」「绑定资产卡」「原著章号范围」与「品味库核心红线」；涉及 L2/L3 核心动机/新增设定/原著伏笔或口述提及未切片段落时，必须读取对应分镜或用 \`locate_chapters.py\` 抽读对应 1~2 章原著核对。`,
-        `2. **自由直说 · 3 步自主裁决协议（必须先亮判断书 \`autoJudgment\` 再等导演拍板）**：`,
-        `   - **① 自主定位与按影响大小分流定级**：若批注为 \`✨ 导演自由直说模式\`（未锁镜号），100% 根据口述内容自主定位目标段落（填 \`autoJudgment.targetSegNum\`）与目标镜号，并严格按**影响大小**裁决落盘层级——` +
-          `**影响小**（局部构图/微表情/单镜语速/段内增删拆1~2镜，不破坏跨段结构）直接走分镜层（单镜 / 多镜 / \`shotOps\` / \`insertSegment\`）；` +
-          `**影响大**（改开场概念、跨段节奏重排、人物核心动机重写、或硬插新段会导致与后段信息撞车/在废墟上打补丁）**必须自动熔断、先走上游剧本层 \`scriptRewrite\`**（先输出完整或受影响幕剧本对照给导演审定，绝不硬往旧分镜焊补丁，等导演拍板定稿剧本后再统一推平重排受影响分镜）；` +
-          `**若两种路线都各有优势，请主动输出 \`variants\` A/B 两版供导演直接 PK**！`,
-        `   - **② 自动前瞻后顾（不用导演提醒）**：改动当前点后，**强制自动检查前 1 镜、后 1 镜、相邻段首尾镜与本集伏笔**；若后镜无需改动则明说“其余镜头未动，无缝接住”；若会造成跳轴/重复/情绪断档，必须主动顺手给出接缝那 1 镜（或相邻段首镜）的联动调整！`,
-        `   - **③ 强制置顶汇报判断书**：每条回写必须填 \`autoJudgment: {"targetSegNum":1,"detectedTarget":"定位到的段与镜","chosenAction":"采用策略（如：段内前插1镜 / 新增独立楔子 / 单镜微调）","reason":"为何这样判断的简明导演理由","rippleCheck":"已顺手检查前后镜与相邻段的结果（如：已联动微调后镜入画动势，其余镜头未动）"}\`，同时填 \`contextAudit\` 举证光影服装状态。`,
-        `3. **段内自由增/删/拆/改（\`shotOps\`）＋ 整集插新段/加楔子（\`insertSegment\` / \`deleteSegment\`）＋ 弹性顺延防挤爆**：`,
-        `   - 凡新增肢体动作或新增镜头，按「信息识别≥1s＋核心大动作≥2s＋收尾≥0.8s」估算物理最低时长（大动作与台词错峰），并在 \`action\` 写明 \`[0.0-1.2s]\` 分秒卡点、在 \`pacingBudget\` 列出耗时账单；每镜净语速 ≤ 4.5 字/秒、单镜 ≤ 4.8s；`,
-        `   - **弹性顺延不挤正常镜**：本段安全区间为 \`15～45 秒\`（跨场景建议 \`20～32s\`），增镜/加戏直接自然顺延总时长，**严禁为了死守原段秒数去机械平均或克扣其他正常镜头**；`,
-        `   - **统一镜操作协议（\`shotOps\`）**：\`[{"op":"insert","position":"before|after","anchorShotNo":1,"shot":{"title":"...","duration":2.6,"camera":"...","action":"...","sfx":"...","dialogue":"无对白"}}, {"op":"delete","shotNo":5,"reason":"..."}, {"op":"update","shotNo":2,...}, {"op":"split","shotNo":3,"shots":[...]}]\`；单镜拆2镜也继续兼容 \`splitShot\`；`,
-        `   - **整集插段/删段协议（\`insertSegment\` / \`deleteSegment\`）**：插新段填 \`insertSegment: {"insertAtSegNum":1,"title":"楔子·...","scene":"...","sceneLayout":"...","characters":"...","characterState":"...","props":"...","lightingAnchor":"...","voiceAnchors":["- 角色（音色）"],"prevTransition":"...","paceReason":"...","scriptText":"...","outlineRow":{"coreEvent":"...","transition":"..."},"shots":[...],"bridgePlan":{"foreshadowing":"...","nextSegBridgeNote":"..."}}\`；删段填 \`deleteSegment: {"targetSegNum":X,"reason":"...","bridgeNote":"..."}\`。`,
-        `   - **上游剧本重构协议（\`scriptRewrite\`，大影响改动专用）**：当修改伤及开场概念、跨段节奏或核心动机时，填 \`scriptRewrite: {"scope":"episode|act","summary":"重构要点","affectedSegNums":[1,2],"fullScriptMarkdown":"完整新版大纲与剧本Markdown（或填 scriptSections 数组局部替换受影响段）"}\`，先让导演在「② 剧本分镜」审定剧本，拍板后再重排受影响分镜。`,
-        `4. **跨段自适应连戏铁律（导演创意永远第一）**：若导演未要求改地点/时间，严丝合缝接住入口/出口锚点；若导演要求改地点/结局，**100% 按导演新意执行**，标 \`"ripple_adapt"\` 并附 \`neighborPatch\`（⚠️本集末段 \`targetSegNum\` 设 \`0\`）。`,
-        `5. **真实看片读图核验**：如有附带的**参考影片（\`.mp4/.mov/.webm\`）** / 参考图 / Depth 深度图 / 涂鸦截帧，**必须先用 \`read_file\` 真实观片/读图提取节奏与镜头语言**；严守 \`🛡️锁我方资产\` 与 \`🔗查前后镜过渡\` 双保护锁。`,
-        `6. 开始分析前，先用 curl 向 \`${statusUrl}\` POST \`{"state":"running","stage":"正在根据导演口述自主定位段落、评估方案与前后衔接…"}\` 推送进度。`,
-        `7. **不要直接覆写正式剧本和分镜文件**！先将每条 \`[annId:...]\` 的方案 POST 回写到 \`${pushbackUrl}\`，JSON 格式：\`{"responses":{"<annId>":{"autoJudgment":{"targetSegNum":1,"detectedTarget":"...","chosenAction":"...","reason":"...","rippleCheck":"..."},"understoodIntent":"...","visualDiagnosis":"...","contextAudit":{"prevShotEnd":"...","nextShotStart":"...","stateAnchor":"..."},"pacingBudget":"...","howToRealize":"...","avoided":"...","scriptImpact":"none|micro|full","continuityCheck":{"status":"ok|ripple_adapt|conflict","entryNote":"...","exitNote":"...","rippleWarning":""},"proposedChanges":{"duration":3.0,"camera":"...","action":"[0.0-1.2s]...","dialogue":"..."},"splitShot":null,"shotOps":null,"insertSegment":null,"deleteSegment":null,"multiShotChanges":[],"recommendedIdx":0,"variants":null,"neighborPatch":{"needed":false,"targetSegTitle":"","targetSegNum":0,"shotNo":1,"camera":"","action":"","dialogue":"","reason":""},"scriptPatch":{"needed":false,"summary":"","before":"","after":"","scriptFileName":"","segNum":1}}}}\`。`,
-        `8. 回写成功后确认返回 \`"ok": true\` 即可结束，等导演在审片台审阅「🤖 我的自动判断」并点击「✅ 拍板落盘」。`,
+        `你是导演审片台的专属分镜导演（v2.5.1 · 回归《暗黑童话》直出丝滑镜头感 · 质量优先于套话）。请处理审片包：\`${mdPath}\``,
+        `【丝滑直出核心铁律（最高优先级 · 严禁写成僵硬说明书）】`,
+        `- **① 一镜一连贯动作，彻底禁用 \`[0.0-1.2s]\` 镜内硬切片**：严禁在 \`action\` 里写 \`[0.0-1.2s]\` / \`[1.2-2.4s]\` 分秒切片，严禁在单镜里强切 2～3 个不同场景！每镜只顺滑演完 1 个物理连贯动作，把丝滑感还给视频模型。`,
+        `- **② 强制恢复「起幅 ⇒ 连续运镜」与「【承接上镜…】」**：\`camera\` 栏必须写动态起落（如 \`俯拍特写 ⇒ 缓缓推进\`、\`中近景 ⇒ 缓慢平推\`、\`中远景 ⇒ 极速拉远定势\`，严禁只写静态焦段 \`50mm中近景\`）；\`action\` 栏（除全段第 1 镜外）必须以 \`【时间｜场景｜光影】【承接上镜XXX姿态】\` 开头，直接咬住上一镜动作惯性（不要只写在外部 \`contextAudit\` 里）！`,
+        `- **③ 恢复 18～28s 黄金段长与 1.4～3.0s 变速节奏**：主力单段控制在 **\`18～28 秒\`**（单主场景高潮可至 \`30～38s\`）；常规戏自然聚焦 1～2 个场景，**若导演设计了多场景循环切镜/蒙太奇/穿梭长镜头，完全支持放行——关键是拆成干脆短镜（1.2～2.4s）并用「动作匹配 / 运镜方向一致 ⇒」丝滑咬合，严禁在单镜里塞 \`[0.0-1.2s]\` 硬切多个场景**；净语速 \`4.5～5.5 字/秒\`，尽量少写 \`≥3.5s\` 拖沓慢镜。`,
+        `- **④ 打破旧稿叠补丁，跨段联动去重**：若导演对同一段反复不满意或提出新方向，**彻底丢掉旧版包袱另起炉灶**（绝不把 r1/r2/r3/r4 的旧词硬塞进同一段）；若修改第01段会与第02段气质断崖或内容重复，**直接用 \`replaceSegments\` 把 \`[1..2]\` 一起顺滑重构**，不要锁死相邻旧段制造倒带重播！`,
+        `1. 先用 \`read_file\` 读取 \`${mdPath}\`（含全集目录、当前段原文、资产锁、原著设定与品味库）。涉及全书开场/核心人物重构时，按需读 \`01_原著小说/全书宏观图谱.md\` 或用 \`locate_chapters.py\` 抽读关键章；同时保持留白与画面叙事（Show, Don't Tell），严禁逐镜念说明书。`,
+        `2. **自由直说 · 一步双轨交付**：`,
+        `   - 小改/段内增删拆改镜 → 单镜 / 多镜 / \`shotOps\`（台词修改后服务端自动反向同步剧本与台词单）；`,
+        `   - 单段插/删 → \`insertSegment\` / \`deleteSegment\`；`,
+        `   - **跨 1～3 段结构重构 / 开场联动去重** → 首选 \`replaceSegments\`（一次性回写受影响段的完整新版分镜 \`segments[]\` + 同步 \`scriptText\`，未改动段自动顺延）；若导演要求出 2 版 PK，填 \`variants\` A/B 两版。`,
+        `   - 关键大字/系统界面/帖子定格需配极短 \`infoAudio\` 或角色口播兜底防乱码；净语速 \`≤ 5.5 字/秒\`，单镜 \`≤ 4.2s\`（主力 \`1.6～3.0s\`）。`,
+        `3. **JSON 回写字段格式（含特效 \`vfx\` / 反馈 \`reaction\` / 环境 \`env\` / 音效 \`sfx\`，导演口述要加搞笑/奇观/氛围特效时务必明确写入 \`vfx\`，无特效写 \`"无特效与碰撞"\`）**：`,
+        `   - **段内 \`shotOps\`**：\`[{"op":"insert","position":"before|after","anchorShotNo":1,"shot":{"title":"...","duration":2.2,"camera":"近景 ⇒ 缓慢平推","action":"【时间｜场景｜光影】【承接上镜…】单一连贯动作","vfx":"无特效与碰撞（或具体特效设计）","reaction":"无","env":"...","sfx":"...","dialogue":"无对白"}}, {"op":"delete","shotNo":5,"reason":"..."}, {"op":"update","shotNo":2,"vfx":"...","reaction":"...","env":"...","sfx":"...",...}, {"op":"split","shotNo":3,"shots":[...]}]\`；`,
+        `   - **单段插/删**：\`insertSegment: {"insertAtSegNum":1,"title":"...","scene":"单一主场景（最多2个）","sceneLayout":"...","characters":"...","characterState":"...","props":"...","lightingAnchor":"...","voiceAnchors":["- 角色（音色）"],"prevTransition":"...","paceReason":"...","scriptText":"...","outlineRow":{"coreEvent":"...","transition":"..."},"shots":[...],"bridgePlan":{"foreshadowing":"...","nextSegBridgeNote":"..."}}\`；\`deleteSegment: {"targetSegNum":X,"reason":"...","bridgeNote":"..."}\`；`,
+        `   - **🟣 多段联动重排 \`replaceSegments\`**：\`{"replaceFromSegNum":1,"replaceToSegNum":2,"summary":"重构要点","segments":[{"title":"...","scene":"单一主场景（最多2个）","sceneLayout":"...","characters":"...","characterState":"...","props":"...","lightingAnchor":"...","voiceAnchors":["- 角色（音色）"],"prevTransition":"...","paceReason":"...","scriptText":"干净剧本段正文","outlineRow":{"coreEvent":"...","transition":"..."},"shots":[{"title":"...","duration":2.4,"camera":"中近景 ⇒ 缓慢平推","action":"【时间｜场景｜光影】【承接上镜姿态】单一连贯动作，绝不写[0.0-1.2s]","vfx":"无特效与碰撞","reaction":"...","env":"...","sfx":"...","infoAudio":"可选·受控信息音频元数据","dialogue":"角色：“台词”"}]}],"bridgePlan":{"nextSegBridgeClean":"顺滑衔接说明"}}\`；`,
+        `   - **整集重构 \`scriptRewrite\`（仅改 4 段以上兜底）**：\`{"scope":"episode","summary":"...","affectedSegNums":[1,2,3,4],"fullScriptMarkdown":"..."}\`。`,
+        `4. **跨段连戏与看片读图**：如附带参考影片/参考图/涂鸦截帧，先用 \`read_file\` 真实查看并严守资产锁；导演改地点/结局时 100% 优先执行并标 \`"ripple_adapt"\` 附 \`neighborPatch\`。`,
+        `5. 开始分析前，用 curl 向 \`${statusUrl}\` POST \`{"state":"running","stage":"正在按丝滑运镜与变速节奏重构分镜…"}\`；不要直接覆写正式文件，将方案 POST 回写到 \`${pushbackUrl}\`，JSON：\`{"responses":{"<annId>":{"autoJudgment":{"targetSegNum":1,"detectedTarget":"...","chosenAction":"...","reason":"...","rippleCheck":"..."},"understoodIntent":"...","visualDiagnosis":"...","contextAudit":{"prevShotEnd":"...","nextShotStart":"...","stateAnchor":"..."},"pacingBudget":"简述段长与快慢变速分布","howToRealize":"...","avoided":"...","scriptImpact":"none|micro|full","continuityCheck":{"status":"ok|ripple_adapt|conflict","entryNote":"...","exitNote":"...","rippleWarning":""},"proposedChanges":{"duration":2.4,"camera":"中近景 ⇒ 缓慢平推","action":"【时间｜场景｜光影】【承接上镜…】单一连贯动作","vfx":"无特效与碰撞（如有新增/修改特效必须写清视觉表现）","reaction":"受击反馈与对手反应（可选）","env":"环境反馈（可选）","sfx":"音效（可选）","dialogue":"..."},"splitShot":null,"shotOps":null,"insertSegment":null,"replaceSegments":null,"deleteSegment":null,"multiShotChanges":[],"recommendedIdx":0,"variants":null,"neighborPatch":{"needed":false,"targetSegTitle":"","targetSegNum":0,"shotNo":1,"camera":"","action":"","vfx":"","dialogue":"","reason":""},"scriptPatch":{"needed":false,"summary":"","before":"","after":"","scriptFileName":"","segNum":1}}}}\`，确认返回 \`"ok": true\` 即可等待导演拍板。`,
       ].join("\n");
 
       // === 免复制直发本地 Antigravity（1集=1个干净满血 pro 专窗，旧轮次自动归档不乱堆窗口） ===
@@ -5491,6 +6157,501 @@ const server = http.createServer((req, res) => {
         });
       });
       sendJson(res, 200, out);
+      return;
+    }
+
+    // ==================== 导演审片台轻量讨论区（直连智谱 glm-5.3-flash + 整理修改单 + ⚡秒改快车道） ====================
+    if ((pathname === "/api/discuss/stream" || pathname === "/api/discuss/summarize" || pathname === "/api/discuss/fast-edit") && req.method === "POST") {
+      const loadDiscussCfg = () => {
+        const cfgPath = path.join(path.dirname(fileURLToPath(import.meta.url)), ".zhipu_config.json");
+        let cfg = {};
+        try {
+          if (fs.existsSync(cfgPath)) cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {};
+        } catch {}
+        const apiKey = String(cfg.discussApiKey || process.env.ZHIPU_DISCUSS_API_KEY || cfg.apiKey || process.env.ZHIPU_API_KEY || "").trim();
+        const model = String(cfg.discussModel || "glm-5.3").trim();
+        const fallbacks = Array.isArray(cfg.discussFallbacks) && cfg.discussFallbacks.length
+          ? cfg.discussFallbacks.map((x) => String(x || "").trim()).filter(Boolean)
+          : ["glm-5.3-flash", "glm-5.4"];
+        const fastEditModel = String(cfg.fastEditModel || "glm-5.4").trim();
+        const fastEditFallbacks = Array.isArray(cfg.fastEditFallbacks) && cfg.fastEditFallbacks.length
+          ? cfg.fastEditFallbacks.map((x) => String(x || "").trim()).filter(Boolean)
+          : ["glm-5.3", "glm-5.3-flash"];
+        const endpoint = String(cfg.discussEndpoint || "https://open.bigmodel.cn/api/paas/v4/chat/completions").trim();
+        return { apiKey, model, fallbacks, fastEditModel, fastEditFallbacks, endpoint };
+      };
+
+      const readCompactEpisodeOutline = (wsRoot, epNum, maxChars = 1100, docNameHint = "", dramaNameHint = "") => {
+        if (!wsRoot || !epNum || epNum < 1) return "";
+        const pad2 = String(epNum).padStart(2, "0");
+        const epRe = new RegExp(`第\\s*0*${epNum}\\s*集`);
+        const docStem = String(docNameHint || "").replace(/\.md$/i, "").trim();
+        const dramaKey = String(dramaNameHint || "").replace(/[《》！!，,。\s]/g, "").slice(0, 6);
+        const dirs = [path.join(wsRoot, "02_拆段大纲"), path.join(wsRoot, "03_分镜成品")];
+        for (const dir of dirs) {
+          if (!fs.existsSync(dir)) continue;
+          let files = [];
+          try {
+            files = fs.readdirSync(dir).filter((f) => f.endsWith(".md") && !f.includes("台词审校") && (f.includes(`第${pad2}集`) || epRe.test(f)));
+          } catch {}
+          if (!files.length) continue;
+          // 防止多剧同目录串戏：若目录里有带剧名后缀的测试文件，优先精确匹配当前文档名/剧名或标准「第XX集_分集剧本.md」
+          const scoreFile = (f) => {
+            if (docStem && f.replace(/\.md$/i, "") === docStem) return 0;
+            if (dramaKey && f.includes(dramaKey)) return 1;
+            if (new RegExp(`^第0*${epNum}集(?:_分集剧本|_拆段规划|_大纲)?\\.md$`).test(f)) return 2;
+            if (/测试|拉片|示例/.test(f)) return 9;
+            return /剧本|大纲|拆段/.test(f) ? 3 : 5;
+          };
+          files.sort((a, b) => scoreFile(a) - scoreFile(b) || a.length - b.length);
+          // 若最优匹配依然是别的测试/拉片剧（score>=9）且目录有别的文件或剧名不符，则跳过防串戏
+          if (scoreFile(files[0]) >= 9 && dramaKey && !files[0].includes(dramaKey)) continue;
+          try {
+            const raw = fs.readFileSync(path.join(dir, files[0]), "utf8");
+            const lines = raw
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter((l) => l && !l.startsWith("---") && !/^```/.test(l));
+            const picked = [];
+            let len = 0;
+            for (const l of lines) {
+              const important =
+                l.startsWith("#") ||
+                /梗概|简介|核心|主线|钩子|冲突|第\s*0*\d+\s*段|原著范围|人物/.test(l) ||
+                picked.length < 18;
+              if (!important && len > maxChars * 0.65) continue;
+              const clipped = l.slice(0, 180);
+              picked.push(clipped);
+              len += clipped.length + 1;
+              if (len >= maxChars) break;
+            }
+            if (picked.length) return `（来源：${files[0]}）\n${picked.join("\n")}`;
+          } catch {}
+        }
+        return "";
+      };
+
+      const cfg = loadDiscussCfg();
+      if (!cfg.apiKey) {
+        sendJson(res, 400, { ok: false, error: "未配置智谱讨论 API Key（tools/.zhipu_config.json 的 discussApiKey）" });
+        return;
+      }
+
+      const body = await readJsonBody(req);
+      const wsRoot = getWs()?.root || "";
+      const docName = String(body?.docName || "");
+      const epMatch = docName.match(/第\s*0*(\d+)\s*集/) || String(body?.dramaName || "").match(/第\s*0*(\d+)\s*集/);
+      const epNum = Number(body?.epNum || (epMatch ? epMatch[1] : 0) || 0);
+      const prevEpOutline = epNum > 1 ? readCompactEpisodeOutline(wsRoot, epNum - 1, 650, "", body?.dramaName || "") : "";
+      const curEpOutline = epNum >= 1 ? readCompactEpisodeOutline(wsRoot, epNum, 1200, docName, body?.dramaName || "") : "";
+
+      const shotsArr = Array.isArray(body?.segmentShots) ? body.segmentShots : [];
+      const shotsText = shotsArr
+        .map((s) => {
+          const vfxTag = s.vfx && !/^无/.test(String(s.vfx).trim()) ? ` | 特效:${s.vfx}` : "";
+          const rateTag = s.speechRate ? ` | 语速:${s.speechRate}字/s` : "";
+          const activeMark = Number(s.shotNo) === Number(body?.activeShotNo) ? " 【👈当前正看】" : "";
+          return `镜${s.shotNo}（${s.duration || "?"}s${rateTag}${vfxTag}）${s.camera ? `[${s.camera}] ` : ""}${s.title ? `${s.title}：` : ""}${String(s.action || "").slice(0, 160)}${s.dialogue ? ` ｜台词：${String(s.dialogue).slice(0, 80)}` : ""}${activeMark}`;
+        })
+        .join("\n");
+
+      const allSegsText = Array.isArray(body?.allSegmentsBrief) && body.allSegmentsBrief.length
+        ? body.allSegmentsBrief.map((g) => `第${String(g.segNum).padStart(2, "0")}段(${g.duration || "?"}s, ${g.shotCount || "?"}镜${g.status ? `, ${g.status}` : ""})：${g.title || ""}`).join("\n")
+        : "";
+
+      const modelQueue = [cfg.model, ...cfg.fallbacks.filter((m) => m !== cfg.model)];
+      const fastEditQueue = [cfg.fastEditModel, ...cfg.fastEditFallbacks.filter((m) => m !== cfg.fastEditModel)];
+
+      if (pathname === "/api/discuss/stream") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        });
+        const sendEv = (obj) => {
+          try {
+            res.write(`data: ${JSON.stringify(obj)}\n\n`);
+          } catch {}
+        };
+
+        const sysParts = [
+          "你是短剧「导演审片台」右侧的轻量实时讨论助手。导演正在一边看预览/时间线，一边口述跟你高效商量怎么改。",
+          "核心铁律：",
+          "1. 极简、直白、有短剧网感，控制在 120~240 字，绝不写长篇大论。当导演提出模糊体感/痛点时，优先给出 2~3 个有明显风格区分的编号方案（方案1 / 方案2 / 方案3）供其点选或融合讨论。",
+          "2. 当导演拍板选定（如“用方案2”“就按这个来”）时，干脆用 1 句话确认「✅ 已记入本轮待办（当前累计 X 条）：……」，不啰嗦不展开，把节奏交还给导演继续看下一镜；一切改动等导演最后统一整理确认后再落实。",
+          "3. 严禁强行为了改而改！如果导演问某镜/某段需不需要改，你判断原本节奏和画面已经很稳，直接说“这镜不用动”并一句话说明原因。",
+          "4. 结合时间线秒数、语速、特效标签与前后镜衔接来判断；若导演在口述大白话，顺手帮他理顺成更精准的导演/视听表达。",
+          "5. 严守成片声画红线：禁止建议添加画外附加字幕、角色花字或背景音乐（BGM），只通过运镜、表演、光影、真实物理音效与剧内道具/光幕来提升爽感与节奏。",
+          "",
+          `【当前审片定位】剧目：${body?.dramaName || "当前短剧"} ｜ 文档：${docName || "当前集"} ｜ 当前段：${body?.segTitle || `第${body?.segNum || 1}段`}（总时长 ${body?.totalSegDur || "?"}s，状态：${body?.segStatus || "未标记"}）`,
+          `【导演当前面板选择】范围模式：${body?.scopeLabel || body?.scopeMode || "直说"} ｜ 当前停留镜号：${body?.activeShotNo ? `镜${body.activeShotNo}` : "整段总览"}`,
+        ];
+        if (prevEpOutline) sysParts.push(`\n【上一集（第${epNum - 1}集）简要回顾】\n${prevEpOutline}`);
+        if (curEpOutline) sysParts.push(`\n【本集（第${epNum}集）整集梗概与大纲】\n${curEpOutline}`);
+        if (allSegsText) sysParts.push(`\n【本集各段一览】\n${allSegsText}`);
+        if (shotsText) sysParts.push(`\n【当前段完整分镜与时间线数据】\n${shotsText}`);
+
+        const hist = Array.isArray(body?.history)
+          ? body.history
+              .filter((m) => m && (m.role === "user" || m.role === "assistant") && String(m.content || "").trim())
+              .slice(-14)
+              .map((m) => ({ role: m.role, content: String(m.content).slice(0, 1200) }))
+          : [];
+        const userMsg = String(body?.userMessage || "").trim();
+        if (!userMsg) {
+          sendEv({ type: "error", error: "消息为空" });
+          res.end();
+          return;
+        }
+        const messages = [{ role: "system", content: sysParts.join("\n") }, ...hist, { role: "user", content: userMsg }];
+
+        let succeeded = false;
+        let lastErr = "智谱接口调用失败";
+        for (let i = 0; i < modelQueue.length; i++) {
+          const mdl = modelQueue[i];
+          const isLast = i === modelQueue.length - 1;
+          const ac = new AbortController();
+          const t0 = Date.now();
+          let gotFirstToken = false;
+          // 首字超过 3.5s 且还有兜底模型时自动切下一个模型
+          const ttftTimer = !isLast
+            ? setTimeout(() => {
+                if (!gotFirstToken) ac.abort(new Error("TTFT_TIMEOUT"));
+              }, 3500)
+            : setTimeout(() => {
+                if (!gotFirstToken) ac.abort(new Error("TTFT_TIMEOUT"));
+              }, 15000);
+          try {
+            const upstream = await fetch(cfg.endpoint, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${cfg.apiKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                model: mdl,
+                stream: true,
+                thinking: { type: "disabled" },
+                temperature: 0.7,
+                messages,
+              }),
+              signal: ac.signal,
+            });
+            if (!upstream.ok || !upstream.body) {
+              clearTimeout(ttftTimer);
+              const errTxt = await upstream.text().catch(() => "");
+              lastErr = `${mdl} HTTP ${upstream.status}: ${errTxt.slice(0, 160)}`;
+              continue;
+            }
+            const reader = upstream.body.getReader();
+            const decoder = new TextDecoder("utf-8");
+            let buf = "";
+            let ttftMs = 0;
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buf += decoder.decode(value, { stream: true });
+              const lines = buf.split("\n");
+              buf = lines.pop() || "";
+              for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line.startsWith("data:")) continue;
+                const payload = line.slice(5).trim();
+                if (!payload || payload === "[DONE]") continue;
+                try {
+                  const obj = JSON.parse(payload);
+                  const delta = obj?.choices?.[0]?.delta?.content || "";
+                  if (delta) {
+                    if (!gotFirstToken) {
+                      gotFirstToken = true;
+                      ttftMs = Date.now() - t0;
+                      clearTimeout(ttftTimer);
+                      sendEv({
+                        type: "meta",
+                        model: mdl,
+                        ttftMs,
+                        hasPrevEp: Boolean(prevEpOutline),
+                        hasCurEp: Boolean(curEpOutline),
+                      });
+                    }
+                    sendEv({ type: "delta", text: delta });
+                  }
+                } catch {}
+              }
+            }
+            clearTimeout(ttftTimer);
+            if (gotFirstToken) {
+              sendEv({ type: "done", model: mdl, ttftMs, totalMs: Date.now() - t0 });
+              succeeded = true;
+              break;
+            }
+            lastErr = `${mdl} 未返回正文`;
+          } catch (err) {
+            clearTimeout(ttftTimer);
+            lastErr = `${mdl}: ${err?.message || err}`;
+            if (gotFirstToken) {
+              sendEv({ type: "done", model: mdl, partial: true });
+              succeeded = true;
+              break;
+            }
+          }
+        }
+        if (!succeeded) {
+          sendEv({ type: "error", error: lastErr });
+        }
+        res.end();
+        return;
+      }
+
+      if (pathname === "/api/discuss/summarize") {
+        // /api/discuss/summarize：剔除闲聊与被否决项，提炼带硬坐标 + 快/慢车道分流的结构化修改单
+        const hist = Array.isArray(body?.history)
+          ? body.history
+              .filter((m) => m && (m.role === "user" || m.role === "assistant") && String(m.content || "").trim())
+              .slice(-24)
+          : [];
+        if (!hist.length) {
+          sendJson(res, 400, { ok: false, error: "当前暂无可整理的讨论记录" });
+          return;
+        }
+        const transcript = hist
+          .map((m) => `${m.role === "user" ? `【导演${m.shotHint ? `·当时正看${m.shotHint}` : ""}】` : "【AI讨论助手】"}：${m.content}`)
+          .join("\n");
+        const sumSys = [
+          "你是短剧审片台的修改单整理官。请阅读下面导演与 AI 的讨论记录，严格剔除闲聊、试探和已被导演否决的想法，只保留最终达成共识、确实要改的内容。",
+          "重要规则：",
+          "1. 不要强行凑修改项！如果某部分讨论结论是“不用改”，不要写进修改项。",
+          "2. 每条修改项必须锁定明确硬坐标（segNum、shotNos、coordLabel），准确标注 shotIntent（edit_split|delete_shot|insert_before|insert_after）与 episodeAction（null|review_all|insert_segment|delete_segment），并判定通道 lane（fast 或 cli）：",
+          "   - 判 \"fast\"（⚡秒改快车道）：①只改1镜或相邻2镜衔接微调（不增镜/不拆镜/不新增角色或核心道具）；或 ②仅删除1个无对白过渡镜（shotIntent=delete_shot 且目标镜无台词）。",
+          "   - 判 \"cli\"（🧠满血CLI）：拆镜、加镜/插镜、删带重要台词的镜、连删多镜、插新段/加楔子、删段、新增角色/新道具/新弹窗特效、换场景、跨3镜及以上重构、整段/整集大改。",
+          "3. instruction 用精炼、专业、可直接执行的指令语气写清楚，不要啰嗦。",
+          "4. 仅输出严格 JSON，不要 markdown 代码块，不要任何多余解释。JSON 格式如下：",
+          '{"summary":"一句话总览本轮修改","items":[{"scopeMode":"shots|segment|episode|auto","segNum":1,"shotNos":[6],"coordLabel":"第01集 · 第01段 · 镜6","shotIntent":"edit_split|delete_shot|insert_before|insert_after","episodeAction":null,"lane":"fast|cli","laneReason":"12字内理由","instruction":"具体修改指令"}]}',
+          "",
+          `当前集：${docName || `第${epNum || 1}集`} ｜ 当前段：第${body?.segNum || 1}段（${body?.segTitle || ""}）`,
+          shotsText ? `当前段分镜一览：\n${shotsText}` : "",
+        ].join("\n");
+
+        const HARD_CLI_RE = /拆镜|拆成|加一镜|加镜|插镜|前插|后插|插新段|加楔子|楔子|删段|整段重|整集|重构|新角色|加个.{0,6}(?:角色|人|主管|老板|同事)|换场景|参考图|参考影片/;
+
+        let parsedOut = null;
+        let usedModel = cfg.fastEditModel;
+        let sumErr = "整理失败";
+        for (const mdl of fastEditQueue) {
+          try {
+            const upstream = await fetch(cfg.endpoint, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${cfg.apiKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                model: mdl,
+                stream: false,
+                thinking: { type: "disabled" },
+                temperature: 0.2,
+                messages: [
+                  { role: "system", content: sumSys },
+                  { role: "user", content: `请整理以下讨论记录：\n\n${transcript}` },
+                ],
+              }),
+            });
+            if (!upstream.ok) {
+              sumErr = `${mdl} HTTP ${upstream.status}`;
+              continue;
+            }
+            const data = await upstream.json();
+            const rawTxt = String(data?.choices?.[0]?.message?.content || "").trim();
+            const jsonMatch = rawTxt.match(/\{[\s\S]*\}/);
+            if (!jsonMatch) {
+              sumErr = `${mdl} 返回非 JSON`;
+              continue;
+            }
+            const obj = JSON.parse(jsonMatch[0]);
+            if (obj && Array.isArray(obj.items)) {
+              parsedOut = obj;
+              usedModel = mdl;
+              break;
+            }
+          } catch (err) {
+            sumErr = `${mdl}: ${err?.message || err}`;
+          }
+        }
+        if (!parsedOut) {
+          sendJson(res, 500, { ok: false, error: sumErr });
+          return;
+        }
+        // Layer 2 代码硬规则兜底防误判（支持单镜无台词删镜进快车道，其余删/插/拆一律兜底进 CLI）
+        const shotMap = new Map(shotsArr.map((s) => [Number(s.shotNo), s]));
+        const guardedItems = (parsedOut.items || []).map((it) => {
+          const sNos = Array.isArray(it.shotNos) ? it.shotNos.map(Number).filter(Boolean) : [];
+          const instr = String(it.instruction || "").trim();
+          const validIntents = new Set(["edit_split", "delete_shot", "insert_before", "insert_after"]);
+          let shotIntent = validIntents.has(it.shotIntent) ? it.shotIntent : "edit_split";
+          if (shotIntent === "edit_split") {
+            if (/删镜|删掉|删除(?:第|镜)?\d+/.test(instr)) shotIntent = "delete_shot";
+            else if (/前插|之前插|前面加一镜|前面插入/.test(instr)) shotIntent = "insert_before";
+            else if (/后插|之后插|后面加一镜|后面插入/.test(instr)) shotIntent = "insert_after";
+          }
+          const validEpActs = new Set(["review_all", "insert_segment", "delete_segment", "cover"]);
+          let episodeAction = validEpActs.has(it.episodeAction) ? it.episodeAction : null;
+          if (!episodeAction && /插新段|加楔子|插入一段|段首插入|新片段/.test(instr)) {
+            episodeAction = "insert_segment";
+          }
+
+          let lane = it.lane === "fast" ? "fast" : "cli";
+          let laneReason = String(it.laneReason || "").trim();
+          const isAdjacentTwo = sNos.length === 2 && Math.abs(sNos[1] - sNos[0]) === 1;
+
+          if (shotIntent === "delete_shot") {
+            if (sNos.length === 1) {
+              const targetShot = shotMap.get(sNos[0]);
+              const dlg = String(targetShot?.dialogue || "").trim();
+              const hasRealDlg = Boolean(dlg && !/^无/.test(dlg));
+              if (hasRealDlg) {
+                lane = "cli";
+                laneReason = "规则兜底：被删镜含台词，需核对剧本";
+              } else if (lane === "fast") {
+                laneReason = laneReason || "单镜无台词删镜+自动补衔接";
+              }
+            } else {
+              lane = "cli";
+              laneReason = "规则兜底：连删多镜需走CLI";
+            }
+          } else if (lane === "fast") {
+            if (shotIntent === "insert_before" || shotIntent === "insert_after" || episodeAction === "insert_segment" || episodeAction === "delete_segment") {
+              lane = "cli";
+              laneReason = "规则兜底：插镜/插删段需走CLI";
+            } else if (!sNos.length || sNos.length >= 3 || (sNos.length === 2 && !isAdjacentTwo)) {
+              lane = "cli";
+              laneReason = "规则兜底：涉及多镜/整段范围";
+            } else if (it.scopeMode === "episode" || it.scopeMode === "segment") {
+              lane = "cli";
+              laneReason = "规则兜底：整段/整集范围";
+            } else if (HARD_CLI_RE.test(instr)) {
+              lane = "cli";
+              laneReason = "规则兜底：涉及结构或新资产改动";
+            }
+          }
+          return { ...it, shotNos: sNos, shotIntent, episodeAction, lane, laneReason };
+        });
+        sendJson(res, 200, { ok: true, model: usedModel, summary: parsedOut.summary || "", items: guardedItems });
+        return;
+      }
+
+      // /api/discuss/fast-edit：⚡秒改快车道（默认 glm-5.4；支持单镜/相邻2镜微调 及 单镜无台词删镜+自动修衔接，不读说明书不走 CLI）
+      const targetShotNos = Array.isArray(body?.targetShotNos) ? body.targetShotNos.map(Number).filter(Boolean) : [];
+      const instruction = String(body?.instruction || "").trim();
+      const fastIntent = String(body?.shotIntent || "edit_split").trim();
+      if (!targetShotNos.length || !instruction || !shotsArr.length) {
+        sendJson(res, 400, { ok: false, error: "秒改快车道缺少目标镜号、修改指令或当前段分镜数据" });
+        return;
+      }
+      const minNo = Math.min(...targetShotNos);
+      const maxNo = Math.max(...targetShotNos);
+      const windowShots = shotsArr.filter((s) => Number(s.shotNo) >= minNo - 1 && Number(s.shotNo) <= maxNo + 1);
+      const windowText = windowShots
+        .map((s) => {
+          const roleTag = targetShotNos.includes(Number(s.shotNo)) ? "【🎯目标镜】" : "【🔗相邻衔接参考镜】";
+          return [
+            `${roleTag} [镜头${s.shotNo}] ${s.duration}s | ${s.title || ""} | ${s.camera || ""}`,
+            `【极速动势与拆招与肢体表演】：${s.action || ""}`,
+            `【锚定特效与碰撞】：${s.vfx || "无特效与碰撞"}`,
+            `【受击反馈与对手反应】：${s.reaction || "无"}`,
+            `【环境反馈】：${s.env || "无"}`,
+            `【音效】：${s.sfx || "无"}`,
+            `【台词】：${s.dialogue || "无对白"}`,
+          ].join("\n");
+        })
+        .join("\n\n");
+
+      const isDeleteMode = fastIntent === "delete_shot" && targetShotNos.length === 1;
+      const fastSys = isDeleteMode
+        ? [
+            "你是短剧导演审片台的「⚡ 秒改快车道 · 删镜与接缝修复器」。",
+            "严格遵守以下铁律：",
+            `1. 必须在 shotOps 中包含 {"op":"delete","shotNo":${targetShotNos[0]},"reason":"一句话说明删镜理由"}。`,
+            "2. 必须仔细检查后一镜的【承接上镜...】、动作起势与音效：如果后一镜引用了被删镜的动作或道具导致衔接断层/卡顿，必须在 shotOps 中附带一条 {\"op\":\"update\",\"shotNo\":后一镜号,...}，仅微调衔接字句使其顺滑承接前一镜，其余字段照抄原文！严禁破坏【时间｜地点｜光影】和【画面左侧/中央/右侧/深处】方位锚点。",
+            "3. 仅输出严格 JSON，不要 markdown 代码块，不要多余解释，格式如下：",
+            '{"understoodIntent":"一句话概括","howToRealize":"一句话说明删镜及如何修顺前后镜转场衔接","continuityCheck":{"status":"ripple_adapt","entryNote":"...","exitNote":"...","rippleWarning":""},"shotOps":[{"op":"delete","shotNo":4,"reason":"..."},{"op":"update","shotNo":5,"duration":2.0,"camera":"...","action":"...","vfx":"...","reaction":"...","env":"...","sfx":"...","dialogue":"..."}]}',
+          ].join("\n")
+        : [
+            "你是短剧导演审片台的「⚡ 秒改快车道」微调执行器。",
+            "严格遵守以下铁律：",
+            "1. 风格与格式 100% 锁死：action 必须沿用原镜头的【时间｜地点｜光影】、【承接上镜...】及【画面左侧/中央/右侧/深处】空间方位写法；严禁添加画外字幕/花字或背景音乐（BGM）。",
+            "2. 只改该改的字段：若导演只要求顺台词，其余字段（camera/action/vfx/reaction/env/sfx/duration）必须严格照抄原文一字不动。",
+            "3. 自动连戏联动：改完目标镜后，必须主动核查前后相邻参考镜的【承接上镜...】、姿态（如闭眼/睁眼）、道具、视线。若目标镜改动导致相邻镜穿帮，直接把该相邻镜也放进 multiShotChanges 中，仅微调衔接字句，其余字段照抄原文！未受影响的相邻镜不要放进 multiShotChanges。",
+            "4. 仅输出严格 JSON，不要 markdown 代码块，不要多余解释，格式如下：",
+            '{"understoodIntent":"一句话概括理解","howToRealize":"一句话说明改了什么及是否顺手修了相邻镜衔接","continuityCheck":{"status":"ok|ripple_adapt","entryNote":"与上镜衔接说明","exitNote":"与下镜衔接说明","rippleWarning":""},"multiShotChanges":[{"shotNo":6,"duration":2.4,"camera":"...","action":"...","vfx":"无特效与碰撞","reaction":"...","env":"...","sfx":"...","dialogue":"..."}]}',
+          ].join("\n");
+
+      let fastParsed = null;
+      let fastModel = cfg.fastEditModel;
+      let fastErr = "秒改请求失败";
+      const tFast0 = Date.now();
+      for (const mdl of fastEditQueue) {
+        try {
+          const upstream = await fetch(cfg.endpoint, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${cfg.apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model: mdl,
+              stream: false,
+              thinking: { type: "disabled" },
+              temperature: 0.25,
+              messages: [
+                { role: "system", content: fastSys },
+                { role: "user", content: `${windowText}\n\n【导演修改指令】\n${instruction}` },
+              ],
+            }),
+          });
+          if (!upstream.ok) {
+            fastErr = `${mdl} HTTP ${upstream.status}`;
+            continue;
+          }
+          const data = await upstream.json();
+          const rawTxt = String(data?.choices?.[0]?.message?.content || "").trim();
+          const jsonMatch = rawTxt.match(/\{[\s\S]*\}/);
+          if (!jsonMatch) {
+            fastErr = `${mdl} 返回非 JSON`;
+            continue;
+          }
+          const obj = JSON.parse(jsonMatch[0]);
+          const validFast = isDeleteMode
+            ? Boolean(obj && Array.isArray(obj.shotOps) && obj.shotOps.some((o) => o?.op === "delete"))
+            : Boolean(obj && Array.isArray(obj.multiShotChanges) && obj.multiShotChanges.length);
+          if (validFast) {
+            fastParsed = obj;
+            fastModel = mdl;
+            break;
+          }
+        } catch (err) {
+          fastErr = `${mdl}: ${err?.message || err}`;
+        }
+      }
+      if (!fastParsed) {
+        sendJson(res, 500, { ok: false, error: fastErr });
+        return;
+      }
+      const elapsedSec = ((Date.now() - tFast0) / 1000).toFixed(1);
+      sendJson(res, 200, {
+        ok: true,
+        model: fastModel,
+        elapsedMs: Date.now() - tFast0,
+        aiResponse: {
+          status: "proposed",
+          engine: `fast_${fastModel}`,
+          understoodIntent: fastParsed.understoodIntent || instruction.slice(0, 60),
+          howToRealize: `⚡ 秒改快车道（${fastModel} · ${elapsedSec}s）：${fastParsed.howToRealize || "已完成微调与连戏核查"}`,
+          continuityCheck: fastParsed.continuityCheck || { status: "ok", entryNote: "", exitNote: "", rippleWarning: "" },
+          shotOps: isDeleteMode ? fastParsed.shotOps : null,
+          multiShotChanges: isDeleteMode ? [] : fastParsed.multiShotChanges,
+          proposedChanges: !isDeleteMode && fastParsed.multiShotChanges.length === 1 ? fastParsed.multiShotChanges[0] : null,
+        },
+      });
       return;
     }
 

@@ -67,7 +67,7 @@ FORBIDDEN_SAFETY_WORDS = (
 DISALLOWED_PROP_CARDS: tuple[str, ...] = ()
 
 SEG_HEADER_RE = re.compile(r"^###\s+第\s*(\d+)\s*段[^\n]*")
-DIALOGUE_LINE_RE = re.compile(r"^([^「“\n：:]+)[：:]\s*[「“](.+)[」”]\s*$")
+DIALOGUE_LINE_RE = re.compile(r"^([^「“\n：:]+)[：:]\s*[「“](.+)[」”](?:\s*[（(][^）)\n]+[）)])*\s*$")
 QUOTED_SPAN_RE = re.compile(r"[「“]([^」”]+)[」”]")
 CJK_ALNUM_RE = re.compile(r"[\u4e00-\u9fff0-9A-Za-z]")
 VAGUE_DIALOGUE_CHECKS = (
@@ -239,12 +239,12 @@ def validate_script(md_path: Path) -> int:
 
         print(f"✅ [{seg_title}] 核验通过: {seg_dialogue_cnt} 句台词")
 
-    if not (4 <= seg_count <= 7):
-        print(f"⚠️ 全集段数为 {seg_count} 段（常规建议 4～7 段）")
+    if not (3 <= seg_count <= 16):
+        print(f"⚠️ 全集段数为 {seg_count} 段（v3.0 弹性区间 3～16 段）")
         warnings += 1
-    if total_dialogue_chars < 250 or total_dialogue_chars > 720:
+    if total_dialogue_chars < 220 or total_dialogue_chars > 1600:
         print(
-            f"⚠️ 纯台词总字数 {total_dialogue_chars} 字超出安全区间（推荐 380～650 字，兼容硬警戒 250～720 字）"
+            f"⚠️ 纯台词总字数 {total_dialogue_chars} 字超出常规区间（v3.0 弹性区间 220～1600 字）"
         )
         warnings += 1
 
