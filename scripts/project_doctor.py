@@ -12,7 +12,29 @@ import sys
 import urllib.parse
 import urllib.request
 
-APP_DATA = "/Users/zhishu/Desktop/墨鱼丸工作台.app/Contents/Resources/app/data"
+def _resolve_moyuwan_data():
+    env_p = os.environ.get("MOYUWAN_APP_PATH", "").strip()
+    candidates = []
+    if env_p:
+        if env_p.endswith(".app"):
+            candidates.append(os.path.join(env_p, "Contents", "Resources", "app", "data"))
+        elif env_p.endswith("/data"):
+            candidates.append(env_p)
+        else:
+            candidates.append(os.path.join(env_p, "data"))
+    home = os.path.expanduser("~")
+    candidates.extend([
+        os.path.join(home, "Desktop", "墨鱼丸工作台.app", "Contents", "Resources", "app", "data"),
+        "/Applications/墨鱼丸工作台.app/Contents/Resources/app/data",
+        os.path.join(home, "Applications", "墨鱼丸工作台.app", "Contents", "Resources", "app", "data"),
+    ])
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return candidates[0]
+
+
+APP_DATA = _resolve_moyuwan_data()
 LIBRARY = os.path.join(APP_DATA, "drama-library.json")
 MAP_FILE = os.path.join(APP_DATA, "multi-project-map.json")
 BRIDGE_FILE = os.path.join(APP_DATA, ".runtime-bridge.json")

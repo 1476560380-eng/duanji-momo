@@ -6,6 +6,7 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TOOL_ROOT, getWs, resolveRulesFile } from "./workspace_context.mjs";
@@ -13,7 +14,22 @@ import { TOOL_ROOT, getWs, resolveRulesFile } from "./workspace_context.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = TOOL_ROOT;
 
-export const APP_ROOT = "/Users/zhishu/Desktop/墨鱼丸工作台.app/Contents/Resources/app";
+export function resolveMoyuwanAppRoot() {
+  const envRaw = (process.env.MOYUWAN_APP_PATH || "").trim();
+  const candidates = [];
+  if (envRaw) {
+    candidates.push(envRaw.endsWith(".app") ? path.join(envRaw, "Contents", "Resources", "app") : envRaw);
+  }
+  const home = os.homedir();
+  candidates.push(
+    path.join(home, "Desktop", "墨鱼丸工作台.app", "Contents", "Resources", "app"),
+    "/Applications/墨鱼丸工作台.app/Contents/Resources/app",
+    path.join(home, "Applications", "墨鱼丸工作台.app", "Contents", "Resources", "app")
+  );
+  return candidates.find((p) => fs.existsSync(p)) || candidates[0];
+}
+
+export const APP_ROOT = resolveMoyuwanAppRoot();
 export const MOYUWAN_DATA_DIR = path.join(APP_ROOT, "data");
 export const MOYUWAN_MEDIA_DIR = path.join(MOYUWAN_DATA_DIR, "media");
 export const LIBRARY_FILE = path.join(MOYUWAN_DATA_DIR, "drama-library.json");

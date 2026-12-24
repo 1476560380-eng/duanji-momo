@@ -2,7 +2,16 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_PATH="/Users/zhishu/Desktop/墨鱼丸工作台.app"
+APP_PATH="${MOYUWAN_APP_PATH:-}"
+if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+  for cand in "$HOME/Desktop/墨鱼丸工作台.app" "/Applications/墨鱼丸工作台.app" "$HOME/Applications/墨鱼丸工作台.app"; do
+    if [ -d "$cand" ]; then
+      APP_PATH="$cand"
+      break
+    fi
+  done
+fi
+APP_PATH="${APP_PATH:-$HOME/Desktop/墨鱼丸工作台.app}"
 BRIDGE_FILE="$APP_PATH/Contents/Resources/app/data/.runtime-bridge.json"
 SYNC_SCRIPT="$SCRIPT_DIR/sync_to_moyuwan.mjs"
 

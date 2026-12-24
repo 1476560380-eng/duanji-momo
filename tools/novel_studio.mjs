@@ -1006,22 +1006,24 @@ export function buildStage1ScriptFromUnitPrompt({ fileName, epNum = 1, action = 
   }
 
   return {
-    title: `✍️Stage 1 正式剧本 · 第${epStr}集（大纲已拍板）`,
+    title: `✍️Wave 1 正式剧本＋V6.3拆段 · 第${epStr}集（大纲已拍板）`,
     prompt: [
-      `导演已在审片台「📖 小说原著」正式拍板通过 Stage 0 单元大纲 \`${unitPath}\`${note.trim() ? `（附加指示：${note.trim()}）` : ""}！`,
-      `请立即按大觉工作流 v2.3.0 manual（手动审片台极速直通）启动 **Stage 1（script_writer）**，单集产出 **第 ${epStr} 集正式分集剧本**！`,
+      `导演已在审片台「📖 小说原著」正式拍板通过单元大纲 \`${unitPath}\`${note.trim() ? `（附加指示：${note.trim()}）` : ""}！`,
+      `请立即按大觉工作流 v3.1.0 manual 启动 **Wave 1（script_writer）**，单集直出 **第 ${epStr} 集正式分集剧本 ＋ V6.3 事件拆段 ＋ 第三节 SSOT 唯一纯资产白名单与固定音色表**！`,
       ``,
       `### 必读文件（严禁读取 director_skill/SKILL.md）`,
-      `1. 已拍板单元大纲：\`${unitPath}\``,
-      `2. 剧本改编规范：\`${path.join(ws.root, "rules_and_guides", "script_adaptation_guide.md")}\``,
-      `3. 本剧专属品味 DNA：\`${path.join(ws.root, "rules_and_guides", "taste_script.md")}\``,
-      `4. 资产与进度账本：\`${path.join(ws.root, "context_and_assets", "assets_and_progress.md")}\``,
-      `5. 用 \`python3 "${path.join(ws.root, "scripts", "locate_chapters.py")}" --workspace "${ws.root}"\` 定位并读完第 ${epStr} 集对应原著章节原文。`,
+      `1. 编排总纲：\`${path.join(ws.root, "rules_and_guides", "multi_agent_workflow.md")}\``,
+      `2. 已拍板单元大纲：\`${unitPath}\``,
+      `3. 剧本改编规范：\`${path.join(ws.root, "rules_and_guides", "script_adaptation_guide.md")}\``,
+      `4. V6.3 纯拆分计时规范：\`${path.join(ws.root, "rules_and_guides", "segment_splitter_v63.md")}\``,
+      `5. 本剧专属品味 DNA：\`${path.join(ws.root, "rules_and_guides", "taste_script.md")}\``,
+      `6. 资产与进度账本：\`${path.join(ws.root, "context_and_assets", "assets_and_progress.md")}\``,
+      `7. 用 \`python3 "${path.join(ws.root, "scripts", "locate_chapters.py")}" --workspace "${ws.root}"\` 定位并读完第 ${epStr} 集对应原著章节原文。`,
       ``,
       `### 落盘与质检要求`,
-      `1. 直接落盘正式文件 \`${path.join(ws.scriptDir, `第${epStr}集_分集剧本.md`)}\`（按审片台标准格式含「一、逐段节拍表」「二、新增资产」「三、本集人物与任务清单」「四、完整分集表演剧本（每段附戏份标签/爽感强度/爽感抓力/人物行动）」与文末《本集交接因果卡》）；`,
-      `2. 落盘后实跑 \`python3 "${path.join(ws.root, "scripts", "validate_script.py")}" "${path.join(ws.scriptDir, `第${epStr}集_分集剧本.md`)}"\` 确保 0 Error；`,
-      `3. 落盘后审片台会自动热刷新并在「② 剧本分镜」以纯剧本模式打开供导演审戏试听，**严禁未经剧本拍板擅自进 Stage 2 拆分镜**。`,
+      `1. 直接落盘正式文件 \`${path.join(ws.scriptDir, `第${epStr}集_分集剧本.md`)}\`（含第三节 SSOT 唯一资产白名单＋去情绪化固定音色、第四节 V6.3 拆段正文 17～30s 装箱、第五节 15s→5s 同帧断头台与第六节《本集交接因果卡》）；`,
+      `2. 落盘后实跑 \`python3 "${path.join(ws.root, "scripts", "validate_script.py")}" "${path.join(ws.scriptDir, `第${epStr}集_分集剧本.md`)}"\` 确保 0 Error 0 Warning；`,
+      `3. 落盘后按 v3.1.0 三路并行（A前半段分镜 + B后半段分镜 + C增量资产卡，签发 5 项切缝硬契约）推进或等待审片台确认。`,
     ].join("\n"),
   };
 }

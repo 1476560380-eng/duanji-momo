@@ -1,0 +1,11 @@
+{
+  "apiKey": "YOUR_ZHIPU_API_KEY_HERE",
+  "model": "cogview-3-flash",
+  "size": "1344x768",
+  "discussApiKey": "YOUR_ZHIPU_DISCUSS_API_KEY_OR_SAME_AS_APIKEY",
+  "discussModel": "glm-5.3",
+  "discussFallbacks": ["glm-5.3-flash", "glm-5.4"],
+  "fastEditModel": "glm-5.4",
+  "fastEditFallbacks": ["glm-5.3", "glm-5.3-flash"],
+  "discussEndpoint": "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+}

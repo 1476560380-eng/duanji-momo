@@ -45,8 +45,8 @@
        3. 清空 `unpushed_episodes`。
 4. **换窗接力行为**：
    - 写完 `.handoff/LATEST.md` 与 `.handoff/history/<timestamp>-<slug>.md`，重置新窗口的 `window_used: 0`；
-   - **手动模式**：调用 `create-handoff-conversation.sh` 时**不带 `--prompt`**，创建空白待机新窗口交由用户切换；
-   - **自动模式（且未达 `target_episode`）**：调用 `create-handoff-conversation.sh` 时**带上 `--prompt`**，指示新窗口读取 `.handoff/LATEST.md`、`.handoff/relay_state.json` 与本协议后直接开跑。
+   - **手动模式**：调用仓库内置 `bash scripts/create_handoff_conversation.sh` 时**不带 `--prompt`**，创建空白待机新窗口交由用户切换；
+   - **自动模式（且未达 `target_episode`）**：调用仓库内置 `bash scripts/create_handoff_conversation.sh` 时**带上 `--prompt`**，指示新窗口读取 `.handoff/LATEST.md`、`.handoff/relay_state.json` 与本协议后直接开跑。
 
 ---
 

@@ -14,6 +14,7 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   REPO_ROOT,
+  MOYUWAN_DATA_DIR,
   SCRIPT_DIR,
   STORYBOARD_DIR,
   REVIEW_DIR,
@@ -231,7 +232,13 @@ const SUBDIRS = new Proxy(
 runWithWorkspace("default", () => {});
 
 // === Gemini 图片 API 本地额度账本（严格仅允许图片模型，严禁视频模型） ===
-const GEMINI_API_BIN = "/Users/zhishu/.local/bin/gemini-api";
+const GEMINI_API_BIN = [
+  (process.env.GEMINI_API_BIN || "").trim(),
+  path.join(os.homedir(), ".local", "bin", "gemini-api"),
+  "/opt/homebrew/bin/gemini-api",
+  "/usr/local/bin/gemini-api",
+  "gemini-api",
+].filter(Boolean).find((p) => (p === "gemini-api" ? true : fs.existsSync(p)));
 const GEMINI_LEDGER_PATH = path.join(__dirname, ".gemini_image_ledger.json");
 const GEMINI_IMAGE_MODELS = {
   "gemini-nano-banana-2.1": {
@@ -1931,7 +1938,7 @@ const server = http.createServer((req, res) => {
       // -0.5 Moyuwan Live Bridge Proxy (server-side token auth — never leaks token into URL; works in both Electron & Chrome)
       if ((pathname === "/api/moyuwan/push-staging" || pathname === "/api/moyuwan/open-popout") && req.method === "POST") {
         const body = (await readJsonBody(req)) || {};
-        const bridgePath = "/Users/zhishu/Desktop/墨鱼丸工作台.app/Contents/Resources/app/data/.runtime-bridge.json";
+        const bridgePath = path.join(MOYUWAN_DATA_DIR, ".runtime-bridge.json");
         let bridge = null;
         try {
           if (fs.existsSync(bridgePath)) {
@@ -1985,7 +1992,8 @@ const server = http.createServer((req, res) => {
         }
         // Offline / busy fallback: drop pending_staging.json so Moyuwan absorbs it automatically on startup
         const revDir = path.join(
-          "/Users/zhishu/Desktop/墨鱼丸工作台.app/Contents/Resources/app/data/dramas",
+          MOYUWAN_DATA_DIR,
+          "dramas",
           targetDramaId,
           "revisions"
         );
@@ -5315,10 +5323,10 @@ const server = http.createServer((req, res) => {
         fileName: docName,
         epNum,
         note: String(body?.note || ""),
-        nextStep: `Stage 2：按已定稿剧本写第${epStr}集分镜 → 质检 → 出资产卡 → 同步墨鱼丸`,
+        nextStep: `Wave 2：按已定稿剧本 v3.1.0 三路并行（前半分镜+后半分镜+增量资产卡）→ 四脚本校验+切缝复查 → 免重启推墨鱼丸`,
         prompt: [
           `导演已在审片台「② 剧本分镜」定稿第${epStr}集剧本 \`${path.join(wsCur.scriptDir, path.basename(docName))}\`。`,
-          `请按大觉工作流 v2.3.0 manual 进入 Stage 2：重读磁盘最新剧本 → 按 director_skill/SKILL.md 单棒顺写 \`03_分镜成品/第${epStr}集.md\` → 跑 validate_storyboard.py + check_continuity.py → Stage 3 抽提更新账本 → Stage 4 出 MJ/GPT 双轨资产卡 → 同步墨鱼丸 → 跑 project_doctor.py 全绿后汇报。`,
+          `请按大觉工作流 v3.1.0 manual（\`rules_and_guides/multi_agent_workflow.md\`）执行 Wave 2–3：读取剧本第三节 SSOT 白名单并签发切缝硬契约 → 常规集（≥7段）三路并行派发 A前半段分镜 / B后半段分镜+资产汇总 / C本集增量 MJ+GPT 双轨资产卡 → 合并并实跑 validate_moyuwan_contract.py + validate_storyboard.py + check_continuity.py + validate_asset_cards.py（全 0 Error 0 Warning）→ 人工 5 秒复查切缝 2 镜 → 更新账本并 \`sync_to_moyuwan.mjs --staging\` 免重启推送 → \`project_doctor.py\` 全绿后汇报。`,
         ].join("\n"),
       });
       sendJson(res, 200, { ok: true, gateEventId: evt.id, controllerListening: isControllerListening(wsCur) });

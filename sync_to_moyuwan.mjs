@@ -18,6 +18,7 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { execSync } from "node:child_process";
@@ -25,7 +26,22 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const APP_ROOT = "/Users/zhishu/Desktop/墨鱼丸工作台.app/Contents/Resources/app";
+function resolveMoyuwanAppRoot() {
+  const envRaw = (process.env.MOYUWAN_APP_PATH || "").trim();
+  const candidates = [];
+  if (envRaw) {
+    candidates.push(envRaw.endsWith(".app") ? path.join(envRaw, "Contents", "Resources", "app") : envRaw);
+  }
+  const home = os.homedir();
+  candidates.push(
+    path.join(home, "Desktop", "墨鱼丸工作台.app", "Contents", "Resources", "app"),
+    "/Applications/墨鱼丸工作台.app/Contents/Resources/app",
+    path.join(home, "Applications", "墨鱼丸工作台.app", "Contents", "Resources", "app")
+  );
+  return candidates.find((p) => fs.existsSync(p)) || candidates[0];
+}
+
+const APP_ROOT = resolveMoyuwanAppRoot();
 const DATA_DIR = path.join(APP_ROOT, "data");
 const LIBRARY_FILE = path.join(DATA_DIR, "drama-library.json");
 const ACTIVE_JOB_STATUSES = new Set(["running", "queued", "pending", "submitting", "processing"]);

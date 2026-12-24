@@ -210,7 +210,7 @@
       id: `da_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       role: "assistant",
       content: "",
-      model: "glm-5.3-flash",
+      model: "glm-5.3",
       ttftMs: null,
       streaming: true,
       createdAt: new Date().toISOString(),
@@ -249,7 +249,7 @@
         }
         const metaEl = document.querySelector(`[data-discuss-meta="${assistantItem.id}"]`);
         if (metaEl && assistantItem.ttftMs != null) {
-          metaEl.textContent = `${assistantItem.model || "glm-5.3-flash"} · ${(assistantItem.ttftMs / 1000).toFixed(2)}s`;
+          metaEl.textContent = `${assistantItem.model || "glm-5.3"} · ${(assistantItem.ttftMs / 1000).toFixed(2)}s`;
         }
       };
 
@@ -342,7 +342,7 @@
         dc.discussPlan = {
           segKey: getDiscussKey(v),
           summary: data.summary || `共整理出 ${items.length} 条明确修改项`,
-          model: data.model || "glm-5.3-flash",
+          model: data.model || "glm-5.3",
           items,
         };
       }
@@ -456,7 +456,7 @@
     render();
 
     if (fastJobs.length) {
-      toast(`⚡ 正在通过 5.3 Flash 秒改快车道处理 ${fastJobs.length} 条微调（预计 3~5 秒）…`);
+      toast(`⚡ 正在通过 glm-5.4 秒改快车道处理 ${fastJobs.length} 条微调（预计 3~6 秒）…`);
       await Promise.all(
         fastJobs.map(async (job) => {
           try {
@@ -1227,7 +1227,7 @@
 
       <div class="dc-view-strip">
         <div class="dc-view-tabs">
-          <button class="dc-vtab dc-vtab-discuss active" data-dcv="discuss" title="轻量讨论区（智谱 glm-5.3-flash 秒回，不改稿不落盘）">💬 讨论</button>
+          <button class="dc-vtab dc-vtab-discuss active" data-dcv="discuss" title="轻量讨论区（智谱 glm-5.3 秒回，不改稿不落盘）">💬 讨论</button>
           <button class="dc-vtab" data-dcv="seg">改稿 (<span id="dcSegCnt">0</span>)</button>
           <button class="dc-vtab" data-dcv="all">整集 (<span id="dcAllCnt">0</span>)</button>
         </div>
@@ -1254,7 +1254,7 @@
         <div id="dcRefCompact" class="dc-ref-compact hidden"></div>
         <input id="dcFileInput" type="file" accept="image/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v" hidden />
         <div class="dc-input-row">
-          <textarea id="dcInput" class="dc-textarea" rows="2" placeholder="💬 直接口述或打字聊怎么改（glm-5.3-flash 秒回，不改稿不落盘）…"></textarea>
+          <textarea id="dcInput" class="dc-textarea" rows="2" placeholder="💬 直接口述或打字聊怎么改（glm-5.3 秒回 · 秒改用 glm-5.4）…"></textarea>
           <div class="dc-input-btns">
             <div class="dc-input-btn-sub">
               <button id="dcAttachBtn" class="btn btn-xs btn-ghost dc-attach-btn" title="点选本地参考影片(.mp4/.mov)或参考图">📎</button>
@@ -1727,7 +1727,7 @@
       if (isDiscuss && !dc.pendingRef) {
         dcSendMainBtn.textContent = dc.discussStreaming ? "回复中…" : "💬 讨论 ↵";
         dcSendMainBtn.classList.add("dc-btn-discuss-primary");
-        dcSendMainBtn.title = "Enter 发送到轻量讨论区（glm-5.3-flash 秒回，不改稿不落盘）";
+        dcSendMainBtn.title = "Enter 发送到轻量讨论区（glm-5.3 秒回，不改稿不落盘）";
       } else {
         dcSendMainBtn.textContent = "发送 ↵";
         dcSendMainBtn.classList.remove("dc-btn-discuss-primary");
@@ -1739,7 +1739,7 @@
     }
     if (dcInputEl) {
       dcInputEl.placeholder = isDiscuss
-        ? "💬 直接口述或打字聊怎么改（glm-5.3-flash 秒回 · 不改稿不落盘）…"
+        ? "💬 直接口述或打字聊怎么改（glm-5.3 秒回 · 秒改用 glm-5.4）…"
         : "直接口述或打字说怎么改（可拖入参考图或参考影片 .mp4/.mov）…";
     }
     if (discussBar) {
@@ -1775,7 +1775,7 @@
       if (!msgs.length && !plan) {
         const curPlayShot = shots[b.state.reelShotIdx] || null;
         stream.innerHTML = `<div class="dc-empty">
-          <strong>💬 轻量讨论区 · glm-5.3-flash 秒回（不改稿、不落盘）</strong><br/>
+          <strong>💬 轻量讨论区 · glm-5.3 秒回（秒改走 glm-5.4 · 不改稿不落盘）</strong><br/>
           ① 自动同步 <strong>上一集回顾 + 本集梗概 + 本段分镜与时间线秒数</strong>（当前正看：${esc(v?.title || "当前段")}${curPlayShot ? ` · 镜${curPlayShot.shotNo}` : ""}）<br/>
           ② 直接按 <strong>🎤 口述</strong> 或打字聊改法，绝不强行为了改而改<br/>
           ③ 聊定后点下方 <strong>📝 整理修改单</strong>，确认后一键派发给对应位置执行
@@ -1796,8 +1796,8 @@
               </div>`;
             }
             const metaTxt = m.ttftMs != null
-              ? `${m.model || "glm-5.3-flash"} · ${(m.ttftMs / 1000).toFixed(2)}s`
-              : m.model || "glm-5.3-flash";
+              ? `${m.model || "glm-5.3"} · ${(m.ttftMs / 1000).toFixed(2)}s`
+              : m.model || "glm-5.3";
             return `<div class="dc-discuss-bubble is-assistant">
               <div class="dc-discuss-hd">
                 <span class="dc-discuss-tag">🤖 讨论助手</span>

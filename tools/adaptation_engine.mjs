@@ -9,6 +9,7 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
@@ -18,11 +19,13 @@ const FFMPEG_BIN = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "ffmpeg
   p === "ffmpeg" ? true : fs.existsSync(p)
 );
 const GEMINI_CLI_BIN = [
-  "/Users/zhishu/.npm-global/bin/gemini",
+  (process.env.GEMINI_CLI_BIN || "").trim(),
+  path.join(os.homedir(), ".npm-global", "bin", "gemini"),
+  path.join(os.homedir(), ".local", "bin", "gemini"),
   "/opt/homebrew/bin/gemini",
   "/usr/local/bin/gemini",
   "gemini",
-].find((p) => (p === "gemini" ? true : fs.existsSync(p)));
+].filter(Boolean).find((p) => (p === "gemini" ? true : fs.existsSync(p)));
 
 export const TECHNIQUE_PRESETS = {
   fight_action: {

@@ -1,5 +1,10 @@
 # 版本更新记录（CHANGELOG）
 
+## v3.1.1（2026-12-25）— 跨电脑 100% 可移植加固版（零硬编码 ＋ 内置自动接力 ＋ 全景装机手册）
+- **解除全部 8 处本机 `/Users/zhishu` 硬编码**：[sync_to_moyuwan.mjs](sync_to_moyuwan.mjs)、[tools/moyuwan_adapter.mjs](tools/moyuwan_adapter.mjs)、[tools/review_server.mjs](tools/review_server.mjs)、[scripts/project_doctor.py](scripts/project_doctor.py)、[scripts/repair_moyuwan_variants.py](scripts/repair_moyuwan_variants.py)、[一键同步到墨鱼丸.command](一键同步到墨鱼丸.command) 全面改为自动探测 `MOYUWAN_APP_PATH` / `~/Desktop` / `/Applications`；[tools/review_server.mjs](tools/review_server.mjs) 与 [tools/adaptation_engine.mjs](tools/adaptation_engine.mjs) 改为动态探测 `gemini-api` / `gemini`。
+- **内置自动切窗接力与多项目重绑脚本**：新增 [scripts/create_handoff_conversation.sh](scripts/create_handoff_conversation.sh)（不再依赖本机全局 `~/.gemini/config/skills/`）与 [scripts/link_workspace.py](scripts/link_workspace.py)（换电脑 1 秒修复剧目软链或一键开新剧）。
+- **审片台派单升级与配置模板补齐**：[tools/novel_studio.mjs](tools/novel_studio.mjs) 与 [tools/review_server.mjs](tools/review_server.mjs) 内部派单指令全面升级对齐 `v3.1.0` 三路并行流程；同步提交 `tools/review_ui/director_chat_panel.js` & `index.html` 的 `glm-5.3`/`glm-5.4` UI 对齐更新；新增 [tools/.zhipu_config.example.json](tools/.zhipu_config.example.json) 与 [tools/.framethrower_config.example.json](tools/.framethrower_config.example.json) 模板，并重写全景 [README.md](README.md) 与新电脑 5 分钟迁移装机手册。
+
 ## v3.1.0（2026-12-25）— 三路并行高速生产流水线 ＋ 5 项切缝硬契约 ＋ 单元化换窗防衰减
 - **编排架构升级（[multi_agent_workflow.md](rules_and_guides/multi_agent_workflow.md)）**：将常规单集（`≥ 7 段`）由单棒顺序生成升级为 **Wave 1（剧本＋V6.3切段＋死锁 SSOT 白名单）→ 总控签发切缝硬契约 → Wave 2 三路盲跑并行（A 路前半段分镜 ＋ B 路后半段分镜 ＋ C 路增量 3D CG 资产卡）→ Wave 3 合并四脚本校验 ＋ 切缝 2 镜人工复核 ＋ 零重启 Live Bridge 推墨鱼丸**；经《创世神》第 03 集全量盲测实证单集墙钟由 ~20 分钟降至 **~11–12 分钟（提速 ~42%）**，零修补原始合稿一枪通过全套 4 脚本 0 Error 0 Warning、资产名与音色 0 漂移。
 - **同场景极限压测落地「5 项切缝硬契约 ＋ 切缝 2 镜人工兜底」**：A/B 压测实证裸奔拆分即便通过 `validate_storyboard.py` 仍会在同场景连续动作处发生 180° 越轴镜像翻转、桌面小道具蒸发与信息音轨音色漂移；新版明确规定“分镜最多拆 2 路、优先天然大换场切缝、同场景必锁 5 项硬契约（分钟级时钟 / 景别避撞 / 左右空间轴线 / 桌面关键小物件坐标 / 末镜起手姿势），合并后总控强制 5 秒复查切缝 2 镜”。
