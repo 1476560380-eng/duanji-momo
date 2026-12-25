@@ -1,5 +1,9 @@
 # 版本更新记录（CHANGELOG）
 
+## v3.1.2（2026-12-25）— 审片台 v2.4.13-comedy（智谱整集标重点＋交叉审查＋搞笑标签＋高光热力条＋Gemini 全局 FIFO 生图队列）
+- **🔥 重点镜头智谱梳理与交叉审查（[tools/review_server.mjs](tools/review_server.mjs) / [tools/review_ui/app.js](tools/review_ui/app.js) / [styles.css](tools/review_ui/styles.css) / [index.html](tools/review_ui/index.html) / [director_chat_panel.js](tools/review_ui/director_chat_panel.js)）**：新增 `POST /api/highlights/analyze`，智谱自动通读整集拎出最值钱的 15%～25% 核心镜头并交叉审查硬伤（本地永久缓存不重复扣费）；支持 **⚔️ 打戏 / 🔥 高燃 / 😂 搞笑 / ⭐ 名场面** 四类标签、全集高光分布热力条（1 秒看穿冷场）、分类筛选、跨段速跳、监视器顶部 `☆` 手标以及“只给重点镜生图”省额度模式。
+- **🍌 Gemini 1K/2K 全局 FIFO 后台排队生图通道**：支持切镜 / 切段 / 切剧连续提交生图任务，不覆盖草稿、不撞 API 限流。
+
 ## v3.1.1（2026-12-25）— 跨电脑 100% 可移植加固版（零硬编码 ＋ 内置自动接力 ＋ 全景装机手册）
 - **解除全部 8 处本机 `/Users/zhishu` 硬编码**：[sync_to_moyuwan.mjs](sync_to_moyuwan.mjs)、[tools/moyuwan_adapter.mjs](tools/moyuwan_adapter.mjs)、[tools/review_server.mjs](tools/review_server.mjs)、[scripts/project_doctor.py](scripts/project_doctor.py)、[scripts/repair_moyuwan_variants.py](scripts/repair_moyuwan_variants.py)、[一键同步到墨鱼丸.command](一键同步到墨鱼丸.command) 全面改为自动探测 `MOYUWAN_APP_PATH` / `~/Desktop` / `/Applications`；[tools/review_server.mjs](tools/review_server.mjs) 与 [tools/adaptation_engine.mjs](tools/adaptation_engine.mjs) 改为动态探测 `gemini-api` / `gemini`。
 - **内置自动切窗接力与多项目重绑脚本**：新增 [scripts/create_handoff_conversation.sh](scripts/create_handoff_conversation.sh)（不再依赖本机全局 `~/.gemini/config/skills/`）与 [scripts/link_workspace.py](scripts/link_workspace.py)（换电脑 1 秒修复剧目软链或一键开新剧）。

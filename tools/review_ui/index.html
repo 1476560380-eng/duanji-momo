@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>导演审片台 v2.4.6 · 墨鱼丸伴生工作台</title>
-  <link rel="stylesheet" href="/styles.css?v=2.4.6" />
+  <link rel="stylesheet" href="/styles.css?v=2.4.13" />
   <link rel="stylesheet" href="/creation.css?v=2.4.6" />
   <link rel="stylesheet" href="/framethrower_drawer.css?v=2.4.6" />
   <link rel="stylesheet" href="/director_chat_panel.css?v=2.4.13" />
@@ -677,6 +677,9 @@
                 <button id="geminiQuotaPill" type="button" class="btn btn-xs btn-ghost" title="点击查看 Gemini 图片 API 本月估算额度、切换模型与设置硬上限（仅图片模型，严禁视频）" style="border:1px solid rgba(250,204,21,0.38);background:rgba(250,204,21,0.1);color:#fde047;font-variant-numeric:tabular-nums;white-space:nowrap;">🍌 $0.00/$100 · 0张</button>
                 <button id="aiGenFramesMenuBtn" class="btn btn-xs btn-success" title="让 AI 自动生成 16:9 独立分镜画面">🎨 AI生画面 ▾</button>
                 <div id="aiGenFramesMenu" class="ai-gen-menu hidden">
+                  <button type="button" class="ai-gen-opt" data-mode="gemini_highlights" style="color:#fde68a;font-weight:600;">🔥 Gemini 1K 仅生本集重点镜（打戏/高燃/搞笑/名场面 · 省75%）</button>
+                  <button type="button" class="ai-gen-opt" data-mode="gemini_board">🧩 Gemini 完整分镜整图（1张不动·省额度）</button>
+                  <div style="height:1px;background:rgba(255,255,255,0.08);margin:4px 0;"></div>
                   <button type="button" class="ai-gen-opt" data-mode="gemini_episode">🍌 Gemini 1K 生成整集（缺/过期）</button>
                   <button type="button" class="ai-gen-opt" data-mode="gemini_fast">🍌 Gemini 1K 逐镜（当前段·约$0.034/张）</button>
                   <button type="button" class="ai-gen-opt" data-mode="gemini_stale">🍌 Gemini 1K 仅补绘过期 / 缺失镜</button>
@@ -702,6 +705,7 @@
             <!-- 上侧 · 镜头运动 HUD -->
             <div id="cameraHudBar" class="camera-hud-bar" style="position:relative;">
               <span id="hudShotBadge" class="hud-shot-badge">镜 1 / 7 · 2.0s</span>
+              <button id="hudHighlightBtn" type="button" class="hud-hl-btn is-none" title="点击手动标/切本镜为重点（⚔️打戏 / 🔥高燃 / 😂搞笑 / ⭐名场面）">☆</button>
               <span id="hudCameraText" class="hud-camera-text">镜头运动参数加载中…</span>
               <button id="hudVfxBadge" type="button" class="hud-vfx-pill is-none" title="点击查看特效/反馈详情或口述加特效">○ 无特效</button>
               <span id="hudTtsOverflowBadge" class="hud-tts-overflow hidden" title="当前镜头配音真实时长超出分镜标称时长，已自动读完不断句"></span>
@@ -1696,7 +1700,22 @@
     </div>
   </div>
 
-  <script src="/app.js?v=2.4.6"></script>
+  <!-- 🔥 本集重点（打戏 / 高燃 / 名场面）智谱交叉审查与速跳抽屉 -->
+  <div id="highlightsModal" class="modal-backdrop hidden">
+    <div class="modal-card hl-modal-card">
+      <div class="modal-hd">
+        <span class="hd-title" id="hlModalTitle">🔥 本集重点 · 打戏 / 高燃 / 搞笑 / 名场面</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span id="hlMetaBadge" class="muted-xs"></span>
+          <button id="hlRescanBtn" type="button" class="btn btn-xs btn-accent" title="调用智谱 glm-5.4 独立通读整集分镜，重新标注打戏/高燃/搞笑/名场面并交叉审查">✨ 智谱标重点 + 审查</button>
+          <button id="hlCloseBtn" type="button" class="btn btn-xs btn-icon-only"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+        </div>
+      </div>
+      <div id="hlModalBody" class="hl-modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=2.4.13"></script>
   <script src="/creation.js?v=2.4.6"></script>
   <script src="/remix_v22.js?v=2.4.6"></script>
   <script src="/dual_deck_v22.js?v=2.4.6"></script>

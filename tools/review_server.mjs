@@ -424,6 +424,7 @@ function saveGeminiShotToDraft(item, actualFileName, chosenModel) {
       const draft = loadDraft(item.dramaId);
       if (!draft.segmentState) draft.segmentState = {};
       const segSt = draft.segmentState[item.videoId] || {};
+      segSt.preferStaticBoard = false;
       segSt.shotImages = {
         ...(segSt.shotImages || {}),
         [String(item.shotNo)]: {
@@ -442,6 +443,63 @@ function saveGeminiShotToDraft(item, actualFileName, chosenModel) {
       saveDraft(item.dramaId, draft);
     });
   } catch {}
+}
+
+function saveGeminiBoardToDraft(item, actualFileName, actualPath, chosenModel) {
+  try {
+    runWithWorkspace(item.workspaceId, () => {
+      const draft = loadDraft(item.dramaId);
+      if (!draft.segmentState) draft.segmentState = {};
+      const segSt = draft.segmentState[item.videoId] || {};
+      const list = Array.isArray(segSt.storyboardImages) ? segSt.storyboardImages : [];
+      const entry = {
+        id: `board_${Date.now().toString(36)}`,
+        name: `${item.segTitle || "本段"} 完整分镜整图`,
+        url: `/api/review-media/storyboards/${encodeURIComponent(actualFileName)}`,
+        absPath: actualPath || "",
+        engine: chosenModel,
+        isGrid: true,
+        staticBoard: true,
+        shotCount: item.boardShotCount || 0,
+        createdAt: new Date().toISOString(),
+      };
+      segSt.storyboardImages = [entry, ...list.filter((x) => x.url !== entry.url)];
+      segSt.preferStaticBoard = true;
+      draft.segmentState[item.videoId] = segSt;
+      saveDraft(item.dramaId, draft);
+    });
+  } catch {}
+}
+
+function buildGeminiBoardPrompt(resolvedStyleHint, shots, useRefs) {
+  const n = Math.max(1, shots.length);
+  const gridDesc =
+    n <= 4
+      ? "2列×2行（4格）"
+      : n <= 6
+        ? "3列×2行（6格）"
+        : n <= 9
+          ? "3列×3行（9格）"
+          : n <= 12
+            ? "4列×3行（12格）"
+            : "4列×4行（16格）";
+  const panelLines = shots.slice(0, 16).map((s, idx) => {
+    const no = s.shotNo || idx + 1;
+    const cam = s.camera ? `[${String(s.camera).slice(0, 40)}] ` : "";
+    const body = String(s.action || s.title || "").replace(/\s+/g, " ").trim().slice(0, 140);
+    return `第${no}格：${cam}${body}`;
+  });
+  return [
+    resolvedStyleHint,
+    `请生成一张完整的 16:9 电影级分镜头故事板整图（Storyboard Contact Sheet），采用整齐的${gridDesc}网格排布，按从左到右、从上到下的顺序依次绘制本段全部 ${n} 个镜头。`,
+    `每个分镜格之间用极细黑色边框清晰分隔，仅在每格左上角标注极小编号（1、2、3…），画面内不要出现对白字幕、水印或多余说明文字。`,
+    useRefs.length
+      ? `请严格保持参考图中主要角色的外貌、发型、服装与整体美术风格在所有格子中高度统一。`
+      : `请保持所有格子中角色形象、服装、光影氛围与画风高度连贯统一。`,
+    `各镜头画面内容：\n${panelLines.join("\n")}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function syncGeminiStatusToFile(frameReqFile) {
@@ -478,7 +536,9 @@ function startGeminiQueueWorkers() {
           const item = geminiQueue.shift();
           if (!item) break;
           const remainAfter = geminiQueue.length;
-          geminiQueueState.currentSegTitle = `${item.segTitle} · 镜${item.shotNo}${remainAfter > 0 ? `（排队 ${remainAfter}）` : ""}`;
+          geminiQueueState.currentSegTitle = item.isFullBoard
+            ? `${item.segTitle} · 完整分镜整图${remainAfter > 0 ? `（排队 ${remainAfter}）` : ""}`
+            : `${item.segTitle} · 镜${item.shotNo}${remainAfter > 0 ? `（排队 ${remainAfter}）` : ""}`;
           geminiQueueState.updatedAt = new Date().toISOString();
           syncGeminiStatusToFile(item.frameReqFile);
 
@@ -498,8 +558,11 @@ function startGeminiQueueWorkers() {
           let ok = false;
           let lastErr = "";
           try {
-            fs.mkdirSync(item.framesDir, { recursive: true });
-            const outTarget = path.join(item.framesDir, `${item.reqId}_${item.safeSegTag}_shot_${item.padNo}.png`);
+            const targetDir = item.isFullBoard ? item.storyboardsDir : item.framesDir;
+            fs.mkdirSync(targetDir, { recursive: true });
+            const outTarget = item.isFullBoard
+              ? path.join(targetDir, `${item.reqId}_${item.safeSegTag}_board.png`)
+              : path.join(targetDir, `${item.reqId}_${item.safeSegTag}_shot_${item.padNo}.png`);
             for (let attempt = 0; attempt < 3; attempt++) {
               if (geminiQueueState.cancelled) break;
               try {
@@ -517,7 +580,7 @@ function startGeminiQueueWorkers() {
                   timestamp: new Date().toISOString(),
                   month: getCurrentMonthStr(),
                   kind: "image",
-                  mode: "standard",
+                  mode: item.isFullBoard ? "full_board" : "standard",
                   model: item.model,
                   size: item.size,
                   aspect_ratio: "16:9",
@@ -525,9 +588,15 @@ function startGeminiQueueWorkers() {
                   cost_usd: estCost,
                   output_path: actualPath,
                   response_id: meta?.response_id || "",
-                  prompt_preview: `${item.segTitle} 镜${item.shotNo}: ${String(item.shotTitle || item.prompt || "").slice(0, 60)}`,
+                  prompt_preview: item.isFullBoard
+                    ? `${item.segTitle} 完整分镜整图 (${item.boardShotCount || 0}镜)`
+                    : `${item.segTitle} 镜${item.shotNo}: ${String(item.shotTitle || item.prompt || "").slice(0, 60)}`,
                 });
-                saveGeminiShotToDraft(item, actualFileName, item.model);
+                if (item.isFullBoard) {
+                  saveGeminiBoardToDraft(item, actualFileName, actualPath, item.model);
+                } else {
+                  saveGeminiShotToDraft(item, actualFileName, item.model);
+                }
                 geminiQueueState.completedCount++;
                 ok = true;
                 break;
@@ -5548,12 +5617,14 @@ const server = http.createServer((req, res) => {
       fs.mkdirSync(ws.reviewDir, { recursive: true });
       fs.writeFileSync(FRAME_REQ_FILE, JSON.stringify(reqPayload, null, 2), "utf8");
 
-      // 🍌 Gemini 1K 图片 API 全局 FIFO 后台排队通道（可切镜/切段/切剧连续提交，不覆盖、不撞限流、严禁视频）
+      // 🍌 Gemini 1K/2K 图片 API 全局 FIFO 后台排队通道（可切镜/切段/切剧连续提交，不覆盖、不撞限流、严禁视频）
       const isGeminiMode =
         reqPayload.mode === "gemini_fast" ||
         reqPayload.mode === "gemini_stale" ||
         reqPayload.mode === "gemini_single" ||
-        reqPayload.mode === "gemini_episode";
+        reqPayload.mode === "gemini_episode" ||
+        reqPayload.mode === "gemini_highlights" ||
+        reqPayload.mode === "gemini_board";
       if (isGeminiMode) {
         if (!fs.existsSync(GEMINI_API_BIN)) {
           sendJson(res, 400, { ok: false, error: `未找到 gemini-api CLI（${GEMINI_API_BIN}）` });
@@ -5564,7 +5635,10 @@ const server = http.createServer((req, res) => {
           body.geminiModel && GEMINI_IMAGE_MODELS[body.geminiModel] && !GEMINI_VIDEO_BLOCK_RE.test(String(body.geminiModel))
             ? String(body.geminiModel)
             : quotaNow.defaultModel;
-        const chosenSize = "1K";
+        const chosenSize =
+          reqPayload.mode === "gemini_board" && GEMINI_IMAGE_MODELS[chosenModel]?.standard?.["2K"]
+            ? "2K"
+            : "1K";
         if (quotaNow.spentUsd >= quotaNow.hardCapUsd) {
           sendJson(res, 400, {
             ok: false,
@@ -5618,6 +5692,43 @@ const server = http.createServer((req, res) => {
           const tVid = t.videoId || reqPayload.videoId;
           const tSegTitle = t.segTitle || reqPayload.segTitle || "seg";
           const safeSegTag = String(tSegTitle).replace(/[^a-zA-Z0-9\u4e00-\u9fff]+/g, "");
+          if (reqPayload.mode === "gemini_board") {
+            const dedupeKey = `${ws.id}::${reqPayload.dramaId}::${tVid}::board`;
+            if (geminiActiveKeys.has(dedupeKey)) {
+              skippedDup++;
+              continue;
+            }
+            const shotKey = `${tVid}::board`;
+            const boardShots = Array.isArray(t.shots) ? t.shots : [];
+            const prompt = buildGeminiBoardPrompt(resolvedStyleHint, boardShots, useRefs);
+            geminiActiveKeys.add(dedupeKey);
+            geminiActiveShotKeys.add(shotKey);
+            geminiQueue.push({
+              key: dedupeKey,
+              shotKey,
+              isFullBoard: true,
+              boardShotCount: boardShots.length,
+              reqId: reqPayload.id,
+              workspaceId: ws.id,
+              dramaId: reqPayload.dramaId,
+              videoId: tVid,
+              segTitle: tSegTitle,
+              safeSegTag,
+              shotNo: 0,
+              padNo: "board",
+              shotHash: "",
+              shotTitle: "完整分镜整图",
+              prompt,
+              model: chosenModel,
+              size: chosenSize,
+              useRefs,
+              framesDir: ws.subdirs.frames,
+              storyboardsDir: ws.subdirs.storyboards,
+              frameReqFile: FRAME_REQ_FILE,
+            });
+            addedCount++;
+            continue;
+          }
           for (const s of t.shots || []) {
             const shotNo = Number(s.shotNo || 1);
             const dedupeKey = `${ws.id}::${reqPayload.dramaId}::${tVid}::${shotNo}`;
@@ -5665,7 +5776,9 @@ const server = http.createServer((req, res) => {
           geminiQueueState.totalCount += addedCount;
           if (!geminiQueueState.currentSegTitle) {
             const first = geminiQueue[0];
-            geminiQueueState.currentSegTitle = first ? `${first.segTitle} · 镜${first.shotNo}` : reqPayload.segTitle;
+            geminiQueueState.currentSegTitle = first
+              ? (first.isFullBoard ? `${first.segTitle} · 完整分镜整图` : `${first.segTitle} · 镜${first.shotNo}`)
+              : reqPayload.segTitle;
           }
         }
         syncGeminiStatusToFile(FRAME_REQ_FILE);
@@ -6660,6 +6773,173 @@ const server = http.createServer((req, res) => {
           proposedChanges: !isDeleteMode && fastParsed.multiShotChanges.length === 1 ? fastParsed.multiShotChanges[0] : null,
         },
       });
+      return;
+    }
+
+    // ==================== 🔥 智谱整集标重点（打戏 / 高燃 / 名场面）+ 独立交叉审查 ====================
+    if (pathname === "/api/highlights/analyze" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const dramaId = String(body?.dramaId || "").trim();
+      const docName = String(body?.docName || "").trim();
+      if (!dramaId) {
+        sendJson(res, 400, { ok: false, error: "缺少 dramaId" });
+        return;
+      }
+      const cfgPath = path.join(path.dirname(fileURLToPath(import.meta.url)), ".zhipu_config.json");
+      let zCfg = {};
+      try {
+        if (fs.existsSync(cfgPath)) zCfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {};
+      } catch {}
+      const apiKey = String(zCfg.discussApiKey || process.env.ZHIPU_DISCUSS_API_KEY || zCfg.apiKey || process.env.ZHIPU_API_KEY || "").trim();
+      if (!apiKey) {
+        sendJson(res, 400, { ok: false, error: "未配置智谱 API Key（tools/.zhipu_config.json）" });
+        return;
+      }
+      const endpoint = String(zCfg.discussEndpoint || "https://open.bigmodel.cn/api/paas/v4/chat/completions").trim();
+      const primaryModel = String(zCfg.fastEditModel || "glm-5.4").trim();
+      const fallbacks = Array.isArray(zCfg.fastEditFallbacks) && zCfg.fastEditFallbacks.length
+        ? zCfg.fastEditFallbacks.map((x) => String(x || "").trim()).filter(Boolean)
+        : ["glm-5.3", "glm-5.3-flash"];
+      const modelQueue = [...new Set([primaryModel, ...fallbacks])];
+
+      const drama = await loadDramaData(dramaId);
+      const docVideos = (drama.videos || [])
+        .filter((v) => !docName || v.docName === docName)
+        .sort((a, b) => Number(a.segNum || 0) - Number(b.segNum || 0));
+      if (!docVideos.length) {
+        sendJson(res, 400, { ok: false, error: "当前集没有可分析的分镜段落" });
+        return;
+      }
+
+      const totalShots = docVideos.reduce((acc, v) => acc + (v.shots || []).length, 0);
+      const epDump = docVideos
+        .map((v) => {
+          const shotsStr = (v.shots || [])
+            .map((s) => {
+              const vfxClean = s.vfx && !/^无/.test(String(s.vfx).trim()) ? ` | 特效:${String(s.vfx).slice(0, 70)}` : "";
+              const dlgClean = s.dialogue && s.dialogue !== "无对白" ? ` | 台词:${String(s.dialogue).slice(0, 55)}` : "";
+              return `  镜${s.shotNo}(${s.duration}s)[${s.camera || ""}] ${s.title || ""}：${String(s.action || "").slice(0, 110)}${vfxClean}${dlgClean}`;
+            })
+            .join("\n");
+          return `## 第${String(v.segNum).padStart(2, "0")}段（${v.duration || 0}s · ${(v.shots || []).length}镜）${v.outerMeta?.scene ? `｜场景：${v.outerMeta.scene}` : ""}\n${shotsStr}`;
+        })
+        .join("\n\n");
+
+      const minPick = Math.max(4, Math.round(totalShots * 0.12));
+      const maxPick = Math.max(10, Math.min(32, Math.round(totalShots * 0.28)));
+      const sysPrompt = [
+        "你是资深 AI 漫剧/短剧独立第三方审片总监与视效监制。你的任务是通读整集分镜，为导演干脆利落地筛出最值得砸时间、砸高精模型/参考片预算的「王炸重点镜头」，并顺手做一次硬核交叉审查。",
+        "【严苛筛选标准（绝不泛滥全标！）】",
+        `- 全集共 ${totalShots} 镜，只允许挑出最值钱的 ${minPick}~${maxPick} 个重点镜（严禁把普通对话过场塞进来！）。`,
+        "- 仅分 4 类：",
+        '  1. "fight"（⚔️ 打戏）：实质搏斗、扑杀交锋、追逃闪避、重击碰撞、高难动作调度；',
+        '  2. "hype"（🔥 高燃）：大场面奇观、史诗降临、实力碾压爆发、开篇/集尾王炸钩子；',
+        '  3. "comedy"（😂 搞笑）：沙雕爆笑、反差笑点、无厘头神吐槽、好玩有意思的整活/脑洞/喜感微表情；',
+        '  4. "iconic"（⭐ 名场面）：非纯搞笑的经典情绪高潮、角色封神定妆、出圈金句、大反转悬念瞬间。',
+        "【交叉审查铁律】",
+        "- 对挑出的每一个重点镜，诚实判断 auditStatus：",
+        '  - "ok"：镜头编排顺滑、物理动作塞得下、张力或喜感足，值得直接上高精出图/挂参考；',
+        '  - "warn"：存在真问题才标（例如：打戏单镜动作塞太满易穿模卡顿、打斗因果不清；搞笑镜卡点拖沓或很适合加 2D 搞笑特效点睛如冷汗/黑线/乌鸦/速度线；台词过长拖垮爆点节奏），并给出 1 句可直接执行的最轻改法，绝不强行挑刺！',
+        "- 再用 1 句大白话写 episodePacingVerdict：直指本集「燃点 + 笑点」双曲线分布（开头钩子够不够猛、中段哪几段偏冷场、笑点够不够密、集尾够不够炸）。",
+        "【严格输出纯 JSON（不要 markdown 代码块，不要任何多余文字）】",
+        '{"episodePacingVerdict":"一句话全集燃点与笑点节奏诊断","items":[{"segNum":1,"shotNo":10,"type":"hype","reason":"8~16字看点","auditStatus":"ok","auditNote":"一句审片建议或制作/搞笑特效点睛提示"}]}',
+      ].join("\n");
+
+      let parsed = null;
+      let usedModel = primaryModel;
+      let lastErr = "智谱分析失败";
+      const t0 = Date.now();
+      for (const mdl of modelQueue) {
+        try {
+          const upstream = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model: mdl,
+              stream: false,
+              thinking: { type: "disabled" },
+              temperature: 0.25,
+              messages: [
+                { role: "system", content: sysPrompt },
+                { role: "user", content: `【剧名】${drama.name}｜【集数文档】${docName || "当前集"}\n\n${epDump}` },
+              ],
+            }),
+          });
+          if (!upstream.ok) {
+            lastErr = `${mdl} HTTP ${upstream.status}`;
+            continue;
+          }
+          const data = await upstream.json();
+          const rawTxt = String(data?.choices?.[0]?.message?.content || "").trim();
+          const jm = rawTxt.match(/\{[\s\S]*\}/);
+          if (!jm) {
+            lastErr = `${mdl} 返回非 JSON`;
+            continue;
+          }
+          const obj = JSON.parse(jm[0]);
+          if (obj && Array.isArray(obj.items)) {
+            parsed = obj;
+            usedModel = mdl;
+            break;
+          }
+        } catch (err) {
+          lastErr = `${mdl}: ${err?.message || err}`;
+        }
+      }
+      if (!parsed) {
+        sendJson(res, 500, { ok: false, error: lastErr });
+        return;
+      }
+
+      // 校验每个 item 确实存在于当前集分镜中，去重并按段号/镜号排序
+      const validSegMap = new Map(docVideos.map((v) => [Number(v.segNum), v]));
+      const seenKeys = new Set();
+      const cleanItems = [];
+      for (const it of parsed.items || []) {
+        const sn = Number(it?.segNum || 0);
+        const shNo = Number(it?.shotNo || 0);
+        const vObj = validSegMap.get(sn);
+        if (!vObj) continue;
+        const shObj = (vObj.shots || []).find((x) => Number(x.shotNo) === shNo);
+        if (!shObj) continue;
+        const key = `${sn}:${shNo}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        const tp = ["fight", "hype", "comedy", "iconic"].includes(String(it.type)) ? String(it.type) : "hype";
+        cleanItems.push({
+          segNum: sn,
+          videoId: vObj.id,
+          segTitle: vObj.title || `第${String(sn).padStart(2, "0")}段`,
+          shotNo: shNo,
+          shotTitle: shObj.title || `镜${shNo}`,
+          duration: shObj.duration || 0,
+          type: tp,
+          reason: String(it.reason || "").trim().slice(0, 48),
+          auditStatus: String(it.auditStatus) === "warn" ? "warn" : "ok",
+          auditNote: String(it.auditNote || "").trim().slice(0, 120),
+        });
+      }
+      cleanItems.sort((a, b) => a.segNum - b.segNum || a.shotNo - b.shotNo);
+
+      const docKey = docName || "__all__";
+      const draft = loadDraft(dramaId);
+      if (!draft.episodeHighlights) draft.episodeHighlights = {};
+      const prevOverrides = draft.episodeHighlights[docKey]?.manualOverrides || {};
+      const record = {
+        analyzedAt: new Date().toISOString(),
+        model: usedModel,
+        elapsedMs: Date.now() - t0,
+        totalShots,
+        episodePacingVerdict: String(parsed.episodePacingVerdict || "").trim().slice(0, 200),
+        items: cleanItems,
+        manualOverrides: prevOverrides,
+      };
+      draft.episodeHighlights[docKey] = record;
+      saveDraft(dramaId, draft);
+      sendJson(res, 200, { ok: true, docKey, highlights: record });
       return;
     }
 

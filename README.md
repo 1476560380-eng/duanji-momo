@@ -1,4 +1,4 @@
-# 大觉漫剧 / 短剧工业化导演工作流 —— 通用母库（v3.1.1）
+# 大觉漫剧 / 短剧工业化导演工作流 —— 通用母库（v3.1.2）
 
 > **核心定位**：一套面向 AI 漫剧 / 3D CG 漫剧 / 真人写实短剧的**端到端自动化工业生产引擎**。
 > 覆盖 **原著拆解 → 5 集单元大纲 → 改编剧本＋V6.3 事件拆段 → 三路并行电影级分镜＋双轨资产出卡 → 4 重确定性脚本质检 → 导演审片台（智谱快车道＋Antigravity慢车道）→ 墨鱼丸热桥免重启同步 → 2+3 零压缩自动切窗接力** 全链路。
@@ -16,10 +16,11 @@
      │      ├── 交付：sync_to_moyuwan.mjs --staging 走热桥免重启推墨鱼丸 Staging
      │      └── 接力：scripts/create_handoff_conversation.sh 自动开新干净窗接棒
      │
-     ├── 导演审片台（本地 3890 端口 · tools/review_server.mjs + tools/review_ui/）
+     ├── 导演审片台（本地 3890 端口 · v2.4.13-comedy · tools/review_server.mjs + tools/review_ui/）
      │      ├── ⚡ 快车道（直连智谱 API，5 秒响应）：
      │      │      · 💬 轻量讨论区（glm-5.3）· 🔍 一键体检 · ⚡ 单镜/相邻2镜秒改（glm-5.4）
-     │      │      · 智谱快速草图（cogview-3-flash）· ▶ 多角色配音快播（edge-tts）
+     │      │      · 🔥 整集标重点＋交叉审查（⚔️打戏/🔥高燃/😂搞笑/⭐名场面＋高光热力条＋只生重点图）
+     │      │      · 🍌 Gemini 1K/2K 全局 FIFO 后台排队生图 · 智谱草图（cogview-3-flash）· ▶ 快播（edge-tts）
      │      └── 🐢 慢车道 / 重活（回连 Antigravity）：
      │             · 拆镜 / 插段 / 改大纲 / 拍板进下一集 → wait_gate.py 或 CreateConversation
      │

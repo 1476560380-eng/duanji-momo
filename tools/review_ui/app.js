@@ -683,6 +683,486 @@ function focusVfxDictation(shotNo, hasVfx) {
 
 window.ReviewVfxUtils = { hasRealVfx, hasRealFeedback, classifyVfx, focusVfxDictation };
 
+// ==========================================================================
+// 🔥 v2.4.13 重点镜头（⚔️打戏 / 🔥高燃 / ⭐名场面）· 智谱交叉审查 + 跨段速跳 + 只生重点图
+// ==========================================================================
+const HL_META = {
+  fight: { icon: "⚔️", label: "打戏", cls: "hl-fight", order: 0 },
+  hype: { icon: "🔥", label: "高燃", cls: "hl-hype", order: 1 },
+  comedy: { icon: "😂", label: "搞笑", cls: "hl-comedy", order: 2 },
+  iconic: { icon: "⭐", label: "名场面", cls: "hl-iconic", order: 3 },
+};
+const HL_CYCLE = [null, "fight", "hype", "comedy", "iconic"];
+const hlUiState = { scanning: false, filter: "all" };
+
+function getHighlightsDocKey() {
+  return state.currentDocName || "__all__";
+}
+
+function getEpisodeHighlightsRecord() {
+  if (!state.draft) return null;
+  if (!state.draft.episodeHighlights) state.draft.episodeHighlights = {};
+  return state.draft.episodeHighlights[getHighlightsDocKey()] || null;
+}
+
+function ensureEpisodeHighlightsRecord() {
+  if (!state.draft) return null;
+  if (!state.draft.episodeHighlights) state.draft.episodeHighlights = {};
+  const key = getHighlightsDocKey();
+  if (!state.draft.episodeHighlights[key]) {
+    state.draft.episodeHighlights[key] = {
+      analyzedAt: "",
+      model: "",
+      elapsedMs: 0,
+      episodePacingVerdict: "",
+      items: [],
+      manualOverrides: {},
+    };
+  }
+  if (!state.draft.episodeHighlights[key].manualOverrides) {
+    state.draft.episodeHighlights[key].manualOverrides = {};
+  }
+  return state.draft.episodeHighlights[key];
+}
+
+function getMergedEpisodeHighlights() {
+  const rec = getEpisodeHighlightsRecord();
+  if (!rec) return [];
+  const docVideos = getDocVideos();
+  const vidBySeg = new Map(docVideos.map((v) => [Number(v.segNum), v]));
+  const overrides = rec.manualOverrides || {};
+  const map = new Map();
+
+  for (const it of rec.items || []) {
+    const key = `${Number(it.segNum)}:${Number(it.shotNo)}`;
+    const ov = overrides[key];
+    if (ov?.hidden) continue;
+    const vObj = vidBySeg.get(Number(it.segNum));
+    if (!vObj) continue;
+    const shObj = (vObj.shots || []).find((x) => Number(x.shotNo) === Number(it.shotNo));
+    if (!shObj) continue;
+    map.set(key, {
+      ...it,
+      videoId: vObj.id,
+      segTitle: vObj.title || `第${String(it.segNum).padStart(2, "0")}段`,
+      shotTitle: shObj.title || it.shotTitle || `镜${it.shotNo}`,
+      duration: shObj.duration || it.duration || 0,
+      type: ov?.type || it.type || "hype",
+      manual: Boolean(ov?.type),
+    });
+  }
+
+  for (const [key, ov] of Object.entries(overrides)) {
+    if (!ov || ov.hidden || !ov.type || map.has(key)) continue;
+    const [snStr, shStr] = key.split(":");
+    const sn = Number(snStr);
+    const shNo = Number(shStr);
+    const vObj = vidBySeg.get(sn);
+    if (!vObj) continue;
+    const shObj = (vObj.shots || []).find((x) => Number(x.shotNo) === shNo);
+    if (!shObj) continue;
+    map.set(key, {
+      segNum: sn,
+      videoId: vObj.id,
+      segTitle: vObj.title || `第${String(sn).padStart(2, "0")}段`,
+      shotNo: shNo,
+      shotTitle: shObj.title || `镜${shNo}`,
+      duration: shObj.duration || 0,
+      type: ov.type,
+      reason: ov.reason || "导演手动标为重点镜头",
+      auditStatus: "ok",
+      auditNote: "导演手动标记",
+      manual: true,
+    });
+  }
+
+  return [...map.values()].sort((a, b) => a.segNum - b.segNum || a.shotNo - b.shotNo);
+}
+
+function getShotHighlight(v, shotNo) {
+  if (!v || !shotNo) return null;
+  const list = getMergedEpisodeHighlights();
+  return list.find((x) => Number(x.segNum) === Number(v.segNum) && Number(x.shotNo) === Number(shotNo)) || null;
+}
+
+function cycleManualShotHighlight(v, shotNo) {
+  if (!v || !shotNo) return;
+  const rec = ensureEpisodeHighlightsRecord();
+  if (!rec) return;
+  const key = `${Number(v.segNum)}:${Number(shotNo)}`;
+  const cur = getShotHighlight(v, shotNo);
+  const curIdx = cur ? HL_CYCLE.indexOf(cur.type) : 0;
+  const nextType = HL_CYCLE[(curIdx + 1) % HL_CYCLE.length];
+  if (!nextType) {
+    const inAuto = (rec.items || []).some((x) => `${Number(x.segNum)}:${Number(x.shotNo)}` === key);
+    if (inAuto) rec.manualOverrides[key] = { hidden: true };
+    else delete rec.manualOverrides[key];
+    showToast(`已取消 镜${shotNo} 重点标记`);
+  } else {
+    rec.manualOverrides[key] = { type: nextType, updatedAt: new Date().toISOString() };
+    const m = HL_META[nextType];
+    showToast(`${m.icon} 已标 镜${shotNo} 为「${m.label}」`);
+  }
+  scheduleSave();
+  renderSegmentBar();
+  renderTimelineShots(v);
+  const eff = getEffectiveShots(v);
+  renderHudHighlight(v, eff[state.reelShotIdx] || eff[0]);
+  if (!$("highlightsModal")?.classList.contains("hidden")) renderHighlightsModal();
+}
+
+function dismissHighlightItem(segNum, shotNo) {
+  const rec = ensureEpisodeHighlightsRecord();
+  if (!rec) return;
+  const key = `${Number(segNum)}:${Number(shotNo)}`;
+  const inAuto = (rec.items || []).some((x) => `${Number(x.segNum)}:${Number(x.shotNo)}` === key);
+  if (inAuto) rec.manualOverrides[key] = { hidden: true };
+  else delete rec.manualOverrides[key];
+  scheduleSave();
+  renderSegmentBar();
+  const curV = getCurrentVideo();
+  if (curV) {
+    renderTimelineShots(curV);
+    const eff = getEffectiveShots(curV);
+    renderHudHighlight(curV, eff[state.reelShotIdx] || eff[0]);
+  }
+  renderHighlightsModal();
+  showToast(`已移除 第${String(segNum).padStart(2, "0")}段·镜${shotNo} 重点标记`);
+}
+
+function jumpToHighlightShot(item, closeModal = true) {
+  if (!item) return;
+  const docVideos = getDocVideos();
+  const targetV = docVideos.find((x) => x.id === item.videoId || Number(x.segNum) === Number(item.segNum));
+  if (!targetV) return;
+  if (state.activePage !== "edit") switchPage("edit");
+  if (targetV.id !== state.currentVideoId) selectSegment(targetV.id);
+  const shots = getEffectiveShots(targetV);
+  const idx = shots.findIndex((s) => Number(s.shotNo) === Number(item.shotNo));
+  if (idx >= 0) jumpToShotIndex(idx);
+  if (closeModal) $("highlightsModal")?.classList.add("hidden");
+  const m = HL_META[item.type] || HL_META.hype;
+  showToast(`${m.icon} ${targetV.title} · 镜${item.shotNo}｜${item.reason || m.label}`);
+}
+
+function stepHighlightShot(dir = 1) {
+  const list = getMergedEpisodeHighlights();
+  if (!list.length) {
+    openHighlightsModal(true);
+    return;
+  }
+  const curV = getCurrentVideo();
+  const curSeg = Number(curV?.segNum || 0);
+  const curShotNo = Number(getEffectiveShots(curV)[state.reelShotIdx]?.shotNo || 0);
+  let target = null;
+  if (dir > 0) {
+    target = list.find((x) => x.segNum > curSeg || (x.segNum === curSeg && x.shotNo > curShotNo)) || list[0];
+  } else {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const x = list[i];
+      if (x.segNum < curSeg || (x.segNum === curSeg && x.shotNo < curShotNo)) {
+        target = x;
+        break;
+      }
+    }
+    if (!target) target = list[list.length - 1];
+  }
+  if (target) jumpToHighlightShot(target, false);
+}
+
+async function runZhipuHighlightsAnalysis() {
+  if (hlUiState.scanning || !state.currentDramaId) return;
+  hlUiState.scanning = true;
+  renderSegmentBar();
+  const rescanBtn = $("hlRescanBtn");
+  if (rescanBtn) {
+    rescanBtn.disabled = true;
+    rescanBtn.textContent = "⏳ 智谱通读标重点中…";
+  }
+  if (!$("highlightsModal")?.classList.contains("hidden")) renderHighlightsModal();
+  showToast("🔥 智谱正在通读整集分镜，筛选打戏/高燃/名场面并做交叉审查（约 5～10 秒）…");
+  try {
+    const res = await fetch("/api/highlights/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dramaId: state.currentDramaId,
+        docName: state.currentDocName || "",
+      }),
+    }).then((r) => r.json());
+    if (!res.ok) throw new Error(res.error || "分析失败");
+    if (!state.draft.episodeHighlights) state.draft.episodeHighlights = {};
+    state.draft.episodeHighlights[res.docKey || getHighlightsDocKey()] = res.highlights;
+    const cnt = getMergedEpisodeHighlights().length;
+    const warnCnt = getMergedEpisodeHighlights().filter((x) => x.auditStatus === "warn").length;
+    showToast(`✅ 智谱（${res.highlights.model} · ${(res.highlights.elapsedMs / 1000).toFixed(1)}s）已标出 ${cnt} 个重点镜${warnCnt ? `（含 ${warnCnt} 条审查建议）` : "（全部过关）"}`);
+  } catch (err) {
+    showToast(`智谱标重点失败：${err?.message || err}`);
+  } finally {
+    hlUiState.scanning = false;
+    if (rescanBtn) {
+      rescanBtn.disabled = false;
+      rescanBtn.textContent = "✨ 智谱标重点 + 审查";
+    }
+    renderSegmentBar();
+    const curV = getCurrentVideo();
+    if (curV) {
+      renderTimelineShots(curV);
+      const eff = getEffectiveShots(curV);
+      renderHudHighlight(curV, eff[state.reelShotIdx] || eff[0]);
+    }
+    if (!$("highlightsModal")?.classList.contains("hidden")) renderHighlightsModal();
+  }
+}
+
+function renderHudHighlight(v, shot) {
+  const btn = $("hudHighlightBtn");
+  if (!btn) return;
+  if (!v || !shot) {
+    btn.classList.add("hidden");
+    return;
+  }
+  btn.classList.remove("hidden");
+  const hl = getShotHighlight(v, shot.shotNo);
+  if (hl) {
+    const m = HL_META[hl.type] || HL_META.hype;
+    btn.className = `hud-hl-btn ${m.cls}`;
+    btn.textContent = `${m.icon} ${m.label}${hl.auditStatus === "warn" ? " ⚠️" : ""}`;
+    btn.title = [
+      `${m.icon} ${m.label}：${hl.reason || ""}`,
+      hl.auditNote ? `${hl.auditStatus === "warn" ? "⚠️ 审查建议" : "✅ 审查"}：${hl.auditNote}` : "",
+      "（点击切换：打戏 → 高燃 → 搞笑 → 名场面 → 取消）",
+    ].filter(Boolean).join("\n");
+  } else {
+    btn.className = "hud-hl-btn is-none";
+    btn.textContent = "☆";
+    btn.title = "点击手动标本镜为重点（⚔️打戏 / 🔥高燃 / 😂搞笑 / ⭐名场面）";
+  }
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    cycleManualShotHighlight(v, shot.shotNo);
+  };
+}
+
+function openHighlightsModal(autoScanIfEmpty = false) {
+  const modal = $("highlightsModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  renderHighlightsModal();
+  const rec = getEpisodeHighlightsRecord();
+  if (autoScanIfEmpty && (!rec || !rec.analyzedAt) && !hlUiState.scanning) {
+    runZhipuHighlightsAnalysis();
+  }
+}
+
+function renderHighlightsModal() {
+  const body = $("hlModalBody");
+  const titleEl = $("hlModalTitle");
+  const metaEl = $("hlMetaBadge");
+  if (!body) return;
+  const docLabel = (state.currentDocName || "当前集").replace(/\.md$/i, "");
+  if (titleEl) titleEl.textContent = `🔥 ${docLabel} 重点镜头 · 打戏 / 高燃 / 搞笑 / 名场面`;
+
+  const rec = getEpisodeHighlightsRecord();
+  const list = getMergedEpisodeHighlights();
+  const docVideos = getDocVideos();
+  const totalShots = docVideos.reduce((acc, v) => acc + (v.shots || []).length, 0);
+
+  if (metaEl) {
+    metaEl.textContent = rec?.analyzedAt
+      ? `${rec.model || "glm"} · ${list.length}/${totalShots}镜`
+      : `共 ${totalShots} 镜 · 尚未智谱扫描`;
+  }
+
+  if (hlUiState.scanning && !list.length) {
+    body.innerHTML = `<div style="padding:36px 20px;text-align:center;color:var(--text-dim);">
+      <div style="font-size:26px;margin-bottom:8px;">🔥</div>
+      <div style="font-size:13.5px;font-weight:600;color:var(--text-strong);margin-bottom:4px;">智谱正在独立通读整集 ${docVideos.length} 段（共 ${totalShots} 镜）…</div>
+      <div class="muted-xs">筛选核心打戏 / 高燃奇观 / 出圈名场面，并顺手做一轮动作穿模与节奏审查（约 5～10 秒）</div>
+    </div>`;
+    return;
+  }
+
+  if (!list.length) {
+    body.innerHTML = `<div style="padding:32px 20px;text-align:center;">
+      <div style="font-size:28px;margin-bottom:8px;">⚔️ 🔥 ⭐</div>
+      <div style="font-size:13.5px;font-weight:600;color:var(--text-strong);margin-bottom:6px;">还没有梳理本集的打戏与名场面</div>
+      <div class="muted-xs" style="max-width:420px;margin:0 auto 14px;line-height:1.6;">
+        点右上角「✨ 智谱标重点 + 审查」，智谱会通读整集把最值钱的 15%～25% 核心镜头拎出来并顺手查硬伤（结果本地永久缓存，不重复扣费）；你也可以随时在监视器顶部点 ☆ 手动标记。
+      </div>
+      <button type="button" class="btn btn-sm btn-accent" id="hlEmptyStartBtn">✨ 立即用智谱梳理本集重点 + 审查</button>
+    </div>`;
+    $("hlEmptyStartBtn").onclick = () => runZhipuHighlightsAnalysis();
+    return;
+  }
+
+  // 1. 全集高光分布热力条（1 秒看穿冷场）
+  const curV = getCurrentVideo();
+  const bySeg = new Map();
+  for (const it of list) {
+    if (!bySeg.has(it.segNum)) bySeg.set(it.segNum, []);
+    bySeg.get(it.segNum).push(it);
+  }
+  const heatCellsHtml = docVideos
+    .map((v) => {
+      const sn = Number(v.segNum);
+      const arr = bySeg.get(sn) || [];
+      const hasFight = arr.some((x) => x.type === "fight");
+      const hasHype = arr.some((x) => x.type === "hype");
+      const hasComedy = arr.some((x) => x.type === "comedy");
+      const hasIconic = arr.some((x) => x.type === "iconic");
+      const cls = hasFight ? "is-fight" : hasHype ? "is-hot" : hasComedy ? "is-comedy" : hasIconic ? "is-iconic" : "";
+      const icons = [hasFight ? "⚔️" : "", hasHype ? "🔥" : "", hasComedy ? "😂" : "", hasIconic ? "⭐" : ""].filter(Boolean).join("") || "·";
+      const isCur = curV && curV.id === v.id ? "is-cur" : "";
+      const tip = arr.length
+        ? `${v.title}（${arr.length}个重点镜）：${arr.map((x) => `镜${x.shotNo} ${x.reason}`).join("；")}`
+        : `${v.title}（普通文戏/过场，无重点标）`;
+      return `<div class="hl-heat-cell ${cls} ${isCur}" data-heat-vid="${escapeHtml(v.id)}" title="${escapeHtml(tip)}">
+        <span>${String(sn).padStart(2, "0")}</span>
+        <span style="font-size:10px;line-height:1.1;">${icons}</span>
+      </div>`;
+    })
+    .join("");
+
+  const cntFight = list.filter((x) => x.type === "fight").length;
+  const cntHype = list.filter((x) => x.type === "hype").length;
+  const cntComedy = list.filter((x) => x.type === "comedy").length;
+  const cntIconic = list.filter((x) => x.type === "iconic").length;
+  const cntWarn = list.filter((x) => x.auditStatus === "warn").length;
+  const filtered = list.filter((x) => {
+    if (hlUiState.filter === "all") return true;
+    if (hlUiState.filter === "warn") return x.auditStatus === "warn";
+    return x.type === hlUiState.filter;
+  });
+
+  // 统计未出图重点镜数，便于提示省钱额度
+  let needGenCnt = 0;
+  for (const it of list) {
+    const dv = docVideos.find((x) => x.id === it.videoId || Number(x.segNum) === Number(it.segNum));
+    if (!dv) continue;
+    const dSegSt = getSegState(dv.id);
+    const ds = getEffectiveShots(dv).find((x) => Number(x.shotNo) === Number(it.shotNo));
+    if (!ds) continue;
+    const k = String(ds.shotNo);
+    const hasImg = Boolean(dSegSt?.shotImages?.[k]);
+    const savedH = dSegSt?.shotImageHashes?.[k];
+    if (!hasImg || (savedH && savedH !== computeShotHash(ds))) needGenCnt++;
+  }
+
+  body.innerHTML = `
+    <div class="hl-heat-wrap">
+      <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-dim);">
+        <span>📊 全集高光分布热力条（亮格=打戏/高燃/名场面 · 灰格=普通文戏 · 点击直跳）</span>
+        <span>占比 ${totalShots ? Math.round((list.length / totalShots) * 100) : 0}%（${list.length}/${totalShots}镜）</span>
+      </div>
+      <div class="hl-heat-strip">${heatCellsHtml}</div>
+      ${rec?.episodePacingVerdict ? `<div class="hl-verdict">🎯 <strong>节奏诊断：</strong>${escapeHtml(rec.episodePacingVerdict)}</div>` : ""}
+    </div>
+
+    <div class="hl-toolbar">
+      <div class="hl-filters">
+        <button type="button" class="hl-filter-btn ${hlUiState.filter === "all" ? "active" : ""}" data-hl-f="all">全部 (${list.length})</button>
+        <button type="button" class="hl-filter-btn ${hlUiState.filter === "fight" ? "active" : ""}" data-hl-f="fight">⚔️ 打戏 (${cntFight})</button>
+        <button type="button" class="hl-filter-btn ${hlUiState.filter === "hype" ? "active" : ""}" data-hl-f="hype">🔥 高燃 (${cntHype})</button>
+        <button type="button" class="hl-filter-btn ${hlUiState.filter === "comedy" ? "active" : ""}" data-hl-f="comedy">😂 搞笑 (${cntComedy})</button>
+        <button type="button" class="hl-filter-btn ${hlUiState.filter === "iconic" ? "active" : ""}" data-hl-f="iconic">⭐ 名场面 (${cntIconic})</button>
+        ${cntWarn ? `<button type="button" class="hl-filter-btn ${hlUiState.filter === "warn" ? "active" : ""}" data-hl-f="warn" style="color:#fcd34d;">⚠️ 审查建议 (${cntWarn})</button>` : ""}
+      </div>
+      <button type="button" class="btn btn-xs btn-success" id="hlGenOnlyBtn" title="跳过普通文戏，只用 Gemini 1K 给本集标出的重点镜出图（省约75%额度）">
+        🍌 ${needGenCnt > 0 ? `仅生重点镜图 (${needGenCnt}镜)` : "重点镜图已齐全 ✓"}
+      </button>
+    </div>
+
+    <div class="hl-list">
+      ${
+        filtered.length
+          ? filtered
+              .map((it) => {
+                const m = HL_META[it.type] || HL_META.hype;
+                const isWarn = it.auditStatus === "warn";
+                return `<div class="hl-item ${isWarn ? "is-warn" : ""}" data-hl-seg="${it.segNum}" data-hl-shot="${it.shotNo}" data-hl-vid="${escapeHtml(it.videoId)}">
+                  <div class="hl-item-main">
+                    <div class="hl-item-hd">
+                      <span class="hl-type-pill ${m.cls}">${m.icon} ${m.label}</span>
+                      <span>${escapeHtml(it.segTitle)} · 镜${it.shotNo}（${it.duration}s）</span>
+                      <span class="muted-xs" style="font-weight:400;">${escapeHtml(it.shotTitle)}</span>
+                    </div>
+                    <div class="hl-item-reason">${escapeHtml(it.reason || "重点镜头")}</div>
+                    ${
+                      it.auditNote
+                        ? `<div class="hl-item-audit ${isWarn ? "warn" : "ok"}">${isWarn ? "⚠️ 审查建议：" : "✅ 审查："}${escapeHtml(it.auditNote)}</div>`
+                        : ""
+                    }
+                  </div>
+                  <div class="hl-item-acts">
+                    <button type="button" class="btn btn-xs ${isWarn ? "btn-warning" : "btn-ghost"} hl-fix-btn" data-hl-seg="${it.segNum}" data-hl-shot="${it.shotNo}" data-hl-vid="${escapeHtml(it.videoId)}" data-hl-note="${escapeHtml(it.auditNote || it.reason || "")}" title="跳到该镜并把问题直接带入右侧讨论/秒改框">${isWarn ? "⚡ 送去改" : "✎ 精修"}</button>
+                    <button type="button" class="btn btn-xs btn-ghost hl-dismiss-btn" data-hl-seg="${it.segNum}" data-hl-shot="${it.shotNo}" title="不算重点，取消标记">✕</button>
+                  </div>
+                </div>`;
+              })
+              .join("")
+          : `<div class="muted-note" style="text-align:center;padding:20px;">当前筛选下暂无重点镜头</div>`
+      }
+    </div>
+  `;
+
+  body.querySelectorAll("[data-heat-vid]").forEach((el) => {
+    el.onclick = () => {
+      if (state.activePage !== "edit") switchPage("edit");
+      selectSegment(el.dataset.heatVid);
+      $("highlightsModal")?.classList.add("hidden");
+    };
+  });
+  body.querySelectorAll("[data-hl-f]").forEach((btn) => {
+    btn.onclick = () => {
+      hlUiState.filter = btn.dataset.hlF;
+      renderHighlightsModal();
+    };
+  });
+  const genBtn = $("hlGenOnlyBtn");
+  if (genBtn) {
+    genBtn.onclick = () => {
+      $("highlightsModal")?.classList.add("hidden");
+      requestVisualFrames("gemini_highlights");
+    };
+  }
+  body.querySelectorAll(".hl-item").forEach((row) => {
+    row.onclick = (e) => {
+      if (e.target.closest("button")) return;
+      const item = list.find((x) => Number(x.segNum) === Number(row.dataset.hlSeg) && Number(x.shotNo) === Number(row.dataset.hlShot));
+      if (item) jumpToHighlightShot(item, true);
+    };
+  });
+  body.querySelectorAll(".hl-fix-btn").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const item = list.find((x) => Number(x.segNum) === Number(btn.dataset.hlSeg) && Number(x.shotNo) === Number(btn.dataset.hlShot));
+      if (!item) return;
+      jumpToHighlightShot(item, true);
+      if (!state.rightPanelOpen) {
+        state.rightPanelOpen = true;
+        applyPanelVisibility();
+      }
+      const fixMsg = item.auditStatus === "warn" && item.auditNote
+        ? `镜${item.shotNo}（${(HL_META[item.type] || HL_META.hype).label}）按审查建议优化：${item.auditNote}`
+        : `镜${item.shotNo}（${(HL_META[item.type] || HL_META.hype).label}）精修：`;
+      if (window.DirectorChat?.prefillShotFix) {
+        window.DirectorChat.prefillShotFix(item.shotNo, fixMsg, false);
+      } else if ($("annNoteInput")) {
+        $("annNoteInput").value = fixMsg;
+        $("annNoteInput").focus();
+      }
+      showToast(`⚡ 已跳到 镜${item.shotNo} 并带入审查建议，直接发右侧「秒改/讨论」即可！`);
+    };
+  });
+  body.querySelectorAll(".hl-dismiss-btn").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      dismissHighlightItem(Number(btn.dataset.hlSeg), Number(btn.dataset.hlShot));
+    };
+  });
+}
+
 const SCOPE_LABELS = {
   storyboard_only: "🟢 仅改分镜·不动剧本",
   allow_micro_script: "🟡 允许微调剧本",
@@ -1261,7 +1741,28 @@ function applyPanelVisibility() {
 function renderSegmentBar() {
   const videos = getDocVideos();
   const bar = $("segmentBar");
-  bar.innerHTML = videos
+  const hlList = getMergedEpisodeHighlights();
+  const hlWarnCnt = hlList.filter((x) => x.auditStatus === "warn").length;
+  const hlBySeg = new Map();
+  for (const it of hlList) {
+    if (!hlBySeg.has(it.segNum)) hlBySeg.set(it.segNum, new Set());
+    hlBySeg.get(it.segNum).add(it.type);
+  }
+  const hlDockHtml = videos.length
+    ? `<div class="seg-hl-dock">
+        <button type="button" id="segHlOpenBtn" class="seg-hl-trigger ${hlList.length ? "" : "is-empty"} ${hlUiState.scanning ? "is-scanning" : ""}" title="${hlList.length ? `点击查看本集 ${hlList.length} 个打戏/高燃/名场面与智谱交叉审查清单` : "点击调用智谱(glm-5.4)一键标出本集打戏/高燃/名场面并做交叉审查"}">
+          ${hlUiState.scanning ? "⏳ 标重点中…" : hlList.length ? `🔥 重点 ${hlList.length}` : "🔥 标重点"}
+          ${hlWarnCnt ? `<span class="seg-hl-warn-dot" title="${hlWarnCnt} 条智谱审查建议">⚠️${hlWarnCnt}</span>` : ""}
+        </button>
+        ${
+          hlList.length
+            ? `<button type="button" id="segHlPrevBtn" class="seg-hl-step" title="跨段跳到上一个重点镜">‹</button>
+               <button type="button" id="segHlNextBtn" class="seg-hl-step" title="跨段跳到下一个重点镜">›</button>`
+            : ""
+        }
+      </div>`
+    : "";
+  bar.innerHTML = hlDockHtml + videos
     .map((v) => {
       const segSt = getSegState(v.id);
       const revSt = segSt.reviewStatus || (segSt.locked ? "approved" : "editing");
@@ -1299,9 +1800,14 @@ function renderSegmentBar() {
       const vfxSegTag = vfxCnt > 0
         ? `<span class="seg-vfx-chip" title="本段 ${vfxCnt}/${segShots.length} 镜有特效设计">✨${vfxCnt}</span>`
         : "";
+      const segHlTypes = hlBySeg.get(Number(v.segNum));
+      const segHlTag = segHlTypes && segHlTypes.size
+        ? `<span class="seg-hl-icons" title="本段含重点镜头：${[...segHlTypes].map((t) => HL_META[t]?.label || t).join("/")}">${[...segHlTypes].map((t) => HL_META[t]?.icon || "").join("")}</span>`
+        : "";
       return `<button class="seg-pill ${active}" data-vid="${escapeHtml(v.id)}">
         <span class="seg-dot ${dotCls}"></span>
         <span>${escapeHtml(v.title)} (${dispDur}s)</span>
+        ${segHlTag}
         ${vfxSegTag}
         ${statusFlag}
         ${syncFlag}
@@ -1312,6 +1818,12 @@ function renderSegmentBar() {
       </button>`;
     })
     .join("");
+  const openBtn = $("segHlOpenBtn");
+  if (openBtn) openBtn.onclick = () => openHighlightsModal(hlList.length === 0);
+  const prevBtn = $("segHlPrevBtn");
+  if (prevBtn) prevBtn.onclick = () => stepHighlightShot(-1);
+  const nextBtn = $("segHlNextBtn");
+  if (nextBtn) nextBtn.onclick = () => stepHighlightShot(1);
   bar.querySelectorAll(".seg-pill").forEach((btn) => {
     btn.onclick = () => selectSegment(btn.dataset.vid);
   });
@@ -1601,18 +2113,27 @@ async function prepareReelSlices(v) {
     state.currentSlices = [];
     return;
   }
+  const layoutVal = $("gridLayoutSelect")?.value || "auto";
+  if (segSt.preferStaticBoard || boards[0]?.staticBoard || layoutVal === "1") {
+    state.currentSlices = [boards[0].url];
+    return;
+  }
   if (boards.length >= Math.max(2, shots.length)) {
     state.currentSlices = boards.map((b) => b.url);
     return;
   }
-  const rows = inferGridRows(shots.length, $("gridLayoutSelect").value);
+  const rows = inferGridRows(shots.length, layoutVal);
   state.currentSlices = await sliceGridImage(boards[0].url, rows);
 }
 
 function getShotVisualUrl(v, idx, effShot) {
   const aiImg = state.versionView === "ai" && effShot?.aiOverride?.imageUrl ? effShot.aiOverride.imageUrl : null;
-  if (aiImg) return { url: aiImg, isAi: true, isInvalidated: false };
+  if (aiImg) return { url: aiImg, isAi: true, isInvalidated: false, isStaticBoard: false };
   const segSt = v ? getSegState(v.id) : null;
+  // 完整分镜整图静态模式：整段跳转镜1→镜N时画面始终固定为这1张完整分镜图，不切格、不动弹
+  if (segSt?.preferStaticBoard && segSt?.storyboardImages?.[0]?.url) {
+    return { url: segSt.storyboardImages[0].url, isAi: false, isInvalidated: false, isStaticBoard: true };
+  }
   const sKey = String(effShot?.shotNo ?? "");
   // 若该镜已按 AI 方案拍板改写了画面/运镜且尚未重新生图，直接撤下旧图防误导！
   const explicitlyInvalid = Boolean(sKey && segSt?.invalidatedShots?.[sKey]);
@@ -1620,15 +2141,16 @@ function getShotVisualUrl(v, idx, effShot) {
   const chInfo = v && effShot?.shotNo ? getSegmentShotChangeMap(v).get(Number(effShot.shotNo)) : null;
   const approvedHashChanged = Boolean(chInfo?.status === "approved" && savedHash && effShot && savedHash !== computeShotHash(effShot));
   if (explicitlyInvalid || approvedHashChanged) {
-    return { url: null, isAi: false, isInvalidated: true };
+    return { url: null, isAi: false, isInvalidated: true, isStaticBoard: false };
   }
   const adoptedImg = effShot?.aiOverride?.adoptedImageUrl || null;
-  if (adoptedImg) return { url: adoptedImg, isAi: false, isInvalidated: false };
+  if (adoptedImg) return { url: adoptedImg, isAi: false, isInvalidated: false, isStaticBoard: false };
   const rawSingle = segSt?.shotImages?.[sKey];
   const hdSingle = typeof rawSingle === "string" ? rawSingle : rawSingle?.url || null;
-  if (hdSingle) return { url: hdSingle, isAi: false, isInvalidated: false };
+  if (hdSingle) return { url: hdSingle, isAi: false, isInvalidated: false, isStaticBoard: false };
   const slice = state.currentSlices[idx] || (state.currentSlices.length === 1 ? state.currentSlices[0] : null);
-  return { url: slice, isAi: false, isInvalidated: false };
+  const isStatic = Boolean(slice && state.currentSlices.length === 1 && (segSt?.storyboardImages?.[0]?.staticBoard || $("gridLayoutSelect")?.value === "1"));
+  return { url: slice, isAi: false, isInvalidated: false, isStaticBoard: isStatic };
 }
 
 function closeVfxPopover() {
@@ -1711,38 +2233,50 @@ function renderReelActiveShot(v, idx, progressRatio = 0) {
   $("hudShotBadge").textContent = `镜 ${s.shotNo} / ${shots.length} · ${s.duration}s${s.durModified ? " (已调)" : ""}${isFrameStale ? " · ⚠️画面待更新" : ""}`;
   $("hudCameraText").textContent = s.camera || s.title || "（无运镜说明）";
   $("hudAiDiffTag").classList.toggle("hidden", !(state.versionView === "ai" && s.aiOverride));
+  renderHudHighlight(v, s);
   renderHudVfx(s);
 
   // Center Screen Image or Minimal Empty Card (action lives on the LEFT drawer!)
-  const { url: imgUrl, isAi, isInvalidated } = getShotVisualUrl(v, clamped, s);
+  const { url: imgUrl, isAi, isInvalidated, isStaticBoard } = getShotVisualUrl(v, clamped, s);
   const imgEl = $("reelSliceImg");
   const emptyCard = $("reelEmptyCard");
   $("reelAiBadge").classList.toggle("hidden", !isAi);
 
   if (imgUrl) {
-    imgEl.src = imgUrl;
+    imgEl.dataset.staticBoard = isStaticBoard ? "1" : "";
+    if (imgEl.dataset.activeUrl !== imgUrl) {
+      imgEl.src = imgUrl;
+      imgEl.dataset.activeUrl = imgUrl;
+    }
     imgEl.classList.remove("hidden");
     emptyCard.classList.add("hidden");
   } else {
+    imgEl.dataset.staticBoard = "";
+    imgEl.dataset.activeUrl = "";
     imgEl.classList.add("hidden");
     emptyCard.classList.remove("hidden");
     const poolCnt = (state.drama?.moyuwanStoryboardPool || []).length;
     const prog = state.frameGenProgress;
     const activeKeys = Array.isArray(prog?.activeShotKeys) ? prog.activeShotKeys : null;
     const curShotKey = `${v.id}::${s.shotNo}`;
+    const curBoardKey = `${v.id}::board`;
+    const isPendingBoard = Boolean(activeKeys && state.frameGenPending && state.frameGenPending.state === "running" && activeKeys.includes(curBoardKey));
     const isPendingThisSeg = activeKeys
-      ? state.frameGenPending && state.frameGenPending.state === "running" && activeKeys.includes(curShotKey)
+      ? state.frameGenPending && state.frameGenPending.state === "running" && (activeKeys.includes(curShotKey) || activeKeys.includes(curBoardKey))
       : state.frameGenPending && state.frameGenPending.videoId === v.id;
-    const progText =
-      isPendingThisSeg && prog && prog.totalCount > 0
+    const progText = isPendingBoard
+      ? "（整段只生成 1 张完整分镜图，出图后切镜保持不动）"
+      : isPendingThisSeg && prog && prog.totalCount > 0
         ? `（实时进度：已生成 ${prog.completedCount} / ${prog.totalCount} 镜，落盘即亮屏）`
         : "（生成完成后自动填回「单镜精看」与「多格整图」）";
     const pendingEng = String(state.frameGenPending?.engine || state.frameGenPending?.mode || "");
-    const pendingTitle = pendingEng.includes("gemini")
-      ? "🍌 Gemini 1K API 直连生图中…"
-      : pendingEng.includes("zhipu")
-        ? "⚡ 智谱 API 后台生图中…"
-        : "⏳ Antigravity 后台生图中…";
+    const pendingTitle = isPendingBoard
+      ? "🧩 Gemini 完整分镜整图生成中…"
+      : pendingEng.includes("gemini")
+        ? "🍌 Gemini 1K API 直连生图中…"
+        : pendingEng.includes("zhipu")
+          ? "⚡ 智谱 API 后台生图中…"
+          : "⏳ Antigravity 后台生图中…";
     const staleCnt = countStaleModifiedShots(v);
     emptyCard.innerHTML = isPendingThisSeg
       ? `
@@ -1753,6 +2287,7 @@ function renderReelActiveShot(v, idx, progressRatio = 0) {
       <div class="reel-empty-title">${isInvalidated ? "🔄 " : ""}镜 ${s.shotNo} · ${escapeHtml(s.title)}${isInvalidated ? "（已按新方案改写，旧图已撤下）" : ""}</div>
       <div class="reel-empty-sub">${isInvalidated ? "旧画面已失效清空，点下方按钮直接按新分镜重画改过的镜（未改过的镜保留原图、不花额度）" : "角色动作在左侧 · 镜头运动在上方 · 台词在下方"}</div>
       <div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+        <button class="btn btn-sm btn-primary" id="emptyAiGenBoardBtn" title="用 Gemini API 直接生成 1 张本段完整分镜头整图（只花1张额度），切镜和播放时画面稳稳保持不动">🧩 生成完整分镜图 (Gemini)</button>
         ${
           isInvalidated && staleCnt > 0
             ? `<button class="btn btn-sm btn-warning" id="emptyAiGenStaleBtn" title="仅重画本段刚改过的 ${staleCnt} 镜（未改的镜保留原图，最省钱）">🎨 补生已改 ${staleCnt} 镜 (Gemini 1K)</button>`
@@ -1766,6 +2301,8 @@ function renderReelActiveShot(v, idx, progressRatio = 0) {
         <button class="btn btn-xs btn-ghost" id="emptyGoMediaBtn">🗂️ 去媒体页导入本地图</button>
       </div>
     `;
+    const boardGenBtn = $("emptyAiGenBoardBtn");
+    if (boardGenBtn) boardGenBtn.onclick = () => requestVisualFrames("gemini_board");
     const staleGenBtn = $("emptyAiGenStaleBtn");
     if (staleGenBtn) staleGenBtn.onclick = () => requestVisualFrames("gemini_stale");
     const geminiBtn = $("emptyAiGenGeminiBtn");
@@ -1784,11 +2321,11 @@ function renderReelActiveShot(v, idx, progressRatio = 0) {
   renderInScreenSubtitle(s);
 
   // 📐 Minimalist Precision Storyboard SVG Overlay + Live Camera Motion Reset/Apply
-  renderStoryboardSymbols(s, Boolean(imgUrl));
-  applyReelCameraMotion(s, progressRatio, Boolean(imgUrl));
+  renderStoryboardSymbols(s, Boolean(imgUrl) && !isStaticBoard);
+  applyReelCameraMotion(s, progressRatio, Boolean(imgUrl) && !isStaticBoard);
 
   // Sync timeline playhead & timecode
-  updateReelPlaybackFrame(v, s, progressRatio, Boolean(imgUrl));
+  updateReelPlaybackFrame(v, s, progressRatio, Boolean(imgUrl) && !isStaticBoard);
 
   // Sync Left Drawer Sandwich Action Cards & Timeline active shot + T1 dialogue block
   renderActionSandwich(v, clamped);
@@ -1878,7 +2415,8 @@ function ensureEditableSymbolsForCurrentShot() {
 function applyReelCameraMotion(shot, progressRatio, hasImage) {
   const imgEl = $("reelSliceImg");
   if (!imgEl) return;
-  const motionOn = $("enableMotionChk")?.checked && state.reelPlaying && hasImage && state.drawTool === "off" && !state.symbolEditMode;
+  const isStatic = imgEl.dataset.staticBoard === "1";
+  const motionOn = !isStatic && $("enableMotionChk")?.checked && state.reelPlaying && hasImage && state.drawTool === "off" && !state.symbolEditMode;
   if (!motionOn || !shot) {
     imgEl.style.transform = "none";
     imgEl.style.filter = "none";
@@ -2099,6 +2637,7 @@ function syncTimeUi(sec) {
     $("hudShotBadge").textContent = `镜 ${curShot.shotNo} / ${shots.length} · ${curShot.duration}s`;
     $("hudCameraText").textContent = curShot.camera || curShot.title || "";
     $("annShotSelect").value = String(curShot.shotNo);
+    renderHudHighlight(v, curShot);
     renderHudVfx(curShot);
     renderInScreenSubtitle(curShot);
     renderActionSandwich(v, idx);
@@ -3676,10 +4215,17 @@ function renderTimelineShots(v) {
         : "";
       const vfxTip = vfxInfo.has ? ` · ${vfxInfo.icon}${vfxInfo.typeLabel}：${vfxInfo.plainBody}` : " · ○无特效";
       const reactTip = hasRealFeedback(s.reaction) ? ` · 💥反馈：${s.reaction}` : "";
-      return `<div class="shot-block ${thumbUrl ? "has-thumb" : ""} ${idx === state.reelShotIdx ? "active" : ""} ${isLocked ? "locked" : ""} ${vfxInfo.has ? `has-vfx ${vfxInfo.cls}` : ""} ${chCls}" style="width:${pct.toFixed(3)}%" data-sidx="${idx}" data-shotno="${s.shotNo}" title="镜${s.shotNo} ${escapeHtml(s.title)} (${s.duration}s)${escapeHtml(vfxTip)}${escapeHtml(reactTip)}${ch ? (ch.status === "approved" ? " · ✓已按AI方案改写" : " · ✨AI已出待验收新方案") : ""}${attachedRef ? ` · 已挂参考：${escapeHtml(attachedRef.title)}` : ""}">
+      const hl = getShotHighlight(v, s.shotNo);
+      const hlMeta = hl ? (HL_META[hl.type] || HL_META.hype) : null;
+      const hlCls = hl ? `has-hl-${hl.type}` : "";
+      const hlBadge = hlMeta
+        ? `<span class="shot-hl-icon" title="${hlMeta.icon} ${hlMeta.label}：${escapeHtml(hl.reason || "")}${hl.auditNote ? `（${hl.auditStatus === "warn" ? "⚠️" : "✅"}${escapeHtml(hl.auditNote)}）` : ""}">${hlMeta.icon}</span>`
+        : "";
+      const hlTip = hlMeta ? ` · ${hlMeta.icon}${hlMeta.label}：${hl.reason || ""}` : "";
+      return `<div class="shot-block ${thumbUrl ? "has-thumb" : ""} ${idx === state.reelShotIdx ? "active" : ""} ${isLocked ? "locked" : ""} ${hlCls} ${vfxInfo.has ? `has-vfx ${vfxInfo.cls}` : ""} ${chCls}" style="width:${pct.toFixed(3)}%" data-sidx="${idx}" data-shotno="${s.shotNo}" title="镜${s.shotNo} ${escapeHtml(s.title)} (${s.duration}s)${escapeHtml(hlTip)}${escapeHtml(vfxTip)}${escapeHtml(reactTip)}${ch ? (ch.status === "approved" ? " · ✓已按AI方案改写" : " · ✨AI已出待验收新方案") : ""}${attachedRef ? ` · 已挂参考：${escapeHtml(attachedRef.title)}` : ""}">
         ${thumbUrl ? `<img class="shot-block-bg" src="${escapeHtml(thumbUrl)}" alt="" />` : ""}
         <div class="shot-block-top">
-          <span>镜${s.shotNo}${isLocked ? ` ${svgIc("lock")}` : ""}${vfxChip}${chChip}${attachedRef ? `<span class="shot-ref-badge" title="已挂参考：${escapeHtml(attachedRef.title)}">📌${escapeHtml(refShort)}</span>` : ""}</span>
+          <span>镜${s.shotNo}${hlBadge}${isLocked ? ` ${svgIc("lock")}` : ""}${vfxChip}${chChip}${attachedRef ? `<span class="shot-ref-badge" title="已挂参考：${escapeHtml(attachedRef.title)}">📌${escapeHtml(refShort)}</span>` : ""}</span>
           <span>
             ${hasAiOv ? `<span class="shot-ai-chip">${isAi ? "AI新" : "有新图"}</span> ` : ""}
             <span class="${s.durModified ? "shot-dur-mod" : ""}">${s.duration}s</span>
@@ -6183,6 +6729,13 @@ function bindGlobalEvents() {
     if (!pop || pop.classList.contains("hidden")) return;
     if (!e.target.closest("#vfxDetailPopover, #hudVfxBadge")) pop.classList.add("hidden");
   });
+  if ($("hlCloseBtn")) $("hlCloseBtn").onclick = () => $("highlightsModal")?.classList.add("hidden");
+  if ($("hlRescanBtn")) $("hlRescanBtn").onclick = () => runZhipuHighlightsAnalysis();
+  if ($("highlightsModal")) {
+    $("highlightsModal").onclick = (e) => {
+      if (e.target === $("highlightsModal")) $("highlightsModal").classList.add("hidden");
+    };
+  }
   $("showSymbolsChk").onchange = () => {
     const v = getCurrentVideo();
     if (v) renderReelActiveShot(v, state.reelShotIdx, 0);
@@ -6516,8 +7069,17 @@ function bindGlobalEvents() {
     }
     const wsCfg = getActiveWorkspaceConfig();
     let payload;
-    if (mode === "zhipu_episode" || mode === "gemini_episode") {
+    if (mode === "zhipu_episode" || mode === "gemini_episode" || mode === "gemini_highlights") {
       const docVideos = getDocVideos();
+      const hlOnly = mode === "gemini_highlights";
+      const hlKeySet = hlOnly
+        ? new Set(getMergedEpisodeHighlights().map((x) => `${Number(x.segNum)}:${Number(x.shotNo)}`))
+        : null;
+      if (hlOnly && (!hlKeySet || hlKeySet.size === 0)) {
+        showToast("尚未标记本集重点镜头，正在打开智谱重点梳理…");
+        openHighlightsModal(true);
+        return;
+      }
       const tasks = [];
       let totalTargetShots = 0;
       for (const dv of docVideos) {
@@ -6529,6 +7091,7 @@ function bindGlobalEvents() {
           const h = computeShotHash(ds);
           const k = String(ds.shotNo);
           dHashes[k] = h;
+          if (hlOnly && !hlKeySet.has(`${Number(dv.segNum)}:${Number(ds.shotNo)}`)) continue;
           const hasImg = Boolean(dSegSt?.shotImages?.[k]);
           const savedH = dSegSt?.shotImageHashes?.[k];
           if (!hasImg || (savedH && savedH !== h)) missingOrStale.push(ds);
@@ -6551,14 +7114,14 @@ function bindGlobalEvents() {
         }
       }
       if (!tasks.length) {
-        showToast("✅ 本集所有段落的镜头画面均已最新，无需重画！");
+        showToast(hlOnly ? "✅ 本集所有重点镜头（打戏/高燃/名场面）画面均已齐全！" : "✅ 本集所有段落的镜头画面均已最新，无需重画！");
         return;
       }
       payload = {
         dramaId: state.currentDramaId,
         docName: v.docName || "",
         videoId: v.id,
-        segTitle: `整集（${tasks.length}段 / ${totalTargetShots}镜）`,
+        segTitle: hlOnly ? `🔥 本集重点（${tasks.length}段 / ${totalTargetShots}镜）` : `整集（${tasks.length}段 / ${totalTargetShots}镜）`,
         mode,
         styleHint: wsCfg?.styleHint || "",
         tasks,
@@ -6619,8 +7182,12 @@ function bindGlobalEvents() {
       } else {
         const isGeminiEng = String(res.engine || "").startsWith("gemini_");
         const modeName =
-          mode === "gemini_episode"
-            ? `Gemini 1K 整集生图（${payload.segTitle}）`
+          mode === "gemini_highlights"
+            ? `Gemini 1K 仅生重点镜（${payload.segTitle}）`
+            : mode === "gemini_board"
+              ? `Gemini 完整分镜整图（1张不动）`
+            : mode === "gemini_episode"
+              ? `Gemini 1K 整集生图（${payload.segTitle}）`
             : mode === "gemini_fast"
               ? `Gemini 1K 逐镜（${targetShots.length} 镜）`
               : mode === "gemini_stale"
@@ -6723,6 +7290,7 @@ function bindGlobalEvents() {
             } catch {}
             const vCur = getCurrentVideo();
             if (vCur) {
+              await prepareReelSlices(vCur);
               renderReelActiveShot(vCur, state.reelShotIdx, 0);
               renderTimeline(vCur);
             }
@@ -6739,6 +7307,7 @@ function bindGlobalEvents() {
           } catch {}
           const vCur = getCurrentVideo();
           if (vCur) {
+            await prepareReelSlices(vCur);
             renderReelActiveShot(vCur, state.reelShotIdx, 0);
             renderTimeline(vCur);
           }

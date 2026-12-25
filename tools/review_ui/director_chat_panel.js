@@ -2235,6 +2235,22 @@
       }
       render();
     },
+    prefillShotFix(shotNo, fixText, autoDiscuss = false) {
+      dc.scopeMode = "shots";
+      dc.manualShotPick = true;
+      if (shotNo) dc.selectedShots = new Set([Number(shotNo)]);
+      dc.viewFilter = autoDiscuss ? "discuss" : "seg";
+      render();
+      const inp = document.getElementById("dcInput");
+      if (inp) {
+        inp.value = String(fixText || "").trim();
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+      if (autoDiscuss && fixText) {
+        sendDiscussMessage(String(fixText).trim());
+      }
+    },
   };
 
   if (document.readyState === "loading") {
