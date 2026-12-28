@@ -5414,7 +5414,15 @@ function getAnnDisplayStatus(a) {
   if (a.aiResponse?.status === "reverted") return { cls: "reverted", label: "不变", spinning: false };
   if (a.aiResponse?.status === "rejected") return { cls: "rejected", label: "✏️ 退回纠偏", spinning: false };
   if (a.aiResponse) return { cls: "proposed", label: "🤖 AI已出方案", spinning: false };
-  if (a.aiStatus === "processing") return { cls: "processing", label: "AI处理中", spinning: true };
+  if (a.aiStatus === "processing") {
+    // Auto-heal zombie "processing" cards older than 2 minutes (e.g. page refreshed or server restarted mid-request)
+    const createdMs = a.createdAt ? Date.parse(a.createdAt) : 0;
+    if (createdMs && Date.now() - createdMs > 120000 && a.track === "⚡秒改快车道") {
+      a.aiStatus = "pending";
+      return { cls: "pending", label: "⚪ 超时已复位·可重发", spinning: false };
+    }
+    return { cls: "processing", label: "AI处理中", spinning: true };
+  }
   return { cls: "pending", label: "⚪ 待提交", spinning: false };
 }
 

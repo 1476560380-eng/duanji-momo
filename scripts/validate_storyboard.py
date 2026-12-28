@@ -63,6 +63,133 @@ def _infer_workspace_root(md_path: Path, workspace: Optional[Path] = None) -> Pa
     return Path(__file__).resolve().parent.parent
 
 
+def _load_character_card_descriptions(workspace_root: Path) -> dict:
+    """从工作区出卡结果与资产总表加载角色卡服装/外观描述，用于「卡文一致 · 禁悬空服装词」校验。"""
+    descs: dict = {}
+    card_md = workspace_root / "04_资产与参考图" / "出卡结果.md"
+    if card_md.exists():
+        try:
+            text = card_md.read_text(encoding="utf-8")
+            for blk in re.split(r"(?=^###\s+)", text, flags=re.M):
+                m = re.match(r"^###\s+(?:[A-Za-z]+\d+\s*·\s*)?(.+?)\s*$", blk, re.M)
+                if not m:
+                    continue
+                name = re.sub(r"\s*[\[【][^\]】]*[\]】]", "", m.group(1)).strip()
+                if name:
+                    descs[name] = (descs.get(name, "") + "\n" + blk[:1600]).strip()
+        except Exception:
+            pass
+    ledger_md = workspace_root / "context_and_assets" / "assets_and_progress.md"
+    if ledger_md.exists():
+        try:
+            text = ledger_md.read_text(encoding="utf-8")
+            for line in text.splitlines():
+                m = re.match(r"^-\s*\*\*([^*]+?)\*\*[：:](.+)$", line.strip())
+                if m:
+                    name = re.sub(r"^[A-Za-z]+\d+\s*·\s*", "", m.group(1)).strip()
+                    descs[name] = (descs.get(name, "") + "\n" + m.group(2)).strip()
+        except Exception:
+            pass
+    return descs
+
+
+UNCARDED_GENERIC_OUTFIT_RE = re.compile(
+    r"(?:日常休闲常服|休闲常服|居家常服|居家休闲服|居家睡衣|居家卫衣|"
+    r"清爽(?:浅色)?休闲轻装|休闲轻装|现实常服|深色现实便装|现实便装|"
+    r"深色便装|浅色便装|休闲便装|粗布便服|日常便服|居家服|休闲装|睡衣|睡袍|常服外套)"
+)
+FREE_WEAR_GARMENT_RE = re.compile(
+    r"(换上|换穿|改穿|身穿|身着|穿着)(?:一身|一件|一套|那件|这件)?[^，。；！？\n（()）【】]{0,10}"
+    r"(T恤|短袖|卫衣|睡衣|睡袍|便装|便服|常服|休闲服|休闲装|居家服|牛仔裤|牛仔外套|运动服|运动装|轻装|夹克|毛衣)"
+)
+FORCE_SWAP_OUTFIT_RE = re.compile(
+    r"(换上|换穿|改穿)(?:一身|一件|一套|那件|这件)?[^，。；！？\n（()）【】]{0,10}"
+    r"(风衣|西装|衬衫|长袍|黑袍|白袍|大衣|外套|长裙|短裙|制服|旗袍|礼服|战甲|铠甲|皮甲|木甲|钢甲|轻甲|重甲)"
+)
+NON_CLOTHING_EXEMPT_RE = re.compile(
+    r"休闲钓椅|休闲躺椅|休闲椅|休闲区|休闲桌|休闲座椅|云淡风轻装|轻装上阵|轻装简行"
+)
+PROHIBIT_BEFORE_RE = re.compile(r"(?:严禁|禁止|不得|绝不|告别|彻底告别|褪去|脱掉)[^，。\n]{0,8}$")
+
+
+def find_uncarded_clothing_conflicts(
+    raw_text: str,
+    outer_chars: list,
+    card_descs: dict,
+    is_prompt: bool = True,
+) -> list:
+    """检查分镜正文/状态中与已绑角色卡打架的「悬空服装词」。返回 [(phrase, reason), ...]"""
+    if not raw_text:
+        return []
+    text = raw_text
+    if is_prompt:
+        text = re.sub(r"^(?:【负面提示】|【信息音频】|【画面风格】|【相机 / 镜头参数】|【光影与材质】|【画质与色调】|【声画与硬性禁令】)[^\n]*$", "", text, flags=re.M)
+        text = re.sub(r"“[^”]*”", "", text)
+    # 先剥离已合法挂载的变体全名（如 方泽·现实常服、陈烨·海岛轻装）及非服装家具/成语
+    for c in sorted(outer_chars, key=len, reverse=True):
+        if "·" in c:
+            text = text.replace(c, "")
+    text = NON_CLOTHING_EXEMPT_RE.sub("", text)
+
+    # 汇总当前段已挂载角色卡的真实服装描述
+    mounted_descs_joined = "\n".join(card_descs.get(c, "") for c in outer_chars if c in card_descs)
+    mounted_variant_descs = "\n".join(card_descs.get(c, "") for c in outer_chars if "·" in c and c in card_descs)
+    mounted_variant_suffixes = [c.split("·", 1)[1].strip() for c in outer_chars if "·" in c]
+
+    raw_hits = []
+
+    for m in FREE_WEAR_GARMENT_RE.finditer(text):
+        full = m.group(0)
+        verb, garment = m.group(1), m.group(2)
+        before = text[max(0, m.start() - 12) : m.start()]
+        if PROHIBIT_BEFORE_RE.search(before):
+            continue
+        is_swap = verb in ("换上", "换穿", "改穿")
+        if any(sfx and garment in sfx for sfx in mounted_variant_suffixes) and not is_swap:
+            continue
+        if is_swap and (any(sfx and garment in sfx for sfx in mounted_variant_suffixes) or (mounted_variant_descs and garment in mounted_variant_descs)):
+            continue
+        if not is_swap and mounted_descs_joined and garment in mounted_descs_joined:
+            continue
+        raw_hits.append((m.start(), m.end(), full, f"提示词「{full}」与已绑角色卡服装不符（无对应变体卡）"))
+
+    for m in UNCARDED_GENERIC_OUTFIT_RE.finditer(text):
+        phrase = m.group(0)
+        before = text[max(0, m.start() - 12) : m.start()]
+        if PROHIBIT_BEFORE_RE.search(before):
+            continue
+        if any(sfx and (sfx in phrase or phrase in sfx) for sfx in mounted_variant_suffixes):
+            continue
+        # 避免与已被 FREE_WEAR_GARMENT_RE 覆盖的同一区间重复报错
+        if any(s <= m.start() and m.end() <= e for s, e, _, _ in raw_hits):
+            continue
+        raw_hits.append((m.start(), m.end(), phrase, "悬空泛称服装词无对应变体卡，视频模型会强行覆盖角色卡原服装"))
+
+    for m in FORCE_SWAP_OUTFIT_RE.finditer(text):
+        full = m.group(0)
+        garment = m.group(2)
+        before = text[max(0, m.start() - 12) : m.start()]
+        if PROHIBIT_BEFORE_RE.search(before):
+            continue
+        if any(sfx and garment in sfx for sfx in mounted_variant_suffixes):
+            continue
+        if garment.endswith("甲") and any(re.search(r"甲$|铠$|战衣$", sfx) for sfx in mounted_variant_suffixes):
+            continue
+        if mounted_variant_descs and garment in mounted_variant_descs:
+            continue
+        if any(s <= m.start() and m.end() <= e for s, e, _, _ in raw_hits):
+            continue
+        raw_hits.append((m.start(), m.end(), full, f"显式换装指令「{full}」未挂载对应换装变体卡"))
+
+    hits = []
+    seen = set()
+    for _, _, phrase, reason in sorted(raw_hits, key=lambda x: x[0]):
+        if phrase not in seen:
+            seen.add(phrase)
+            hits.append((phrase, reason))
+    return hits
+
+
 def _load_base_character_names(workspace_root: Path) -> Set[str]:
     ledger = workspace_root / "context_and_assets" / "assets_and_progress.json"
     if not ledger.exists():
@@ -142,6 +269,7 @@ def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
     lines = text.splitlines()
     ws_root = _infer_workspace_root(md_path, workspace)
     base_char_names = _load_base_character_names(ws_root)
+    card_descs = _load_character_card_descriptions(ws_root)
 
     seg_indices = [i for i, ln in enumerate(lines) if ln.startswith("## 第")]
     if not seg_indices:
@@ -266,7 +394,7 @@ def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
                         )
                         warnings += 1
                 # 通用防漏挂参考图检查：纯换装变体段（未挂本名），正文镜头/说话人不应残留裸本名
-                if "·" in item and base not in outer_chars_set and re.search(r"甲$|战衣$|铠$|常服$|礼服$|西装$|校服$", item):
+                if "·" in item and base not in outer_chars_set and re.search(r"甲$|战衣$|铠$|常服$|礼服$|西装$|校服$|轻装$|装$|袍$|服$|睡衣$", item):
                     unquoted_shots = re.sub(r"“[^”]*”", "", shots_only_text)
                     unquoted_shots = re.sub(r"^(?:\[镜头|【信息音频】|【负面提示】)[^\n]*$", "", unquoted_shots, flags=re.M)
                     if re.search(rf"{re.escape(base)}(?!·|书房|领地|公会|的|电脑|家|公寓|出租屋|卧室|矿|楼|手机|群|之)", unquoted_shots):
@@ -274,6 +402,21 @@ def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
                             f"⚠️ [{title}] 外框仅挂换装变体 `{item}`，但镜头正文/说话人残留本名 `{base}`，墨鱼丸可能漏挂（参考图N），请统一写全称 `{item}`"
                         )
                         warnings += 1
+            # 卡文一致 · 悬空服装词硬门禁（扫整块 prompt_block，含光影锚点与全部镜头，防 6-3 类穿帮）
+            for phrase, reason in find_uncarded_clothing_conflicts(
+                prompt_block, outer_chars, card_descs, is_prompt=True
+            ):
+                print(
+                    f"❌ [{title}] 卡文冲突·悬空服装词 `{phrase}`（{reason}）——请二选一：① 删去冲突词对齐原角色卡；② 建对应换装变体卡并在外框 `人物：` 挂载"
+                )
+                errors += 1
+            for phrase, reason in find_uncarded_clothing_conflicts(
+                state_text_outer, outer_chars, card_descs, is_prompt=False
+            ):
+                print(
+                    f"⚠️ [{title}] 段首 `人物状态：` 含悬空服装词 `{phrase}`（{reason}），建议同步清除或对齐变体卡，避免后续改稿污染正文"
+                )
+                warnings += 1
             # 通用防空甲叠挂检查：已有护甲变体却同时挂空护甲 P 卡（且无手持/递交/穿脱动作）
             if m_prop_outer and any("·" in c and re.search(r"甲$|战衣$|铠$", c) for c in outer_chars):
                 outer_props = [x.strip() for x in re.split(r"[，,]", m_prop_outer.group(1)) if x.strip() and x.strip() != "无"]

@@ -611,44 +611,52 @@
     render();
 
     if (fastJobs.length) {
-      toast(`⚡ 正在通过 glm-5.4 秒改快车道处理 ${fastJobs.length} 条微调（预计 3~6 秒）…`);
-      await Promise.all(
-        fastJobs.map(async (job) => {
-          try {
-            const segmentShots = (job.tShots || []).map((s) => ({
-              shotNo: Number(s.shotNo),
-              duration: Number(s.duration || 2.5),
-              camera: s.camera || "",
-              title: s.title || "",
-              action: s.action || "",
-              vfx: s.vfx || "无特效与碰撞",
-              reaction: s.reaction || "",
-              env: s.env || "",
-              sfx: s.sfx || "",
-              dialogue: s.dialogue || "无对白",
-            }));
-            const resp = await fetch(withWs("/api/discuss/fast-edit"), {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                docName: b.state.currentDocName || "",
-                segNum: Number(job.targetVid?.segNum || 1),
-                targetShotNos: job.validShotNos,
-                shotIntent: job.shotIntent || "edit_split",
-                instruction: job.instruction,
-                segmentShots,
-              }),
-            });
-            const data = await resp.json();
-            if (!data?.ok || !data?.aiResponse) throw new Error(data?.error || "秒改返回异常");
-            job.ann.aiResponse = data.aiResponse;
-            job.ann.aiStatus = "done";
-          } catch (err) {
-            job.ann.aiStatus = "pending";
-            toast(`⚡ 秒改失败（已保留在待改流可改走 CLI）：${err?.message || err}`);
-          }
-        })
-      );
+      toast(`⚡ 正在通过 glm-5.4 秒改快车道处理 ${fastJobs.length} 条微调（限流双并发防卡死，预计 3~8 秒）…`);
+      // Limit concurrency to 2 + enforce 55s client timeout so 4+ simultaneous fast-edits never hang Zhipu or leave zombie "AI处理中"
+      const queue = [...fastJobs];
+      const runOneFastJob = async (job) => {
+        try {
+          const segmentShots = (job.tShots || []).map((s) => ({
+            shotNo: Number(s.shotNo),
+            duration: Number(s.duration || 2.5),
+            camera: s.camera || "",
+            title: s.title || "",
+            action: s.action || "",
+            vfx: s.vfx || "无特效与碰撞",
+            reaction: s.reaction || "",
+            env: s.env || "",
+            sfx: s.sfx || "",
+            dialogue: s.dialogue || "无对白",
+          }));
+          const resp = await fetch(withWs("/api/discuss/fast-edit"), {
+            method: "POST",
+            signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(55000) : undefined,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              docName: b.state.currentDocName || "",
+              segNum: Number(job.targetVid?.segNum || 1),
+              targetShotNos: job.validShotNos,
+              shotIntent: job.shotIntent || "edit_split",
+              instruction: job.instruction,
+              segmentShots,
+            }),
+          });
+          const data = await resp.json();
+          if (!data?.ok || !data?.aiResponse) throw new Error(data?.error || "秒改返回异常");
+          job.ann.aiResponse = data.aiResponse;
+          job.ann.aiStatus = "done";
+        } catch (err) {
+          job.ann.aiStatus = "pending";
+          toast(`⚡ 秒改超时/失败（已自动解除卡死并退回待提交）：${err?.message || err}`);
+        }
+      };
+      const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+        while (queue.length) {
+          const job = queue.shift();
+          if (job) await runOneFastJob(job);
+        }
+      });
+      await Promise.all(workers);
       b.scheduleSave();
       b.renderTimelineShots?.(v);
       b.renderSegmentBar?.();

@@ -6556,8 +6556,23 @@ const server = http.createServer((req, res) => {
         return core.replace(/[，。！？、；：“”"‘’'…—\-\s~～]/g, "").trim();
       };
 
-      // Deterministic instant mechanical pre-scan (catches 5.4 duplicate leaks, red speech rates, duration bloat, hard slices)
+      // Deterministic instant mechanical pre-scan (catches 5.4 duplicate leaks, red speech rates, duration bloat, hard slices, card-vs-prompt clothing conflicts)
       const preAlerts = [];
+      const charAssetByName = new Map();
+      for (const a of drama.assets || []) {
+        if (a && a.type === "character" && a.name) {
+          charAssetByName.set(
+            String(a.name).trim(),
+            `${a.description || ""}\n${a.prompt || ""}`
+          );
+        }
+      }
+      const uncardedGenericOutfitRe =
+        /(?:日常休闲常服|休闲常服|居家常服|居家休闲服|居家睡衣|居家卫衣|清爽(?:浅色)?休闲轻装|休闲轻装|现实常服|深色现实便装|现实便装|深色便装|浅色便装|休闲便装|粗布便服|日常便服|居家服|休闲装|睡衣|睡袍|常服外套)/g;
+      const freeWearGarmentRe =
+        /(换上|换穿|改穿|身穿|身着|穿着)(?:一身|一件|一套|那件|这件)?[^，。；！？\n（()）【】]{0,10}(T恤|短袖|卫衣|睡衣|睡袍|便装|便服|常服|休闲服|休闲装|居家服|牛仔裤|牛仔外套|运动服|运动装|轻装|夹克|毛衣)/g;
+      const nonClothingExemptRe = /休闲钓椅|休闲躺椅|休闲椅|休闲区|休闲桌|休闲座椅|云淡风轻装|轻装上阵|轻装简行/g;
+
       for (const v of docVideos) {
         const segLabel = `第${String(v.segNum || 0).padStart(2, "0")}段`;
         const shots = v.shots || [];
@@ -6567,6 +6582,15 @@ const server = http.createServer((req, res) => {
         } else if (totalDur > 0 && totalDur < 13.5) {
           preAlerts.push(`- ⏱️ **${segLabel} 总时长偏短**：当前 \`${totalDur.toFixed(1)}s\`（<14s，检查是否过碎）`);
         }
+        // Build segment mounted character cards & their Moyuwan card descriptions
+        const segChars = String(v.characters || "")
+          .split(/[，,]/)
+          .map((x) => x.trim())
+          .filter((x) => x && x !== "无");
+        const segVariantSuffixes = segChars.filter((c) => c.includes("·")).map((c) => c.split("·")[1].trim());
+        const segMountedDescs = segChars.map((c) => charAssetByName.get(c) || "").join("\n");
+        const segClothingWarned = new Set();
+
         let prevDlgCore = "";
         let prevShotNo = 0;
         for (const s of shots) {
@@ -6594,6 +6618,38 @@ const server = http.createServer((req, res) => {
           }
           if (/\[\d+(?:\.\d+)?\s*[-–—]\s*\d+(?:\.\d+)?s?\]/i.test(String(s.action || ""))) {
             preAlerts.push(`- ⚠️ **${segLabel} · 镜${s.shotNo} 含禁用的 \`[0.0-1.2s]\` 硬切片语法**`);
+          }
+          // Live Moyuwan card-vs-prompt clothing conflict check
+          let shotVisual = `${s.action || ""} ${s.reaction || ""} ${s.env || ""}`;
+          for (const vc of [...segChars].filter((c) => c.includes("·")).sort((a, b) => b.length - a.length)) {
+            shotVisual = shotVisual.split(vc).join("");
+          }
+          shotVisual = shotVisual.replace(nonClothingExemptRe, "");
+          for (const m of shotVisual.matchAll(uncardedGenericOutfitRe)) {
+            const phrase = m[0];
+            if (segVariantSuffixes.some((sfx) => sfx && (sfx.includes(phrase) || phrase.includes(sfx)))) continue;
+            const k = `${s.shotNo}:${phrase}`;
+            if (!segClothingWarned.has(k)) {
+              segClothingWarned.add(k);
+              preAlerts.push(
+                `- 👕 **${segLabel} · 镜${s.shotNo} 卡文冲突（悬空服装词 \`${phrase}\`）**：与墨鱼丸已绑角色卡服装打架，易导致模型强行换衣穿帮（请删词对齐原卡或建对应变体卡）`
+              );
+            }
+          }
+          for (const m of shotVisual.matchAll(freeWearGarmentRe)) {
+            const full = m[0];
+            const verb = m[1];
+            const garment = m[2];
+            const isSwap = verb === "换上" || verb === "换穿" || verb === "改穿";
+            if (!isSwap && segVariantSuffixes.some((sfx) => sfx && sfx.includes(garment))) continue;
+            if (!isSwap && segMountedDescs && segMountedDescs.includes(garment)) continue;
+            const k = `${s.shotNo}:${full}`;
+            if (!segClothingWarned.has(k)) {
+              segClothingWarned.add(k);
+              preAlerts.push(
+                `- 👕 **${segLabel} · 镜${s.shotNo} 卡文冲突（\`${full}\` 未在墨鱼丸绑定角色卡中出现）**：视频模型会覆盖角色卡服装致穿帮，请改回原卡服装或建变体卡`
+              );
+            }
           }
           prevDlgCore = dlgCore;
           prevShotNo = s.shotNo;
@@ -6677,6 +6733,9 @@ const server = http.createServer((req, res) => {
             epFilePath,
             "--workspace",
             wsCur.root,
+          ]),
+          runCliGate("AI防雷与卡文一致 (scripts_local/validate_ai_pitfalls.py)", path.join(localScriptsDir, "validate_ai_pitfalls.py"), [
+            epFilePath,
           ])
         );
       }
@@ -8844,6 +8903,7 @@ const server = http.createServer((req, res) => {
         try {
           const upstream = await fetch(cfg.endpoint, {
             method: "POST",
+            signal: AbortSignal.timeout(25000),
             headers: {
               Authorization: `Bearer ${cfg.apiKey}`,
               "Content-Type": "application/json",
@@ -8983,6 +9043,7 @@ const server = http.createServer((req, res) => {
         try {
           const upstream = await fetch(endpoint, {
             method: "POST",
+            signal: AbortSignal.timeout(45000),
             headers: {
               Authorization: `Bearer ${apiKey}`,
               "Content-Type": "application/json",
