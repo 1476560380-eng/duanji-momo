@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>导演审片台 v2.4.6 · 墨鱼丸伴生工作台</title>
-  <link rel="stylesheet" href="/styles.css?v=2.4.13" />
+  <link rel="stylesheet" href="/styles.css?v=2.4.18-autoapply" />
   <link rel="stylesheet" href="/creation.css?v=2.4.6" />
   <link rel="stylesheet" href="/framethrower_drawer.css?v=2.4.6" />
-  <link rel="stylesheet" href="/director_chat_panel.css?v=2.4.13" />
+  <link rel="stylesheet" href="/director_chat_panel.css?v=2.4.18-autoapply" />
   <link rel="stylesheet" href="/novel_studio.css?v=2.4.6" />
   <link rel="stylesheet" href="/quick_screening.css?v=2.4.9" />
 </head>
@@ -117,8 +117,14 @@
       <button id="versionsBtn" class="btn btn-sm btn-ghost" title="版本号与一键回滚">
         <svg class="ic ic-sm"><use href="#ic-history"/></svg><span>版本</span>
       </button>
-      <button id="pushMoyuwanStagingBtn" class="btn btn-sm btn-ghost" title="免重启将本工作区最新分镜静默推入墨鱼丸 Staging 候选轨（不打断在跑视频）">
+      <button id="moyuwanSyncBadge" type="button" class="btn btn-sm moyuwan-sync-pill is-loading" title="实时比对本地分镜与墨鱼丸底层 videos 逐段内容，点击查看改动明细并一键同步">
+        <span class="myw-sync-dot"></span><span id="moyuwanSyncBadgeText">检测墨鱼丸…</span>
+      </button>
+      <button id="pushMoyuwanStagingBtn" class="btn btn-sm btn-ghost hidden" title="免重启将本工作区最新分镜静默推入墨鱼丸 Staging 候选轨（不打断在跑视频）">
         <svg class="ic ic-sm"><use href="#ic-upload"/></svg><span>推入候选轨</span>
+      </button>
+      <button id="episodePostAuditBtn" class="btn btn-sm btn-post-audit" title="整集改完后一键触发：先真跑项目全套 CLI 硬门禁（分镜/契约/UI/跨集连贯），再直发 Antigravity 重点审查本集已改镜头并回写「🔴总检必改」与「✨可选升级」待验卡">
+        <span>整集总检</span>
       </button>
       <button id="submitAiBtn" class="btn btn-sm btn-primary" title="打包提交给 AI 分析并开启可视化处理进度">
         <svg class="ic ic-sm"><use href="#ic-send"/></svg><span>提交 AI (<span id="annTotalCount">0</span>)</span>
@@ -678,7 +684,8 @@
                 <button id="aiGenFramesMenuBtn" class="btn btn-xs btn-success" title="让 AI 自动生成 16:9 独立分镜画面">🎨 AI生画面 ▾</button>
                 <div id="aiGenFramesMenu" class="ai-gen-menu hidden">
                   <button type="button" class="ai-gen-opt" data-mode="gemini_highlights" style="color:#fde68a;font-weight:600;">🔥 Gemini 1K 仅生本集重点镜（打戏/高燃/搞笑/名场面 · 省75%）</button>
-                  <button type="button" class="ai-gen-opt" data-mode="gemini_board">🧩 Gemini 完整分镜整图（1张不动·省额度）</button>
+                  <button type="button" class="ai-gen-opt" data-mode="gemini_board">🧩 Gemini 完整分镜整图（当前段 · 1张不动·省额度）</button>
+                  <button type="button" class="ai-gen-opt" data-mode="gemini_board_episode" style="color:#7dd3fc;font-weight:600;">🧩 Gemini 整集完整分镜整图（本集所有未出图段 · 每段1张）</button>
                   <div style="height:1px;background:rgba(255,255,255,0.08);margin:4px 0;"></div>
                   <button type="button" class="ai-gen-opt" data-mode="gemini_episode">🍌 Gemini 1K 生成整集（缺/过期）</button>
                   <button type="button" class="ai-gen-opt" data-mode="gemini_fast">🍌 Gemini 1K 逐镜（当前段·约$0.034/张）</button>
@@ -710,6 +717,7 @@
               <button id="hudVfxBadge" type="button" class="hud-vfx-pill is-none" title="点击查看特效/反馈详情或口述加特效">○ 无特效</button>
               <span id="hudTtsOverflowBadge" class="hud-tts-overflow hidden" title="当前镜头配音真实时长超出分镜标称时长，已自动读完不断句"></span>
               <span id="hudDurTrafficLight" class="hud-dur-pill hidden" title="本段分镜总时长红绿灯（检查整数秒与墨鱼丸舒适区间）">✓ 24s</span>
+              <button id="hudMoyuwanSyncPill" type="button" class="hud-myw-pill hidden" title="本段在墨鱼丸工作台中的实时同步状态（点击查看逐段详情）">🟢 墨已同步</button>
               <span id="hudAiDiffTag" class="hud-ai-tag hidden">AI 新方案</span>
               <!-- 点击特效胶囊展开的轻量浮层（默认隐藏，不占监视器空间） -->
               <div id="vfxDetailPopover" class="vfx-detail-popover hidden"></div>
@@ -808,7 +816,7 @@
                 <button id="stepBackBtn" class="btn btn-xs btn-icon-only" title="上一镜 / 上一帧 (←)"><svg class="ic ic-xs"><use href="#ic-prev"/></svg></button>
                 <button id="stepFwdBtn" class="btn btn-xs btn-icon-only" title="下一镜 / 下一帧 (→)"><svg class="ic ic-xs"><use href="#ic-next"/></svg></button>
                 <span id="timeReadout" class="timecode">00:00.0 / 00:00.0</span>
-                <button id="speedBtn" class="btn btn-xs btn-ghost" title="倍速">1.0x</button>
+                <button id="speedBtn" class="btn btn-xs btn-ghost" title="切换倍速（自动记住上次倍速）">1.5x</button>
                 <label class="micro-chk" title="播完本段自动切到下一段继续播放画面与配音（设了 I/O 区间时不跳段）"><input id="autoNextSegChk" type="checkbox" checked /> 连播</label>
               </div>
 
@@ -835,6 +843,19 @@
                 <button id="seamNextBtn" class="btn btn-xs btn-ghost hidden-in-reel" title="下接缝 ±3秒">下缝</button>
                 <button id="patchToggleBtn" class="btn btn-xs btn-warn-ghost" title="锁死前面好镜头，只补拍后面省积分"><svg class="ic ic-xs"><use href="#ic-scissors"/></svg> 锁前重后</button>
                 <button id="positiveBtn" class="btn btn-xs btn-icon-only" title="收藏当前画面为黄金正例"><svg class="ic ic-xs"><use href="#ic-thumb"/></svg></button>
+                <label class="default-speed-wrap" title="默认播放倍速：初始 1.5x，手动更改后自动记住，下次进入/切页/刷新均沿用上次倍速">
+                  <span>默认倍速</span>
+                  <select id="defaultSpeedSelect" class="default-speed-select" aria-label="默认播放倍速">
+                    <option value="0.75">0.75x</option>
+                    <option value="1">1.0x</option>
+                    <option value="1.25">1.25x</option>
+                    <option value="1.5" selected>1.5x</option>
+                    <option value="1.75">1.75x</option>
+                    <option value="2">2.0x</option>
+                    <option value="2.5">2.5x</option>
+                    <option value="3">3.0x</option>
+                  </select>
+                </label>
               </div>
             </div>
           </div>
@@ -1158,6 +1179,7 @@
         </div>
         <div class="cmp-ft-right">
           <input id="cmpRejectNoteInput" class="reject-input hidden" placeholder="哪里没理解对？写半句纠偏意见…" />
+          <button id="cmpUndoApproveBtn" class="btn btn-sm btn-warn-ghost hidden" title="撤销本次拍板，把本镜分镜与台词恢复到改前原版，并退回待验">↩ 撤销拍板·恢复改前</button>
           <button id="cmpRejectBtn" class="btn btn-sm btn-warn-ghost">没完全懂·退回</button>
           <button id="cmpApproveBtn" class="btn btn-sm btn-success"><svg class="ic ic-xs"><use href="#ic-check"/></svg> 懂了，拍板定稿</button>
         </div>
@@ -1188,6 +1210,21 @@
           <div class="muted-note">每次导出或直接改文本都会自动留快照，改偏了随时一键退回。</div>
           <div id="contentSnapshotsList" class="ver-list"></div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="moyuwanSyncModal" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hd">
+        <span class="hd-title" id="moyuwanSyncModalTitle">🟢 墨鱼丸同步验真台</span>
+        <button class="btn btn-xs btn-icon-only modal-close"><svg class="ic ic-xs"><use href="#ic-x"/></svg></button>
+      </div>
+      <div id="moyuwanSyncModalBody" class="myw-sync-modal-body modal-scroll"></div>
+      <div class="myw-sync-modal-ft">
+        <span id="mywSyncActionHint" class="myw-sync-hint">点任意段落卡片可跳转精审；点右侧蓝色按钮即可把本集最新改动同步进墨鱼丸</span>
+        <button id="mywSyncRecheckBtn" type="button" class="btn btn-sm btn-ghost">🔄 刷新状态</button>
+        <button id="mywSyncSmartBtn" type="button" class="btn btn-sm btn-primary" title="自动先触发墨鱼丸热同步写入正式轨；若该段因已有成片受保护则自动推入候选轨并提示">🚀 一键同步本集到墨鱼丸</button>
       </div>
     </div>
   </div>
@@ -1715,12 +1752,12 @@
     </div>
   </div>
 
-  <script src="/app.js?v=2.4.13"></script>
+  <script src="/app.js?v=2.4.18-autoapply"></script>
   <script src="/creation.js?v=2.4.6"></script>
   <script src="/remix_v22.js?v=2.4.6"></script>
   <script src="/dual_deck_v22.js?v=2.4.6"></script>
   <script src="/framethrower_drawer.js?v=2.4.6"></script>
-  <script src="/director_chat_panel.js?v=2.4.15"></script>
+  <script src="/director_chat_panel.js?v=2.4.18-autoapply"></script>
   <script src="/novel_studio.js?v=2.4.6"></script>
   <script src="/quick_screening.js?v=2.4.9"></script>
 </body>

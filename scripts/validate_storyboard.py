@@ -243,12 +243,14 @@ def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
 
         # 外框人物出镜反查：禁止把本段镜头中未点名出镜的角色塞进 `人物：`（防墨鱼丸/即梦串脸崩图）
         m_char_outer = re.search(r"^人物：(.+)$", outer_header, re.MULTILINE)
+        m_prop_outer = re.search(r"^道具：(.+)$", outer_header, re.MULTILINE)
+        m_state_outer = re.search(r"^人物状态：(.+)$", outer_header, re.MULTILINE)
         shots_only_text = prompt_block.split("【镜头脚本序列】", 1)[1] if "【镜头脚本序列】" in prompt_block else prompt_block
         if m_char_outer:
-            for item in re.split(r"[，,]", m_char_outer.group(1)):
-                item = item.strip()
-                if not item or item == "无":
-                    continue
+            outer_chars = [x.strip() for x in re.split(r"[，,]", m_char_outer.group(1)) if x.strip() and x.strip() != "无"]
+            outer_chars_set = set(outer_chars)
+            state_text_outer = m_state_outer.group(1) if m_state_outer else ""
+            for item in outer_chars:
                 base = item.split("·", 1)[0].strip()
                 in_shots = (item in shots_only_text) or (base in shots_only_text) or (len(base) > 4 and base[-2:] in shots_only_text)
                 if not in_shots:
@@ -256,6 +258,34 @@ def validate_file(md_path: Path, workspace: Optional[Path] = None) -> int:
                         f"⚠️ [{title}] 外框 `人物：` 含未在镜头脚本出镜的角色 `{item}`，请核实并移出外框防生视频串脸"
                     )
                     warnings += 1
+                # 通用防分身检查：同段同时挂载本名与换装变体，但人物状态未写明前后半切换/双实体
+                if "·" in item and base in outer_chars_set:
+                    if not re.search(r"前半|后半|初时|初态|形态|换穿|脱下|蜕变|变身|退化|扣面|扯离|真身|替身|假人|现实|游戏|俯瞰|阴影|倒灌|切换|链接眼镜|化身|登入", state_text_outer):
+                        print(
+                            f"⚠️ [{title}] 外框 `人物：` 同时挂载本名 `{base}` 与变体 `{item}`，但 `人物状态：` 未注明切换/双实体，易导致分身或串图"
+                        )
+                        warnings += 1
+                # 通用防漏挂参考图检查：纯换装变体段（未挂本名），正文镜头/说话人不应残留裸本名
+                if "·" in item and base not in outer_chars_set and re.search(r"甲$|战衣$|铠$|常服$|礼服$|西装$|校服$", item):
+                    unquoted_shots = re.sub(r"“[^”]*”", "", shots_only_text)
+                    unquoted_shots = re.sub(r"^(?:\[镜头|【信息音频】|【负面提示】)[^\n]*$", "", unquoted_shots, flags=re.M)
+                    if re.search(rf"{re.escape(base)}(?!·|书房|领地|公会|的|电脑|家|公寓|出租屋|卧室|矿|楼|手机|群|之)", unquoted_shots):
+                        print(
+                            f"⚠️ [{title}] 外框仅挂换装变体 `{item}`，但镜头正文/说话人残留本名 `{base}`，墨鱼丸可能漏挂（参考图N），请统一写全称 `{item}`"
+                        )
+                        warnings += 1
+            # 通用防空甲叠挂检查：已有护甲变体却同时挂空护甲 P 卡（且无手持/递交/穿脱动作）
+            if m_prop_outer and any("·" in c and re.search(r"甲$|战衣$|铠$", c) for c in outer_chars):
+                outer_props = [x.strip() for x in re.split(r"[，,]", m_prop_outer.group(1)) if x.strip() and x.strip() != "无"]
+                action_text = state_text_outer + "\n" + shots_only_text
+                for p_item in outer_props:
+                    if re.search(r"(?:木|皮|钢|铁|战|重|轻|铠|盔)甲$", p_item) and not re.search(
+                        r"递|套甲|脱下|换穿|披上|手持|捧|摆|陈列|挂满|拿下|放下", action_text
+                    ):
+                        print(
+                            f"⚠️ [{title}] 外框已挂护甲变体卡，又同时挂空护甲道具 `{p_item}`（且无递交/穿脱动作），易导致叠穿，建议摘除空甲道具"
+                        )
+                        warnings += 1
 
         # 时钟锚点段内顺行检查（兼容 `→ / 切换至` 跨时段与午后→零点跨夜）
         single_anchor_clk: Optional[Tuple[int, int, str]] = None

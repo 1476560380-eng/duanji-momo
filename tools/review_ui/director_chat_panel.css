@@ -429,20 +429,70 @@
   font-weight: 700;
   margin-left: 3px;
   vertical-align: middle;
+  border: none;
+  line-height: 1.45;
+  font-family: inherit;
+}
+.shot-changed-pill.is-clickable {
+  cursor: pointer;
+  position: relative;
+  z-index: 9;
+  transition: transform 0.12s ease, filter 0.12s ease, box-shadow 0.12s ease;
+}
+.shot-changed-pill.is-clickable:hover {
+  transform: scale(1.08);
+  filter: brightness(1.1);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.45);
 }
 .shot-changed-pill.proposed {
-  background: rgba(245, 158, 11, 0.92);
+  background: rgba(245, 158, 11, 0.96);
   color: #111827;
 }
 .shot-changed-pill.approved {
   background: rgba(16, 185, 129, 0.92);
   color: #ffffff;
 }
+.shot-changed-pill.auto-applied {
+  background: linear-gradient(135deg, #0ea5e9, #06b6d4);
+  color: #ffffff;
+  box-shadow: 0 0 8px rgba(14, 165, 233, 0.45);
+}
+.shot-changed-pill.reverted {
+  background: rgba(139, 92, 246, 0.92);
+  color: #ffffff;
+  border: 1px dashed rgba(221, 214, 254, 0.85);
+}
+.nudge-btn.is-verify-btn {
+  background: rgba(245, 158, 11, 0.96) !important;
+  color: #111827 !important;
+  border-color: rgba(253, 224, 71, 0.85) !important;
+  font-weight: 700;
+}
+.nudge-btn.is-verify-btn:hover {
+  filter: brightness(1.12);
+}
+.nudge-btn.is-keep-btn {
+  background: rgba(139, 92, 246, 0.92) !important;
+  color: #ffffff !important;
+  border-color: rgba(221, 214, 254, 0.8) !important;
+  font-weight: 700;
+}
+.nudge-btn.is-keep-btn:hover {
+  filter: brightness(1.12);
+}
 .shot-block.shot-ai-proposed {
   box-shadow: inset 0 0 0 2px #f59e0b, 0 0 10px rgba(245, 158, 11, 0.35);
 }
 .shot-block.shot-ai-approved {
   box-shadow: inset 0 0 0 2px #10b981, 0 0 10px rgba(16, 185, 129, 0.35);
+}
+.shot-block.shot-ai-auto-applied {
+  box-shadow: inset 0 0 0 2px #0ea5e9, 0 0 12px rgba(14, 165, 233, 0.48);
+}
+.shot-block.shot-ai-reverted {
+  box-shadow: inset 0 0 0 2px #a78bfa, 0 0 10px rgba(139, 92, 246, 0.32);
+  border-style: dashed !important;
+  border-color: #c4b5fd !important;
 }
 .shot-block.shot-hover-focus {
   box-shadow: inset 0 0 0 3px #38bdf8, 0 0 14px rgba(56, 189, 248, 0.65) !important;
@@ -455,6 +505,14 @@
 .action-card.action-card-approved {
   border-color: rgba(16, 185, 129, 0.72) !important;
   box-shadow: inset 3px 0 0 #10b981;
+}
+.action-card.action-card-auto-applied {
+  border-color: rgba(14, 165, 233, 0.78) !important;
+  box-shadow: inset 3px 0 0 #0ea5e9;
+}
+.action-card.action-card-reverted {
+  border-color: rgba(167, 139, 250, 0.72) !important;
+  box-shadow: inset 3px 0 0 #a78bfa;
 }
 
 /* v2.4.4: 4 层级紧凑排布 + 整集动作下拉 + 单镜极简意图条 + 参考影片卡片 */
@@ -797,4 +855,97 @@
   background: rgba(139, 92, 246, 0.18);
   border-color: rgba(167, 139, 250, 0.48);
   color: #c4b5fd;
+}
+.btn-post-audit {
+  background: rgba(99, 102, 241, 0.14);
+  border: 1px solid rgba(129, 140, 248, 0.42);
+  color: #c7d2fe;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.16s, border-color 0.16s, color 0.16s;
+}
+.btn-post-audit:hover:not(:disabled) {
+  background: rgba(99, 102, 241, 0.28);
+  border-color: rgba(129, 140, 248, 0.78);
+  color: #eef2ff;
+}
+.btn-post-audit.ep-audit-done {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #34d399;
+}
+.btn-post-audit.ep-audit-done:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(52, 211, 153, 0.85);
+  color: #ecfdf5;
+}
+.btn-post-audit.ep-audit-stale {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.58);
+  color: #fbbf24;
+}
+.btn-post-audit.ep-audit-stale:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.28);
+  border-color: rgba(251, 191, 36, 0.85);
+  color: #fef3c7;
+}
+.btn-post-audit.ep-audit-running {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #7dd3fc;
+  animation: epAuditPulse 1.6s ease-in-out infinite;
+}
+.btn-post-audit:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+body.theme-light .btn-post-audit {
+  background: rgba(79, 70, 229, 0.08);
+  border-color: rgba(79, 70, 229, 0.34);
+  color: #4338ca;
+}
+body.theme-light .btn-post-audit.ep-audit-done {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(5, 150, 105, 0.45);
+  color: #047857;
+}
+body.theme-light .btn-post-audit.ep-audit-stale {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(217, 119, 6, 0.5);
+  color: #b45309;
+}
+body.theme-light .btn-post-audit.ep-audit-running {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: rgba(2, 132, 199, 0.48);
+  color: #0369a1;
+}
+.btn-batch-approve {
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid rgba(52, 211, 153, 0.65);
+  color: #6ee7b7;
+  font-weight: 700;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+.btn-batch-approve:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.4);
+  border-color: #34d399;
+  color: #ffffff;
+}
+.btn-batch-approve:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.dc-auto-approve-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #6ee7b7;
+  cursor: pointer;
+  user-select: none;
+}
+.dc-auto-approve-lbl input {
+  accent-color: #10b981;
+  cursor: pointer;
 }

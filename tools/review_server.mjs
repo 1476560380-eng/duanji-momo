@@ -215,6 +215,15 @@ function subscribeWorkspaceEvents(wsCur, onEvent) {
     },
   };
 }
+
+function emitWorkspaceEvent(wsCur, eventName, payload = {}) {
+  const hub = _wsEventHubs.get(wsCur?.root);
+  if (!hub || !hub.clients.size) return;
+  const wrapped = { ...payload, _sseEvent: eventName, ts: Date.now() };
+  for (const cb of hub.clients) {
+    try { cb(wrapped); } catch {}
+  }
+}
 const HOST = "127.0.0.1";
 
 // Dynamic workspace-scoped SUBDIRS proxy (100% concurrency-safe via AsyncLocalStorage)
@@ -870,6 +879,9 @@ function sendJson(res, status, obj) {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": buf.length,
     "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, X-Workspace, X-Bridge-Token",
   });
   res.end(buf);
 }
@@ -1012,11 +1024,16 @@ function loadDraft(dramaId) {
   const p = getDraftPath(dramaId);
   if (fs.existsSync(p)) {
     try {
-      return JSON.parse(fs.readFileSync(p, "utf8"));
+      const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        if (!Number.isFinite(Number(parsed.draftRev))) parsed.draftRev = 0;
+        return parsed;
+      }
     } catch {}
   }
   return {
     dramaId,
+    draftRev: 0,
     updatedAt: null,
     segmentState: {},
     referenceLibrary: [],
@@ -1026,13 +1043,491 @@ function loadDraft(dramaId) {
   };
 }
 
-function saveDraft(dramaId, draftObj) {
+function computeSegTitleHash(v) {
+  if (!v || typeof v !== "object") return "";
+  const shots = Array.isArray(v.shots) ? v.shots : [];
+  const sig = shots.length
+    ? shots.slice(0, 4).map((s) => String(s?.title || "").trim()).join("|")
+    : String(v.title || "").trim();
+  if (!sig) return "";
+  return crypto.createHash("sha256").update(sig).digest("hex").slice(0, 12);
+}
+
+function segHasVisualAssets(st) {
+  if (!st || typeof st !== "object") return false;
+  if (Array.isArray(st.storyboardImages) && st.storyboardImages.some((x) => x && x.url)) return true;
+  if (st.shotImages && typeof st.shotImages === "object" && Object.keys(st.shotImages).length > 0) return true;
+  if (Array.isArray(st.uploadedVideos) && st.uploadedVideos.length > 0) return true;
+  return false;
+}
+
+function rebindAndStampDraft(dramaId, draft, drama) {
+  if (!draft || typeof draft !== "object" || !drama || !Array.isArray(drama.videos)) {
+    return { draft, changed: false, reboundCount: 0 };
+  }
+  if (!draft.segmentState || typeof draft.segmentState !== "object") draft.segmentState = {};
+  if (!Array.isArray(draft.annotations)) draft.annotations = [];
+
+  const liveByVid = new Map();
+  const liveByDocName = new Map();
+  const liveDocIds = new Set();
+  for (const v of drama.videos) {
+    if (!v?.id || !v?.docName) continue;
+    const vid = String(v.id);
+    const docId = vid.includes(":") ? vid.split(":")[0] : "";
+    const segNum = Number(v.segNum || (vid.includes(":") ? Number(vid.split(":")[1]) : 0)) || 0;
+    if (!docId || !segNum) continue;
+    liveDocIds.add(docId);
+    const titleHash = computeSegTitleHash(v);
+    liveByVid.set(vid, { docName: v.docName, docId, segNum, titleHash });
+    if (!liveByDocName.has(v.docName)) {
+      liveByDocName.set(v.docName, { docName: v.docName, docId, segs: new Map(), byHash: new Map() });
+    }
+    const entry = liveByDocName.get(v.docName);
+    entry.segs.set(segNum, { vid, segNum, titleHash });
+    if (titleHash && !entry.byHash.has(titleHash)) entry.byHash.set(titleHash, { vid, segNum });
+  }
+
+  let changed = false;
+  let reboundCount = 0;
+  const nowIso = new Date().toISOString();
+
+  // 1) Safe deterministic auto-rebind: ONLY for orphaned old docIds explicitly stamped with matching _docName
+  const orphansByDocName = new Map(); // docName -> Map<oldDocId, { latestAt, segs: [{oldVid, segNum, titleHash, st}] }>
+  for (const [vid, st] of Object.entries(draft.segmentState)) {
+    if (!st || typeof st !== "object" || !vid.includes(":")) continue;
+    const oldDocId = vid.split(":")[0];
+    if (liveDocIds.has(oldDocId)) continue;
+    const dName = String(st._docName || "").trim();
+    if (!dName || !liveByDocName.has(dName)) continue;
+    const segNum = Number(st._segNum || Number(vid.split(":")[1]) || 0);
+    if (!segNum) continue;
+    if (!orphansByDocName.has(dName)) orphansByDocName.set(dName, new Map());
+    const byOld = orphansByDocName.get(dName);
+    if (!byOld.has(oldDocId)) byOld.set(oldDocId, { oldDocId, latestAt: "", segs: [] });
+    const grp = byOld.get(oldDocId);
+    const ts = String(st._anchorAt || st.lastApprovedAt || "");
+    if (ts > grp.latestAt) grp.latestAt = ts;
+    grp.segs.push({ oldVid: vid, segNum, titleHash: String(st._segTitleHash || ""), st });
+  }
+
+  for (const [docName, liveDoc] of liveByDocName.entries()) {
+    const byOld = orphansByDocName.get(docName);
+    if (!byOld || byOld.size === 0) continue;
+    // Skip if current live docId already has visual assets or annotations
+    let liveHasData = false;
+    for (const { vid } of liveDoc.segs.values()) {
+      if (segHasVisualAssets(draft.segmentState[vid])) {
+        liveHasData = true;
+        break;
+      }
+    }
+    if (!liveHasData) {
+      liveHasData = draft.annotations.some((a) => String(a?.videoId || "").startsWith(`${liveDoc.docId}:`));
+    }
+    if (liveHasData) continue;
+
+    // Pick newest stamped orphan group that actually has visual assets or annotations
+    const candidates = [...byOld.values()]
+      .filter(
+        (g) =>
+          g.segs.some((x) => segHasVisualAssets(x.st)) ||
+          draft.annotations.some((a) => String(a?.videoId || "").startsWith(`${g.oldDocId}:`))
+      )
+      .sort((a, b) => String(b.latestAt).localeCompare(String(a.latestAt)));
+    if (!candidates.length) continue;
+    const best = candidates[0];
+    const oldToNewVid = new Map();
+    const sameSegLayout =
+      best.segs.length === liveDoc.segs.size && best.segs.every((x) => liveDoc.segs.has(x.segNum));
+
+    if (sameSegLayout) {
+      for (const item of best.segs) {
+        const target = liveDoc.segs.get(item.segNum);
+        if (target) oldToNewVid.set(item.oldVid, target.vid);
+      }
+    } else {
+      // Segment count changed: strictly match by exact _segTitleHash to guarantee zero misbind
+      const claimed = new Set();
+      for (const item of best.segs) {
+        if (!item.titleHash) continue;
+        const hit = liveDoc.byHash.get(item.titleHash);
+        if (hit && !claimed.has(hit.vid)) {
+          oldToNewVid.set(item.oldVid, hit.vid);
+          claimed.add(hit.vid);
+        }
+      }
+    }
+
+    if (oldToNewVid.size > 0) {
+      for (const [oldVid, newVid] of oldToNewVid.entries()) {
+        if (!draft.segmentState[newVid] || !segHasVisualAssets(draft.segmentState[newVid])) {
+          draft.segmentState[newVid] = {
+            ...(draft.segmentState[oldVid] || {}),
+            _reboundFrom: oldVid,
+            _reboundAt: nowIso,
+          };
+          delete draft.segmentState[oldVid];
+          reboundCount++;
+          changed = true;
+        }
+      }
+      for (const a of draft.annotations) {
+        if (!a || !a.videoId) continue;
+        const mapped = oldToNewVid.get(a.videoId);
+        if (mapped) {
+          a.videoId = mapped;
+          const liveInfo = liveByVid.get(mapped);
+          if (liveInfo) {
+            a._docName = liveInfo.docName;
+            a._segNum = liveInfo.segNum;
+            if (a.targetSegNum) a.targetSegNum = liveInfo.segNum;
+          }
+          changed = true;
+        }
+      }
+    }
+  }
+
+  // 2) Stamp stable anchors on all live segmentState entries & annotations for future docId resilience
+  for (const [vid, info] of liveByVid.entries()) {
+    const st = draft.segmentState[vid];
+    if (st && typeof st === "object") {
+      if (st._docName !== info.docName || st._segNum !== info.segNum || st._segTitleHash !== info.titleHash) {
+        st._docName = info.docName;
+        st._segNum = info.segNum;
+        st._segTitleHash = info.titleHash;
+        st._anchorAt = nowIso;
+        changed = true;
+      }
+    }
+  }
+  for (const a of draft.annotations) {
+    if (!a || !a.videoId) continue;
+    const info = liveByVid.get(a.videoId);
+    if (info && (a._docName !== info.docName || a._segNum !== info.segNum)) {
+      a._docName = info.docName;
+      a._segNum = info.segNum;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    saveDraft(dramaId, draft);
+  }
+  return { draft, changed, reboundCount };
+}
+
+function saveDraft(dramaId, draftObj, opts = {}) {
   const p = getDraftPath(dramaId);
+  const disk = fs.existsSync(p) ? loadDraft(dramaId) : null;
+  const diskRev = Number(disk?.draftRev || 0);
+  const incomingRev = Number(draftObj?.draftRev || 0);
+  let merged = false;
+
+  // Optimistic guard: prevent stale browser auto-save from clobbering newer server-rebound images or audit cards
+  if (opts.fromClient && disk && diskRev > incomingRev) {
+    merged = true;
+    if (!draftObj.segmentState || typeof draftObj.segmentState !== "object") draftObj.segmentState = {};
+    for (const [vid, diskSt] of Object.entries(disk.segmentState || {})) {
+      if (!diskSt || typeof diskSt !== "object") continue;
+      const clientSt = draftObj.segmentState[vid];
+      if (!clientSt && segHasVisualAssets(diskSt)) {
+        draftObj.segmentState[vid] = diskSt;
+      } else if (clientSt && segHasVisualAssets(diskSt) && !segHasVisualAssets(clientSt)) {
+        draftObj.segmentState[vid] = { ...clientSt, ...diskSt };
+      } else if (clientSt && diskSt._docName && !clientSt._docName) {
+        clientSt._docName = diskSt._docName;
+        clientSt._segNum = diskSt._segNum;
+        clientSt._segTitleHash = diskSt._segTitleHash;
+        clientSt._anchorAt = diskSt._anchorAt;
+      }
+      if (draftObj.segmentState[vid] && diskSt._durOverridesClearedAt && diskSt._durOverridesClearedAt !== draftObj.segmentState[vid]._durOverridesClearedAt) {
+        draftObj.segmentState[vid].shotDurationOverrides = diskSt.shotDurationOverrides || {};
+        draftObj.segmentState[vid]._durOverridesClearedAt = diskSt._durOverridesClearedAt;
+      }
+    }
+    if (!Array.isArray(draftObj.annotations)) draftObj.annotations = [];
+    const clientAnnById = new Map();
+    draftObj.annotations.forEach((a, i) => {
+      if (a?.id) clientAnnById.set(a.id, i);
+    });
+    for (const da of disk.annotations || []) {
+      if (!da?.id) continue;
+      if (!clientAnnById.has(da.id)) {
+        draftObj.annotations.push(da);
+      } else {
+        const ci = clientAnnById.get(da.id);
+        const ca = draftObj.annotations[ci];
+        // Prevent stale browser auto-save from rolling back server autoApplied cards to proposed
+        if (da.aiResponse?.autoApplied && ca?.aiResponse?.status === "proposed") {
+          draftObj.annotations[ci] = da;
+        }
+      }
+    }
+  }
+
+  if (opts.fromClient && disk?.episodeAuditState && typeof disk.episodeAuditState === "object") {
+    draftObj.episodeAuditState = disk.episodeAuditState;
+  }
+
+  draftObj.draftRev = Math.max(diskRev, incomingRev) + 1;
   draftObj.updatedAt = new Date().toISOString();
   const tmp = `${p}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(draftObj, null, 2), "utf8");
   fs.renameSync(tmp, p);
-  return draftObj;
+  return opts.returnMeta ? { saved: draftObj, merged } : draftObj;
+}
+
+function computeEpisodeAuditDigest(docVideos, draft) {
+  const sorted = [...(docVideos || [])].sort((a, b) => Number(a.segNum || 0) - Number(b.segNum || 0));
+  const payload = sorted.map((v) => {
+    const segSt = draft?.segmentState?.[v.id] || {};
+    const rawOv = segSt.shotDurationOverrides && typeof segSt.shotDurationOverrides === "object" ? segSt.shotDurationOverrides : {};
+    const normOv = Object.keys(rawOv)
+      .sort((a, b) => Number(a) - Number(b))
+      .map((k) => [String(k), Number(rawOv[k])]);
+    const shots = (v.shots || []).map((s) => [
+      Number(s.shotNo || 0),
+      Number(s.duration || 0),
+      String(s.camera || ""),
+      String(s.action || ""),
+      String(s.vfx || ""),
+      String(s.reaction || ""),
+      String(s.env || ""),
+      String(s.sfx || ""),
+      String(s.dialogue || ""),
+    ]);
+    return [Number(v.segNum || 0), shots, normOv];
+  });
+  return crypto.createHash("sha1").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
+}
+
+function reconcileEpisodeAuditSummary(dramaId, drama, draft, opts = {}) {
+  const docs = (drama?.documents || [])
+    .map((d) => (typeof d === "string" ? d : d?.name || ""))
+    .filter(Boolean);
+  const videosByDoc = new Map();
+  const vidToDoc = new Map();
+  for (const v of drama?.videos || []) {
+    if (!v?.docName) continue;
+    vidToDoc.set(v.id, v.docName);
+    if (!videosByDoc.has(v.docName)) videosByDoc.set(v.docName, []);
+    videosByDoc.get(v.docName).push(v);
+  }
+  if (!draft.episodeAuditState || typeof draft.episodeAuditState !== "object") {
+    draft.episodeAuditState = {};
+  }
+  const auditAnnsByDoc = new Map();
+  for (const a of draft.annotations || []) {
+    const isAudit = Boolean(
+      a?.auditKind === "fix" ||
+        a?.auditKind === "upgrade" ||
+        String(a?.id || "").startsWith("ann_audit_") ||
+        a?.aiResponse?.autoApplied
+    );
+    if (!isAudit) continue;
+    const dn = a._docName || vidToDoc.get(a.videoId) || "";
+    if (!dn) continue;
+    if (!auditAnnsByDoc.has(dn)) auditAnnsByDoc.set(dn, []);
+    auditAnnsByDoc.get(dn).push(a);
+  }
+
+  let dirty = false;
+  for (const dn of docs) {
+    if (draft.episodeAuditState[dn] !== undefined) continue;
+    const list = auditAnnsByDoc.get(dn);
+    if (!list || !list.length) continue;
+    const fixCount = list.filter((a) => a.auditKind === "fix").length;
+    const upgradeCount = list.filter((a) => a.auditKind === "upgrade").length;
+    let latestTs = "";
+    for (const a of list) {
+      const ts = String(a?.aiResponse?.autoAppliedAt || a?.createdAt || "");
+      if (ts > latestTs) latestTs = ts;
+    }
+    const digest = computeEpisodeAuditDigest(videosByDoc.get(dn) || [], draft);
+    draft.episodeAuditState[dn] = {
+      status: "done",
+      completedAt: latestTs || new Date().toISOString(),
+      fixCount,
+      upgradeCount,
+      stage: "历史总检记录自动回填",
+      digest,
+      manual: false,
+      backfilled: true,
+    };
+    dirty = true;
+  }
+  if (dirty && !opts.readonly) {
+    saveDraft(dramaId, draft);
+  }
+
+  const aiStatus = loadAiStatus(dramaId);
+  const aiBusy = aiStatus?.state === "running" || aiStatus?.state === "queued" || aiStatus?.state === "processing";
+  const nowMs = Date.now();
+  const summary = {};
+  for (const dn of docs) {
+    const entry = draft.episodeAuditState[dn];
+    const docVids = videosByDoc.get(dn) || [];
+    const hasDurOverrides = docVids.some(
+      (v) => Object.keys(draft?.segmentState?.[v.id]?.shotDurationOverrides || {}).length > 0
+    );
+    if (!entry || entry.cleared || entry.status === "none") {
+      summary[dn] = { state: "none", hasDurOverrides };
+      continue;
+    }
+    if (entry.status === "running") {
+      const startedMs = entry.startedAt ? Date.parse(entry.startedAt) : 0;
+      const expired = startedMs > 0 && nowMs - startedMs > 2 * 60 * 60 * 1000 && !aiBusy;
+      if (!expired) {
+        summary[dn] = {
+          state: "running",
+          startedAt: entry.startedAt || null,
+          completedAt: entry.prevCompletedAt || null,
+          fixCount: Number(entry.prevFixCount || 0),
+          upgradeCount: Number(entry.prevUpgradeCount || 0),
+          stage: entry.stage || "整集总检进行中…",
+          manual: false,
+          hasDurOverrides,
+        };
+        continue;
+      }
+      if (entry.prevStatus === "done") {
+        const curDigest = computeEpisodeAuditDigest(docVids, draft);
+        const digestChanged = Boolean(entry.prevDigest && curDigest && entry.prevDigest !== curDigest);
+        summary[dn] = {
+          state: digestChanged || hasDurOverrides ? "stale" : "done",
+          completedAt: entry.prevCompletedAt || null,
+          fixCount: Number(entry.prevFixCount || 0),
+          upgradeCount: Number(entry.prevUpgradeCount || 0),
+          stage: entry.prevStage || "",
+          manual: Boolean(entry.prevManual),
+          hasDurOverrides,
+          digestChanged,
+        };
+        continue;
+      }
+      summary[dn] = { state: "none", hasDurOverrides };
+      continue;
+    }
+    if (entry.status === "done") {
+      const curDigest = computeEpisodeAuditDigest(docVids, draft);
+      const digestChanged = Boolean(entry.digest && curDigest && entry.digest !== curDigest);
+      summary[dn] = {
+        state: digestChanged ? "stale" : "done",
+        startedAt: entry.startedAt || null,
+        completedAt: entry.completedAt || null,
+        fixCount: Number(entry.fixCount || 0),
+        upgradeCount: Number(entry.upgradeCount || 0),
+        stage: entry.stage || "",
+        manual: Boolean(entry.manual),
+        hasDurOverrides,
+        digestChanged,
+      };
+      continue;
+    }
+    summary[dn] = { state: "none", hasDurOverrides };
+  }
+  return summary;
+}
+
+function getDiscussStorePath(dramaId) {
+  return path.join(SUBDIRS.drafts, `${safeId(dramaId || "default")}__discuss.json`);
+}
+
+function sanitizeDiscussMessages(list) {
+  if (!Array.isArray(list)) return [];
+  const cleaned = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== "object") continue;
+    const role = raw.role === "user" || raw.role === "assistant" || raw.role === "divider" ? raw.role : null;
+    if (!role) continue;
+    const item = {
+      id: String(raw.id || `${role}_${cleaned.length}_${Date.now()}`),
+      role,
+      content: String(raw.content ?? ""),
+      createdAt: raw.createdAt ? String(raw.createdAt) : new Date().toISOString(),
+    };
+    if (raw.shotHint) item.shotHint = String(raw.shotHint);
+    if (raw.model) item.model = String(raw.model);
+    if (raw.ttftMs != null && Number.isFinite(Number(raw.ttftMs))) item.ttftMs = Number(raw.ttftMs);
+    if (raw.streaming === true) item.streaming = true;
+    cleaned.push(item);
+  }
+  return cleaned.length > 60 ? cleaned.slice(-60) : cleaned;
+}
+
+function mergeDiscussMessageLists(baseList, incomingList) {
+  const map = new Map();
+  let seq = 0;
+  const upsert = (m) => {
+    const existing = map.get(m.id);
+    if (!existing) {
+      map.set(m.id, { item: m, seq: seq++ });
+      return;
+    }
+    const prev = existing.item;
+    const prevDone = !prev.streaming;
+    const nextDone = !m.streaming;
+    if ((!prevDone && nextDone) || (prevDone === nextDone && m.content.length > prev.content.length)) {
+      existing.item = m;
+    }
+  };
+  for (const m of sanitizeDiscussMessages(baseList)) upsert(m);
+  for (const m of sanitizeDiscussMessages(incomingList)) upsert(m);
+  const merged = Array.from(map.values())
+    .sort((a, b) => {
+      const ta = Date.parse(a.item.createdAt || "") || 0;
+      const tb = Date.parse(b.item.createdAt || "") || 0;
+      if (ta !== tb) return ta - tb;
+      return a.seq - b.seq;
+    })
+    .map((x) => x.item);
+  return merged.length > 60 ? merged.slice(-60) : merged;
+}
+
+function loadDiscussStoreFile(dramaId) {
+  const id = String(dramaId || "default");
+  const p = getDiscussStorePath(id);
+  if (fs.existsSync(p)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
+      const rawThreads = parsed && typeof parsed.threads === "object" && parsed.threads ? parsed.threads : {};
+      const threads = {};
+      for (const [k, v] of Object.entries(rawThreads)) {
+        threads[k] = sanitizeDiscussMessages(v);
+      }
+      return {
+        dramaId: id,
+        updatedAt: parsed?.updatedAt || null,
+        threads,
+      };
+    } catch {}
+  }
+  return {
+    dramaId: id,
+    updatedAt: null,
+    threads: {},
+  };
+}
+
+function saveDiscussStoreFile(dramaId, threadsObj) {
+  const id = String(dramaId || "default");
+  const p = getDiscussStorePath(id);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const threads = {};
+  for (const [k, v] of Object.entries(threadsObj || {})) {
+    threads[k] = sanitizeDiscussMessages(v);
+  }
+  const payload = {
+    dramaId: id,
+    updatedAt: new Date().toISOString(),
+    threads,
+  };
+  const tmp = `${p}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 6)}`;
+  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
+  fs.renameSync(tmp, p);
+  return payload;
 }
 
 function trimWithFfmpeg(inputPath, outputPath, startSec, endSec) {
@@ -1948,6 +2443,16 @@ async function rollbackContentSnapshot(dramaId, snapId) {
 }
 
 const server = http.createServer((req, res) => {
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, X-Workspace, X-Bridge-Token",
+      "Access-Control-Max-Age": "600",
+    });
+    res.end();
+    return;
+  }
   const urlObj = new URL(req.url, `http://${HOST}:${PORT}`);
   let refererWs = "";
   if (req.headers.referer) {
@@ -2001,6 +2506,807 @@ const server = http.createServer((req, res) => {
 
       if (pathname === "/api/shared-media" && req.method === "GET") {
         sendJson(res, 200, { ok: true, files: listSharedPowerBinMedia() });
+        return;
+      }
+
+      // -0.6 Moyuwan Real-Time Sync Status (compares local 03_分镜成品/*.md vs Moyuwan project-parts + videoDrafts)
+      if (pathname === "/api/moyuwan/sync-status" && req.method === "GET") {
+        const targetDramaId = String(urlObj.searchParams.get("dramaId") || ws.moyuwanDramaId || "").trim();
+        if (!targetDramaId) {
+          sendJson(res, 200, { ok: true, bound: false, bridgeOnline: false, episodes: {}, outdatedEpisodes: [], checkedAt: new Date().toISOString() });
+          return;
+        }
+        const bridgePath = path.join(MOYUWAN_DATA_DIR, ".runtime-bridge.json");
+        let bridgeOnline = false;
+        try {
+          if (fs.existsSync(bridgePath)) {
+            const raw = JSON.parse(fs.readFileSync(bridgePath, "utf8"));
+            if (raw?.port && raw?.pid) {
+              process.kill(Number(raw.pid), 0);
+              bridgeOnline = true;
+            }
+          }
+        } catch {
+          bridgeOnline = false;
+        }
+        const dramaDir = path.join(MOYUWAN_DATA_DIR, "dramas", targetDramaId);
+        const partsDir = path.join(dramaDir, "project-parts");
+        const projPath = path.join(dramaDir, "project.json");
+        let pjson = {};
+        try {
+          if (fs.existsSync(projPath)) pjson = JSON.parse(fs.readFileSync(projPath, "utf8"));
+        } catch {}
+        const pfields = pjson?._projectStorage?.fields || {};
+        const loadShardedWithMtime = (field, prefix) => {
+          const parts = pfields?.[field]?.parts || [];
+          const files = parts.length
+            ? parts.map((pn) => path.join(partsDir, pn)).filter((fp) => fs.existsSync(fp))
+            : (() => {
+                try {
+                  const matched = fs
+                    .readdirSync(partsDir)
+                    .filter((fn) => fn.startsWith(`${prefix}-`) && fn.endsWith(".json"))
+                    .map((fn) => path.join(partsDir, fn))
+                    .sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs);
+                  return matched.length ? [matched[matched.length - 1]] : [];
+                } catch {
+                  return [];
+                }
+              })();
+          const items = [];
+          for (const fp of files) {
+            try {
+              const mt = fs.statSync(fp).mtimeMs;
+              const arr = JSON.parse(fs.readFileSync(fp, "utf8"));
+              const list = Array.isArray(arr) ? arr : Array.isArray(arr?.[field]) ? arr[field] : [];
+              for (const it of list) {
+                items.push({ item: it, partMtimeMs: mt });
+              }
+            } catch {}
+          }
+          return items;
+        };
+        const videoEntries = loadShardedWithMtime("videos", "videos");
+        const docEntries = loadShardedWithMtime("documents", "documents");
+        const resultEntries = pfields?.results ? loadShardedWithMtime("results", "results") : [];
+        const mediaVidSet = new Set();
+        for (const { item } of resultEntries) {
+          if (item?.videoId && (item?.url || item?.videoUrl || item?.filePath || item?.status === "completed")) {
+            mediaVidSet.add(String(item.videoId));
+          }
+        }
+        const docIdByName = new Map();
+        for (const { item } of docEntries) {
+          if (item?.name && item?.id) docIdByName.set(String(item.name), String(item.id));
+        }
+        const videoDrafts = pjson?.videoDrafts && typeof pjson.videoDrafts === "object" ? pjson.videoDrafts : {};
+        const pendingStaging = fs.existsSync(path.join(dramaDir, "revisions", "pending_staging.json"));
+
+        // 读取审片台最近一次改动闭环（approved 批注 + aiStatus）
+        const reviewDraft = loadDraft(targetDramaId) || {};
+        const reviewAiStatus = loadAiStatus(targetDramaId) || null;
+        const approvedAnns = (Array.isArray(reviewDraft.annotations) ? reviewDraft.annotations : []).filter(
+          (a) => a?.aiResponse?.status === "approved" || a?.appliedToDisk
+        );
+
+        const stripInfoAudio = (s) =>
+          String(s || "").replace(/^[ \t]*【信息音频(?:】\s*[：:]|[：:])[^\n]+\r?\n/gm, "").trim();
+        const stripLiveHeading = (s) =>
+          stripInfoAudio(s).replace(/^\s*##\s+第\d+集[^\n]*\n+/, "").trim();
+        const parseDurFromBlock = (txt) => {
+          const m = String(txt || "").match(/【总时长】\s*([\d.]+)\s*秒/);
+          return m ? Number(m[1]) : null;
+        };
+        const parseShotsForDiff = (txt) => {
+          const map = new Map();
+          const re = /\[镜头(\d+)\]\s*([\d.]+)s\s*\|\s*([^|\n]+?)\s*\|\s*([^\n]+)\n([\s\S]*?)(?=\n\[镜头\d+\]|\n【负面提示】|$)/g;
+          let m;
+          while ((m = re.exec(String(txt || ""))) !== null) {
+            const no = Number(m[1]);
+            const body = m[5] || "";
+            const getF = (k) => {
+              const fm = body.match(new RegExp(`【${k}】[：:]([^\\n]+)`));
+              return fm ? fm[1].trim() : "";
+            };
+            map.set(no, {
+              shotNo: no,
+              dur: Number(m[2]),
+              title: m[3].trim(),
+              cam: m[4].trim(),
+              action: getF("极速动势与拆招与肢体表演"),
+              vfx: getF("锚定特效与碰撞"),
+              dialogue: getF("台词"),
+            });
+          }
+          return map;
+        };
+        const computeShotDiffs = (localTxt, liveTxt) => {
+          const loc = parseShotsForDiff(localTxt);
+          const liv = parseShotsForDiff(liveTxt);
+          const nums = Array.from(new Set([...loc.keys(), ...liv.keys()])).sort((a, b) => a - b);
+          const diffs = [];
+          for (const n of nums) {
+            const a = loc.get(n);
+            const b = liv.get(n);
+            if (!a && b) {
+              diffs.push({ shotNo: n, tags: ["本地已删镜"] });
+              continue;
+            }
+            if (a && !b) {
+              diffs.push({ shotNo: n, tags: [`本地新增 (${a.dur}s)`] });
+              continue;
+            }
+            const tags = [];
+            if (Math.abs((a.dur || 0) - (b.dur || 0)) > 0.01) tags.push(`时长 ${b.dur}s→${a.dur}s`);
+            if (a.dialogue !== b.dialogue) tags.push("台词已改");
+            if (a.cam !== b.cam) tags.push("运镜已改");
+            if (a.vfx !== b.vfx) tags.push("特效已改");
+            if (a.action !== b.action) tags.push("动作已改");
+            if (tags.length) {
+              const entry = { shotNo: n, tags };
+              if (a.dialogue !== b.dialogue) {
+                const trimD = (s) => (s.length > 42 ? s.slice(0, 42) + "…" : s);
+                entry.liveDlg = trimD(b.dialogue || "无对白");
+                entry.localDlg = trimD(a.dialogue || "无对白");
+              }
+              diffs.push(entry);
+            }
+          }
+          if (!diffs.length && localTxt !== liveTxt) {
+            diffs.push({ shotNo: 0, tags: ["段头锚点 / 设定文字微调"] });
+          }
+          return diffs.slice(0, 12);
+        };
+
+        const sbDir = ws.storyboardDir || path.join(ws.root, "03_分镜成品");
+        let sbFiles = [];
+        try {
+          sbFiles = fs
+            .readdirSync(sbDir)
+            .filter((fn) => fn.endsWith(".md") && !fn.startsWith("_"))
+            .sort();
+        } catch {}
+
+        const episodes = {};
+        const outdatedEpisodes = [];
+        for (const fn of sbFiles) {
+          const fp = path.join(sbDir, fn);
+          let src = "";
+          let localMtimeMs = 0;
+          try {
+            localMtimeMs = fs.statSync(fp).mtimeMs;
+            src = fs.readFileSync(fp, "utf8");
+          } catch {
+            continue;
+          }
+          const did = docIdByName.get(fn) || "";
+          const liveByNum = new Map();
+          if (did) {
+            for (const { item, partMtimeMs } of videoEntries) {
+              if (item?.docId === did) {
+                const n = Number(item.number || 0);
+                if (n > 0) liveByNum.set(n, { video: item, partMtimeMs });
+              }
+            }
+          }
+          const localSegs = [];
+          const blockRe = /##\s+第\d+集\s*·\s*第0?(\d+)段（([\d.]+)秒）[\s\S]*?```text\s*\n([\s\S]*?)\n```/g;
+          let bm;
+          while ((bm = blockRe.exec(src)) !== null) {
+            const segNum = Number(bm[1]);
+            const localDur = Number(bm[2]);
+            const rawBlock = bm[3];
+            if (!rawBlock.includes("全局核心要求")) continue;
+            localSegs.push({ segNum, localDur, localText: stripInfoAudio(rawBlock) });
+          }
+
+          let syncedCount = 0;
+          let outdatedCount = 0;
+          let missingCount = 0;
+          let draftCount = 0;
+          let localTotalSec = 0;
+          let liveTotalSec = 0;
+          let maxMoyuwanMtimeMs = 0;
+          const outdatedSegs = [];
+          const missingSegs = [];
+          const draftSegs = [];
+          const segments = [];
+
+          for (const ls of localSegs) {
+            localTotalSec += Number.isFinite(ls.localDur) ? ls.localDur : 0;
+            const hit = liveByNum.get(ls.segNum);
+            if (!did || !hit) {
+              missingCount += 1;
+              missingSegs.push(ls.segNum);
+              segments.push({
+                segNum: ls.segNum,
+                videoId: did ? `${did}:${String(ls.segNum).padStart(2, "0")}` : "",
+                status: "missing",
+                localDur: ls.localDur,
+                liveDur: null,
+                hasDraft: false,
+                moyuwanMtimeMs: 0,
+              });
+              continue;
+            }
+            const v = hit.video;
+            const liveText = stripLiveHeading(v.content || "");
+            const liveDur = parseDurFromBlock(v.content || "") ?? (Number(v.duration) || null);
+            if (Number.isFinite(liveDur)) liveTotalSec += liveDur;
+            const vMtime = Number(v.updatedAt ? Date.parse(v.updatedAt) : 0) || hit.partMtimeMs || 0;
+            if (vMtime > maxMoyuwanMtimeMs) maxMoyuwanMtimeMs = vMtime;
+            const draftObj = v.id ? videoDrafts[v.id] : null;
+            const hasDraft = Boolean(
+              draftObj &&
+              typeof draftObj === "object" &&
+              typeof draftObj.prompt === "string" &&
+              draftObj.prompt.trim().length > 0 &&
+              stripLiveHeading(draftObj.prompt) !== ls.localText
+            );
+            const hasGeneratedMedia = Boolean(draftObj?.activeResultId || (v.id && mediaVidSet.has(String(v.id))));
+            let st = "synced";
+            let diffShots = [];
+            if (liveText !== ls.localText) {
+              st = "outdated";
+              outdatedCount += 1;
+              outdatedSegs.push(ls.segNum);
+              diffShots = computeShotDiffs(ls.localText, liveText);
+            } else if (hasDraft) {
+              st = "draft_shadow";
+              draftCount += 1;
+              draftSegs.push(ls.segNum);
+              diffShots = computeShotDiffs(ls.localText, stripLiveHeading(draftObj.prompt));
+            } else {
+              syncedCount += 1;
+            }
+            segments.push({
+              segNum: ls.segNum,
+              videoId: String(v.id || ""),
+              status: st,
+              localDur: ls.localDur,
+              liveDur,
+              hasDraft,
+              hasGeneratedMedia,
+              diffShots,
+              moyuwanMtimeMs: vMtime,
+            });
+          }
+
+          let epStatus = "synced";
+          if (!did || (localSegs.length > 0 && missingCount === localSegs.length)) epStatus = "missing";
+          else if (outdatedCount > 0 || missingCount > 0) epStatus = "outdated";
+          else if (draftCount > 0) epStatus = "draft_shadow";
+
+          // 本集最近改动闭环摘要
+          const epApproved = did
+            ? approvedAnns.filter((a) => String(a.videoId || "").startsWith(`${did}:`))
+            : [];
+          const epShort = fn.replace(/\.md$/i, "");
+          let latestNote = "";
+          let latestAt = 0;
+          if (
+            reviewAiStatus?.stage &&
+            (String(reviewAiStatus.stage).includes(epShort) || String(reviewAiStatus.conversationTitle || "").includes(epShort))
+          ) {
+            latestNote = String(reviewAiStatus.stage);
+            latestAt = Date.parse(reviewAiStatus.updatedAt || "") || 0;
+          }
+          if (epApproved.length) {
+            const sorted = [...epApproved].sort(
+              (a, b) => (Date.parse(b.updatedAt || b.createdAt || "") || 0) - (Date.parse(a.updatedAt || a.createdAt || "") || 0)
+            );
+            const top = sorted[0];
+            const topAt = Date.parse(top.updatedAt || top.createdAt || "") || 0;
+            if (topAt >= latestAt || !latestNote) {
+              latestAt = topAt || localMtimeMs;
+              const sample = String(top.note || "").replace(/\s+/g, " ").slice(0, 36);
+              latestNote = `已拍板 ${epApproved.length} 处修改（最近：${sample}${sample.length >= 36 ? "…" : ""}）`;
+            }
+          }
+
+          episodes[fn] = {
+            docName: fn,
+            docId: did,
+            status: epStatus,
+            totalSegs: localSegs.length,
+            syncedCount,
+            outdatedCount,
+            missingCount,
+            draftCount,
+            outdatedSegs,
+            missingSegs,
+            draftSegs,
+            localTotalSec: Math.round(localTotalSec * 10) / 10,
+            liveTotalSec: Math.round(liveTotalSec * 10) / 10,
+            localMtimeMs,
+            moyuwanMtimeMs: maxMoyuwanMtimeMs,
+            recentTrail: latestNote ? { note: latestNote, atMs: latestAt || localMtimeMs, approvedCount: epApproved.length } : null,
+            segments,
+          };
+          if (epStatus !== "synced") {
+            outdatedEpisodes.push({
+              docName: fn,
+              status: epStatus,
+              outdatedSegs,
+              missingSegs,
+              draftSegs,
+            });
+          }
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          bound: true,
+          dramaId: targetDramaId,
+          bridgeOnline,
+          pendingStaging,
+          checkedAt: new Date().toISOString(),
+          episodes,
+          outdatedEpisodes,
+        });
+        return;
+      }
+
+      if (pathname === "/api/moyuwan/touch-sync" && req.method === "POST") {
+        const body = (await readJsonBody(req)) || {};
+        const safeName = path.basename(String(body.docName || "").trim());
+        if (!safeName || !safeName.endsWith(".md")) {
+          sendJson(res, 400, { ok: false, error: "请提供有效的分镜文件名（*.md）" });
+          return;
+        }
+        const sbDir = ws.storyboardDir || path.join(ws.root, "03_分镜成品");
+        const fp = path.join(sbDir, safeName);
+        if (!fs.existsSync(fp)) {
+          sendJson(res, 404, { ok: false, error: `未找到分镜文件：${safeName}` });
+          return;
+        }
+        const now = new Date();
+        fs.utimesSync(fp, now, now);
+        sendJson(res, 200, { ok: true, docName: safeName, touchedAt: now.toISOString() });
+        return;
+      }
+
+      // -0.45 Moyuwan Character Variant / Costume Hub API (universal across all dramas; never duplicates voice!)
+      const isSafeDramaId = (id) => /^[a-zA-Z0-9_-]{4,80}$/.test(String(id || ""));
+      const isSameVoice = (v1, v2) =>
+        Boolean(
+          v1 &&
+            v2 &&
+            ((v1.id && v2.id && v1.id === v2.id) || (v1.url && v2.url && v1.url === v2.url))
+        );
+
+      if (pathname === "/api/moyuwan/variants-summary" && req.method === "GET") {
+        const libPath = path.join(MOYUWAN_DATA_DIR, "drama-library.json");
+        if (!fs.existsSync(libPath)) {
+          sendJson(res, 404, { ok: false, error: "未找到墨鱼丸剧库 drama-library.json" });
+          return;
+        }
+        const lib = JSON.parse(fs.readFileSync(libPath, "utf8"));
+        const reqDramaId = String(urlObj.searchParams.get("dramaId") || "").trim();
+        const targetDramaId = reqDramaId || lib.activeId || ws.moyuwanDramaId || "";
+        if (!isSafeDramaId(targetDramaId)) {
+          sendJson(res, 400, { ok: false, error: "非法 dramaId 参数" });
+          return;
+        }
+        const dramaMeta = (lib.dramas || []).find((d) => d.id === targetDramaId) || null;
+        const dramaDir = path.join(MOYUWAN_DATA_DIR, "dramas", targetDramaId);
+        const projPath = path.join(dramaDir, "project.json");
+        if (!fs.existsSync(projPath)) {
+          sendJson(res, 404, { ok: false, error: "未找到当前激活剧目数据" });
+          return;
+        }
+        const loadSharded = (projObj, field) => {
+          const parts = projObj?._projectStorage?.fields?.[field]?.parts || [];
+          const items = [];
+          const specs = [];
+          if (parts.length > 0) {
+            for (const pn of parts) {
+              const fp = path.join(dramaDir, "project-parts", pn);
+              if (!fs.existsSync(fp)) continue;
+              const raw = JSON.parse(fs.readFileSync(fp, "utf8"));
+              const isList = Array.isArray(raw);
+              const arr = isList ? raw : Array.isArray(raw?.[field]) ? raw[field] : [];
+              specs.push({ path: fp, isList, raw, arr });
+              items.push(...arr);
+            }
+            return { items, specs };
+          }
+          const inline = Array.isArray(projObj?.[field]) ? projObj[field] : [];
+          return { items: inline, specs: [] };
+        };
+        const pickImgUrl = (asset) => {
+          const imgs = Array.isArray(asset?.images) ? asset.images : [];
+          if (!imgs.length) return "";
+          const chosen = imgs.find((im) => im && im.id === asset.videoImageId) || imgs[0];
+          return chosen?.url || "";
+        };
+        const projObj = JSON.parse(fs.readFileSync(projPath, "utf8"));
+        const { items: assets } = loadSharded(projObj, "assets");
+        const { items: jobs } = loadSharded(projObj, "jobs");
+        const activeJobAssetIds = new Set(
+          jobs
+            .filter((j) => j && j.kind === "image" && ["running", "queued", "pending", "submitting", "processing"].includes(String(j.status || "").toLowerCase()))
+            .map((j) => j.assetId)
+        );
+        const charAssets = assets.filter((a) => a && a.type === "character" && a.name);
+        const charByName = new Map();
+        for (const a of charAssets) charByName.set(String(a.name).trim(), a);
+
+        const baseMap = new Map();
+        const variants = [];
+        const outfitCounts = new Map();
+        let dupVoiceCount = 0;
+
+        for (const a of charAssets) {
+          const nm = String(a.name).trim();
+          const dotIdx = nm.indexOf("·");
+          if (dotIdx <= 0) continue;
+          const baseName = nm.slice(0, dotIdx).trim();
+          const outfit = nm.slice(dotIdx + 1).trim();
+          const baseAsset = charByName.get(baseName);
+          if (!baseAsset) continue;
+
+          if (!baseMap.has(baseAsset.id)) {
+            const bImg = pickImgUrl(baseAsset);
+            baseMap.set(baseAsset.id, {
+              id: baseAsset.id,
+              code: baseAsset.code || "",
+              name: baseName,
+              imageUrl: bImg,
+              hasImage: Boolean(bImg),
+              hasVoice: Boolean(baseAsset.voice && baseAsset.voice.id),
+              variantCount: 0,
+              variantsReady: 0,
+              variantsDone: 0,
+            });
+          }
+          const bEntry = baseMap.get(baseAsset.id);
+          bEntry.variantCount += 1;
+
+          const imgUrl = pickImgUrl(a);
+          const refImgs = Array.isArray(a.referenceImages) ? a.referenceImages : [];
+          const refUrl = refImgs[0]?.url || "";
+          const hasRef = refImgs.length > 0;
+          const hasImg = Boolean(imgUrl);
+          const isGenerating = activeJobAssetIds.has(a.id);
+          const stage = hasImg ? "done" : hasRef ? "ready" : "need_base";
+          if (hasImg) bEntry.variantsDone += 1;
+          if (hasRef && !hasImg) bEntry.variantsReady += 1;
+
+          const hasDuplicateVoice = isSameVoice(a.voice, baseAsset.voice);
+          if (hasDuplicateVoice) dupVoiceCount += 1;
+
+          outfitCounts.set(outfit, (outfitCounts.get(outfit) || 0) + 1);
+          variants.push({
+            id: a.id,
+            code: a.code || "",
+            name: nm,
+            baseId: baseAsset.id,
+            baseName,
+            outfit,
+            refsCount: Array.isArray(a.refs) ? a.refs.length : 0,
+            imageUrl: imgUrl,
+            refImageUrl: refUrl || bEntry.imageUrl,
+            hasRefImage: hasRef,
+            hasImage: hasImg,
+            isGenerating,
+            hasDuplicateVoice,
+            hasPrompt: Boolean(String(a.prompt || "").trim()),
+            description: String(a.description || "").slice(0, 140),
+            stage,
+          });
+        }
+
+        const bases = Array.from(baseMap.values());
+        const outfits = Array.from(outfitCounts.entries()).map(([name, count]) => ({ name, count }));
+        const stats = {
+          basesTotal: bases.length,
+          basesReady: bases.filter((b) => b.hasImage).length,
+          variantsTotal: variants.length,
+          done: variants.filter((v) => v.stage === "done").length,
+          ready: variants.filter((v) => v.stage === "ready").length,
+          needBase: variants.filter((v) => v.stage === "need_base").length,
+          dupVoiceCount,
+          activeJobs: activeJobAssetIds.size,
+        };
+        sendJson(res, 200, {
+          ok: true,
+          dramaId: targetDramaId,
+          dramaName: dramaMeta?.name || "",
+          bases,
+          variants,
+          outfits,
+          stats,
+        });
+        return;
+      }
+
+      if (pathname === "/api/moyuwan/variants-apply-refs" && req.method === "POST") {
+        const body = (await readJsonBody(req)) || {};
+        const libPath = path.join(MOYUWAN_DATA_DIR, "drama-library.json");
+        if (!fs.existsSync(libPath)) {
+          sendJson(res, 404, { ok: false, error: "未找到墨鱼丸剧库 drama-library.json" });
+          return;
+        }
+        const lib = JSON.parse(fs.readFileSync(libPath, "utf8"));
+        const targetDramaId = String(body.dramaId || lib.activeId || ws.moyuwanDramaId || "").trim();
+        if (!isSafeDramaId(targetDramaId)) {
+          sendJson(res, 400, { ok: false, error: "非法 dramaId 参数" });
+          return;
+        }
+        globalThis.__mywVariantWriteLocks ||= new Set();
+        if (globalThis.__mywVariantWriteLocks.has(targetDramaId)) {
+          sendJson(res, 409, { ok: false, error: "该剧目正在执行换装垫图写入，请稍候 1 秒后再试" });
+          return;
+        }
+        globalThis.__mywVariantWriteLocks.add(targetDramaId);
+        try {
+          const dramaDir = path.join(MOYUWAN_DATA_DIR, "dramas", targetDramaId);
+          const projPath = path.join(dramaDir, "project.json");
+          if (!fs.existsSync(projPath)) {
+            sendJson(res, 404, { ok: false, error: "未找到目标剧目数据" });
+            return;
+          }
+          const projObj = JSON.parse(fs.readFileSync(projPath, "utf8"));
+          const loadSharded = (field) => {
+            const parts = projObj?._projectStorage?.fields?.[field]?.parts || [];
+            const items = [];
+            const specs = [];
+            if (parts.length > 0) {
+              for (const pn of parts) {
+                const fp = path.join(dramaDir, "project-parts", pn);
+                if (!fs.existsSync(fp)) continue;
+                const raw = JSON.parse(fs.readFileSync(fp, "utf8"));
+                const isList = Array.isArray(raw);
+                const arr = isList ? raw : Array.isArray(raw?.[field]) ? raw[field] : [];
+                specs.push({ path: fp, isList, raw, arr });
+                items.push(...arr);
+              }
+              return { items, specs };
+            }
+            const inline = Array.isArray(projObj?.[field]) ? projObj[field] : [];
+            return { items: inline, specs: [] };
+          };
+          const { items: jobs } = loadSharded("jobs");
+          const activeJobs = jobs.filter(
+            (j) => j && ["running", "queued", "pending", "submitting", "processing"].includes(String(j.status || "").toLowerCase())
+          );
+          if (activeJobs.length > 0) {
+            sendJson(res, 409, { ok: false, error: `当前有 ${activeJobs.length} 个进行中任务，请等待队列跑完后再一键垫图` });
+            return;
+          }
+          const { items: assets, specs: assetSpecs } = loadSharded("assets");
+          const charByName = new Map();
+          for (const a of assets) {
+            if (a && a.type === "character" && a.name) charByName.set(String(a.name).trim(), a);
+          }
+          const filterBaseId = String(body.baseId || "").trim();
+          const filterOutfit = String(body.outfit || "").trim();
+          const overwriteExisting = Boolean(body.overwriteExisting);
+          const stripDuplicateVoices = body.stripDuplicateVoices !== false;
+
+          const applied = [];
+          const strippedVoices = [];
+          const skippedNoImage = [];
+          const skippedLocked = [];
+
+          for (const a of assets) {
+            if (!a || a.type !== "character" || !a.name || !String(a.name).includes("·")) continue;
+            const nm = String(a.name).trim();
+            const dotIdx = nm.indexOf("·");
+            const baseName = nm.slice(0, dotIdx).trim();
+            const outfit = nm.slice(dotIdx + 1).trim();
+            const baseAsset = charByName.get(baseName);
+            if (!baseAsset) continue;
+            if (filterBaseId && baseAsset.id !== filterBaseId) continue;
+            if (filterOutfit && filterOutfit !== "ALL" && outfit !== filterOutfit) continue;
+
+            // Always clean duplicate voice (never copy voice onto costume variants!)
+            if (stripDuplicateVoices && isSameVoice(a.voice, baseAsset.voice)) {
+              delete a.voice;
+              strippedVoices.push(nm);
+            }
+
+            if (body.onlyStripVoices) continue;
+            if (a.locked) {
+              skippedLocked.push(nm);
+              continue;
+            }
+            const imgs = Array.isArray(baseAsset.images) ? baseAsset.images : [];
+            if (!imgs.length) {
+              if (!skippedNoImage.includes(baseName)) skippedNoImage.push(baseName);
+              continue;
+            }
+            const hasAlready = Array.isArray(a.referenceImages) && a.referenceImages.length > 0;
+            if (hasAlready && !overwriteExisting) continue;
+
+            const chosen = imgs.find((im) => im && im.id === baseAsset.videoImageId) || imgs[0];
+            const nextRef = {
+              id: chosen.id,
+              url: chosen.url,
+              width: chosen.width || 1920,
+              height: chosen.height || 1088,
+              hasAlpha: Boolean(chosen.hasAlpha),
+              name: `${baseName}_基础锁脸参考.png`,
+            };
+            const prevId = a.referenceImages?.[0]?.id || "";
+            if (prevId !== nextRef.id) {
+              a.referenceImages = [nextRef];
+              applied.push(nm);
+            }
+          }
+
+          if (applied.length > 0 || strippedVoices.length > 0) {
+            const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+            const nonce = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+            if (assetSpecs.length > 0) {
+              const bakDir = path.join(dramaDir, `project-parts-variant-ref-bak-${ts}-${nonce}`);
+              fs.mkdirSync(bakDir, { recursive: true });
+              for (const sp of assetSpecs) {
+                fs.copyFileSync(sp.path, path.join(bakDir, path.basename(sp.path)));
+                const outObj = sp.isList ? sp.arr : { ...sp.raw, assets: sp.arr };
+                const tmp = `${sp.path}.${nonce}.tmp`;
+                fs.writeFileSync(tmp, JSON.stringify(outObj, null, 2), "utf8");
+                fs.renameSync(tmp, sp.path);
+              }
+            } else {
+              fs.copyFileSync(projPath, `${projPath}.bak-variant-ref-${ts}-${nonce}`);
+              projObj.assets = assets;
+              const tmp = `${projPath}.${nonce}.tmp`;
+              fs.writeFileSync(tmp, JSON.stringify(projObj, null, 2), "utf8");
+              fs.renameSync(tmp, projPath);
+            }
+            globalThis.__mywWearableGuardCache?.delete(targetDramaId);
+          }
+
+          sendJson(res, 200, {
+            ok: true,
+            applied,
+            strippedVoices,
+            skippedNoImage,
+            skippedLocked,
+          });
+        } finally {
+          globalThis.__mywVariantWriteLocks.delete(targetDramaId);
+        }
+        return;
+      }
+
+      if (pathname === "/api/moyuwan/wearable-guard-map" && req.method === "GET") {
+        const libPath = path.join(MOYUWAN_DATA_DIR, "drama-library.json");
+        if (!fs.existsSync(libPath)) {
+          sendJson(res, 404, { ok: false, error: "未找到墨鱼丸剧库 drama-library.json" });
+          return;
+        }
+        const lib = JSON.parse(fs.readFileSync(libPath, "utf8"));
+        const reqDramaId = String(urlObj.searchParams.get("dramaId") || "").trim();
+        const targetDramaId = reqDramaId || lib.activeId || ws.moyuwanDramaId || "";
+        if (!isSafeDramaId(targetDramaId)) {
+          sendJson(res, 400, { ok: false, error: "非法 dramaId 参数" });
+          return;
+        }
+        const nowMs = Date.now();
+        globalThis.__mywWearableGuardCache ||= new Map();
+        const cachedGuard = globalThis.__mywWearableGuardCache.get(targetDramaId);
+        if (cachedGuard && nowMs - cachedGuard.ts < 3000) {
+          sendJson(res, 200, cachedGuard.payload);
+          return;
+        }
+        const dramaMeta = (lib.dramas || []).find((d) => d.id === targetDramaId) || null;
+        const dramaDir = path.join(MOYUWAN_DATA_DIR, "dramas", targetDramaId);
+        const projPath = path.join(dramaDir, "project.json");
+        if (!fs.existsSync(projPath)) {
+          sendJson(res, 404, { ok: false, error: "未找到当前激活剧目数据" });
+          return;
+        }
+        const projObj = JSON.parse(fs.readFileSync(projPath, "utf8"));
+        const loadSharded = (field) => {
+          const parts = projObj?._projectStorage?.fields?.[field]?.parts || [];
+          const items = [];
+          if (parts.length > 0) {
+            for (const pn of parts) {
+              const fp = path.join(dramaDir, "project-parts", pn);
+              if (!fs.existsSync(fp)) continue;
+              const raw = JSON.parse(fs.readFileSync(fp, "utf8"));
+              const arr = Array.isArray(raw) ? raw : Array.isArray(raw?.[field]) ? raw[field] : [];
+              items.push(...arr);
+            }
+            return items;
+          }
+          return Array.isArray(projObj?.[field]) ? projObj[field] : [];
+        };
+        const assets = loadSharded("assets");
+        const propNames = [];
+        const variantNames = [];
+        const baseNames = [];
+        for (const a of assets) {
+          if (!a || !a.name) continue;
+          const nm = String(a.name).trim();
+          if (a.type === "prop") propNames.push(nm);
+          else if (a.type === "character") {
+            if (nm.includes("·")) variantNames.push(nm);
+            else baseNames.push(nm);
+          }
+        }
+
+        // Resolve matching workspace storyboard directory for targetDramaId
+        let sbDir = "";
+        try {
+          const allWs = listWorkspaces();
+          for (const w of allWs) {
+            if (w && (w.moyuwanDramaId === targetDramaId || w.dramaId === targetDramaId)) {
+              const cand = w.storyboardDir || path.join(w.root, "03_分镜成品");
+              if (fs.existsSync(cand)) {
+                sbDir = cand;
+                break;
+              }
+            }
+          }
+        } catch {}
+        if (!sbDir) {
+          // Fallback: check current ws or scan drama.meta.json in parent Downloads siblings
+          const curSb = ws.storyboardDir || path.join(ws.root, "03_分镜成品");
+          if (ws.moyuwanDramaId === targetDramaId && fs.existsSync(curSb)) sbDir = curSb;
+        }
+
+        const explicitOuterProps = {}; // "ep:seg" -> [propName, ...]
+        const explicitOuterChars = {}; // "ep:seg" -> [charName, ...]
+        if (sbDir && fs.existsSync(sbDir)) {
+          const mdFiles = fs.readdirSync(sbDir).filter((f) => /^第\d+集\.md$/.test(f)).sort();
+          for (const fname of mdFiles) {
+            const epM = fname.match(/^第(\d+)集\.md$/);
+            if (!epM) continue;
+            const epNum = parseInt(epM[1], 10);
+            const txt = fs.readFileSync(path.join(sbDir, fname), "utf8");
+            const blocks = txt.split(/(?=^##\s+第\d+集\s*[·\-—])/m);
+            for (const blk of blocks) {
+              const sm = blk.match(/^##\s+第0*(\d+)集\s*[·\-—]\s*第0*(\d+)段/);
+              if (!sm) continue;
+              const segNum = parseInt(sm[2], 10);
+              const key = `${epNum}:${String(segNum).padStart(2, "0")}`;
+              const outer = blk.split("```", 1)[0];
+              const mp = outer.match(/^[-*]?\s*道具[：:](.+)$/m);
+              const mc = outer.match(/^[-*]?\s*人物[：:](.+)$/m);
+              const pList = mp
+                ? mp[1]
+                    .split(/[，,]/)
+                    .map((x) => x.trim())
+                    .filter((x) => x && x !== "无")
+                : [];
+              const cList = mc
+                ? mc[1]
+                    .split(/[，,]/)
+                    .map((x) => x.trim())
+                    .filter((x) => x && x !== "无")
+                : [];
+              explicitOuterProps[key] = pList;
+              explicitOuterChars[key] = cList;
+            }
+          }
+        }
+
+        // Baked-in non-literal variant-suffix -> worn prop aliases (universal + drama-safe)
+        const bakedSuffixPropAliases = {
+          木甲装: ["粗制木板藤蔓甲"],
+          恶兽影傀儡: ["恶兽面具"],
+          鬼面魔躯: ["哭笑鬼面·司马错"],
+          黑甲战神: ["白起武字漆黑鬼面"],
+          现实常服: ["方泽的现实近视眼镜"],
+        };
+
+        const guardPayload = {
+          ok: true,
+          dramaId: targetDramaId,
+          dramaName: dramaMeta?.name || "",
+          propNames,
+          variantNames,
+          baseNames,
+          explicitOuterProps,
+          explicitOuterChars,
+          bakedSuffixPropAliases,
+        };
+        globalThis.__mywWearableGuardCache.set(targetDramaId, { ts: Date.now(), payload: guardPayload });
+        sendJson(res, 200, guardPayload);
         return;
       }
 
@@ -2296,7 +3602,13 @@ const server = http.createServer((req, res) => {
       res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, wsId: wsCur.id, ts: Date.now() })}\n\n`);
       const sub = subscribeWorkspaceEvents(wsCur, (evt) => {
         try {
-          res.write(`event: workspace-changed\ndata: ${JSON.stringify(evt)}\n\n`);
+          const sseName = evt?._sseEvent || "workspace-changed";
+          if (evt?._sseEvent) {
+            const { _sseEvent, ...clean } = evt;
+            res.write(`event: ${sseName}\ndata: ${JSON.stringify(clean)}\n\n`);
+          } else {
+            res.write(`event: workspace-changed\ndata: ${JSON.stringify(evt)}\n\n`);
+          }
         } catch {}
       });
       const hb = setInterval(() => {
@@ -2314,8 +3626,10 @@ const server = http.createServer((req, res) => {
     if (pathname.startsWith("/api/drama/") && req.method === "GET") {
       const dramaId = pathname.slice("/api/drama/".length);
       const drama = await loadDramaData(dramaId);
-      const draft = loadDraft(dramaId);
-      sendJson(res, 200, { drama, draft });
+      const rawDraft = loadDraft(dramaId);
+      const { draft } = rebindAndStampDraft(dramaId, rawDraft, drama);
+      const episodeAuditSummary = reconcileEpisodeAuditSummary(dramaId, drama, draft);
+      sendJson(res, 200, { drama, draft, episodeAuditSummary });
       return;
     }
 
@@ -2327,8 +3641,111 @@ const server = http.createServer((req, res) => {
     if (pathname.startsWith("/api/draft/") && req.method === "POST") {
       const dramaId = pathname.slice("/api/draft/".length);
       const body = await readJsonBody(req);
-      const saved = saveDraft(dramaId, body);
-      sendJson(res, 200, { ok: true, updatedAt: saved.updatedAt });
+      const { saved, merged } = saveDraft(dramaId, body, { fromClient: true, returnMeta: true });
+      sendJson(res, 200, {
+        ok: true,
+        updatedAt: saved.updatedAt,
+        draftRev: saved.draftRev,
+        merged,
+        draft: merged ? saved : undefined,
+      });
+      return;
+    }
+
+    if (pathname === "/api/episode-audit-state" && req.method === "POST") {
+      const { dramaId, docName, action } = await readJsonBody(req);
+      if (!dramaId || !docName) {
+        sendJson(res, 400, { ok: false, error: "缺少 dramaId 或 docName" });
+        return;
+      }
+      const drama = await loadDramaData(dramaId);
+      const draft = loadDraft(dramaId);
+      if (!draft.episodeAuditState || typeof draft.episodeAuditState !== "object") {
+        draft.episodeAuditState = {};
+      }
+      const prev = draft.episodeAuditState[docName] || {};
+      const nowIso = new Date().toISOString();
+      if (action === "clear") {
+        draft.episodeAuditState[docName] = {
+          status: "none",
+          cleared: true,
+          clearedAt: nowIso,
+        };
+      } else {
+        const docVids = (drama.videos || []).filter((v) => v.docName === docName);
+        draft.episodeAuditState[docName] = {
+          status: "done",
+          completedAt: nowIso,
+          fixCount: Number(prev.fixCount || 0),
+          upgradeCount: Number(prev.upgradeCount || 0),
+          stage: "手动标记已总检",
+          digest: computeEpisodeAuditDigest(docVids, draft),
+          manual: true,
+          cleared: false,
+        };
+      }
+      saveDraft(dramaId, draft);
+      const episodeAuditSummary = reconcileEpisodeAuditSummary(dramaId, drama, draft, { readonly: true });
+      sendJson(res, 200, { ok: true, draft, episodeAuditSummary });
+      return;
+    }
+
+    if (pathname === "/api/discuss/store" && req.method === "GET") {
+      const dramaId = String(urlObj.searchParams.get("dramaId") || "default").trim() || "default";
+      const data = loadDiscussStoreFile(dramaId);
+      sendJson(res, 200, { ok: true, ...data });
+      return;
+    }
+
+    if (pathname === "/api/discuss/store" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const dramaId = String(body?.dramaId || "default").trim() || "default";
+      const mode = String(body?.mode || "set_key");
+      const clientId = String(body?.clientId || "");
+      const cur = loadDiscussStoreFile(dramaId);
+
+      if (mode === "merge") {
+        const incoming = body?.threads && typeof body.threads === "object" ? body.threads : {};
+        const prefix = `${dramaId}::`;
+        let changed = false;
+        const nextThreads = { ...cur.threads };
+        for (const [k, list] of Object.entries(incoming)) {
+          if (dramaId !== "default" && !k.startsWith(prefix)) continue;
+          const prevArr = Array.isArray(nextThreads[k]) ? nextThreads[k] : [];
+          const mergedArr = mergeDiscussMessageLists(prevArr, list);
+          if (JSON.stringify(prevArr) !== JSON.stringify(mergedArr)) {
+            nextThreads[k] = mergedArr;
+            changed = true;
+          }
+        }
+        const result = changed ? saveDiscussStoreFile(dramaId, nextThreads) : cur;
+        if (changed) {
+          emitWorkspaceEvent(getWs(), "discuss-updated", {
+            dramaId,
+            mode: "merge",
+            updatedAt: result.updatedAt,
+            clientId,
+          });
+        }
+        sendJson(res, 200, { ok: true, changed, ...result });
+        return;
+      }
+
+      const key = String(body?.key || "").trim();
+      if (!key) {
+        sendJson(res, 400, { ok: false, error: "缺少讨论段 key" });
+        return;
+      }
+      const nextThreads = { ...cur.threads, [key]: sanitizeDiscussMessages(body?.messages) };
+      const saved = saveDiscussStoreFile(dramaId, nextThreads);
+      emitWorkspaceEvent(getWs(), "discuss-updated", {
+        dramaId,
+        mode: "set_key",
+        key,
+        updatedAt: saved.updatedAt,
+        clientId,
+      });
+      sendJson(res, 200, { ok: true, updatedAt: saved.updatedAt, key, count: saved.threads[key].length });
       return;
     }
 
@@ -2617,15 +4034,15 @@ const server = http.createServer((req, res) => {
       }
 
       const raw = fs.readFileSync(scPath, "utf8");
-      const segHeaderRe = new RegExp(`(^###\\s+第\\s*0*${Number(segNum)}\\s*段[^\\n]*\\n)([\\s\\S]*?)(?=\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`, "m");
+      const segHeaderRe = new RegExp(`(^|\\n)(###\\s+第\\s*0*${Number(segNum)}\\s*段[^\\n]*\\n)([\\s\\S]*?)(?=\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`);
       if (!segHeaderRe.test(raw)) {
         sendJson(res, 404, { ok: false, error: `剧本文件中未找到「### 第 ${segNum} 段」区块` });
         return;
       }
-      const cleanBody = String(newText || "").trim();
-      const updatedRaw = raw.replace(segHeaderRe, (_, hdr, prevBody) => {
+      const cleanBody = String(newText || "").replace(/\uFFFD+/g, "").trim();
+      const updatedRaw = raw.replace(segHeaderRe, (_, lead, hdr, prevBody) => {
         const hasRule = /\n---\s*$/.test(prevBody);
-        return `${hdr}\n${cleanBody}\n${hasRule ? "\n---\n" : "\n"}`;
+        return `${lead}${hdr}\n${cleanBody}\n${hasRule ? "\n---\n" : "\n"}`;
       });
       fs.writeFileSync(scPath, updatedRaw, "utf8");
 
@@ -2663,11 +4080,37 @@ const server = http.createServer((req, res) => {
 
     // Direct in-place editing of a single shot's camera/action/sfx/dialogue -> writes back to 03_分镜成品/*.md
     // v2.4.0 helpers: 精确重算段头总时长/镜数/计算器 + 集头汇总 + 防偷懒静默质检
+    const cleanShotLine = (v) =>
+      String(v ?? "")
+        .replace(/\uFFFD+/g, "")
+        .replace(/\r?\n+/g, " ")
+        .trim();
+
+    const makeShotBlockRe = (shotNo) =>
+      new RegExp(
+        `(^|\\n)(\\[镜头${Number(shotNo)}\\]\\s*\\d+(?:\\.\\d+)?\\s*(?:秒|s)[^\\n]*\\n[\\s\\S]*?)(?=\\n\\[镜头\\d+\\]|\\n【负面提示】|\\n\`\`\`|$)`
+      );
+
+    const dedupeShotFields = (chunk) => {
+      const seen = new Set();
+      return String(chunk || "")
+        .split("\n")
+        .filter((line) => {
+          const m = line.match(/^(【(?:锚定特效与碰撞|受击反馈与对手反应|环境反馈|音效|信息音频|台词)】)[：:]/);
+          if (!m) return true;
+          if (seen.has(m[1])) return false;
+          seen.add(m[1]);
+          return true;
+        })
+        .join("\n");
+    };
+
     const recalcSegmentMetaInBlock = (blk) => {
       const shotDurs = [];
-      const re = /\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)\s*(?:秒|s)/gi;
+      const promptZone = blk.split(/\*\*【本段节奏设计原因】\*\*|【时长核算计算器】/)[0];
+      const re = /^\[镜头(\d+)\]\s*(\d+(?:\.\d+)?)\s*(?:秒|s)/gim;
       let m;
-      while ((m = re.exec(blk)) !== null) {
+      while ((m = re.exec(promptZone)) !== null) {
         shotDurs.push(Number(m[2]) || 0);
       }
       if (!shotDurs.length) return { blk, totalDuration: 0, shotCount: 0 };
@@ -2699,10 +4142,17 @@ const server = http.createServer((req, res) => {
       const segCount = segs.length;
       const sumSec = Number(segs.reduce((a, x) => a + (Number(x[1]) || 0), 0).toFixed(1));
       const sumStr = String(sumSec).replace(/\.0$/, "");
-      return fullText.replace(
-        /^(#\s+[^\n（(|｜]+[（(|｜]\s*全集\s*)\d+(\s*段\s*·\s*)\d+(\s*镜\s*·\s*)\d+(?:\.\d+)?(\s*秒[）)]?)/m,
+      const mins = Math.floor(Math.round(sumSec) / 60);
+      const remSec = String(Math.round(sumSec) % 60).padStart(2, "0");
+      let updated = fullText.replace(
+        /^(#\s+[^\n]*全集\s*)\d+(\s*段\s*·\s*(?:共\s*)?)\d+(\s*镜\s*·\s*)\d+(?:\.\d+)?(\s*秒)/m,
         `$1${segCount}$2${allShots.length}$3${sumStr}$4`
       );
+      updated = updated.replace(
+        /^(#\s+[^\n]*秒（)\d+分\d{2}秒(）)/m,
+        `$1${mins}分${remSec}秒$2`
+      );
+      return updated;
     };
 
     const runLocalPythonTool = (scriptName, args = [], timeoutMs = 8000) =>
@@ -2878,53 +4328,65 @@ const server = http.createServer((req, res) => {
       let segShotCount = null;
       const nextBlocks = blocks.map((blk) => {
         if (!segRe.test(blk)) return blk;
-        const shotBlockRe = new RegExp(`(\\[镜头${Number(shotNo)}\\][^\\n]*\\n[\\s\\S]*?)(?=\\n\\[镜头\\d+\\]|\\n\`\`\`|$)`);
-        const replaced = blk.replace(shotBlockRe, (chunk) => {
+        const shotBlockRe = makeShotBlockRe(shotNo);
+        const replaced = blk.replace(shotBlockRe, (_, lead, chunk) => {
           updated = true;
           let out = chunk;
           if (duration != null && Number(duration) > 0) {
             const dStr = Number(duration).toFixed(1).replace(/\.0$/, "");
-            out = out.replace(/^(\[镜头\d+\]\s*)\d+(?:\.\d+)?\s*(?:秒|s)/i, `$1${dStr}s`);
+            out = out.replace(/^(\[镜头\d+\]\s*)\d+(?:\.\d+)?\s*(?:秒|s)/i, (_m, p1) => `${p1}${dStr}s`);
           }
           if (typeof camera === "string") {
-            out = out.replace(/^(\[镜头\d+\]\s*[^|\n]+\|\s*[^|\n]+\|\s*)([^\n]*)/, `$1${camera.trim()}`);
+            const cVal = cleanShotLine(camera);
+            out = out.replace(/^(\[镜头\d+\]\s*[^|\n]+\|\s*[^|\n]+\|\s*)([^\n]*)/, (_m, p1) => `${p1}${cVal}`);
           }
           if (typeof action === "string") {
-            out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:])([^\n]*)/, `$1${action.trim()}`);
+            const aVal = cleanShotLine(action);
+            out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:])([^\n]*)/, (_m, p1) => `${p1}${aVal}`);
           }
           if (typeof vfx === "string") {
-            const vVal = vfx.trim() || "无特效与碰撞";
+            const vVal = cleanShotLine(vfx) || "无特效与碰撞";
             if (/(【锚定特效与碰撞】[：:])/.test(out)) {
-              out = out.replace(/(【锚定特效与碰撞】[：:])([^\n]*)/, `$1${vVal}`);
+              out = out.replace(/(【锚定特效与碰撞】[：:])([^\n]*)/, (_m, p1) => `${p1}${vVal}`);
             } else {
-              out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:][^\n]*)/, `$1\n【锚定特效与碰撞】：${vVal}`);
+              out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:][^\n]*)/, (_m, p1) => `${p1}\n【锚定特效与碰撞】：${vVal}`);
             }
           }
           if (typeof reaction === "string") {
-            const rVal = reaction.trim() || "无";
+            const rVal = cleanShotLine(reaction) || "无";
             if (/(【受击反馈与对手反应】[：:])/.test(out)) {
-              out = out.replace(/(【受击反馈与对手反应】[：:])([^\n]*)/, `$1${rVal}`);
+              out = out.replace(/(【受击反馈与对手反应】[：:])([^\n]*)/, (_m, p1) => `${p1}${rVal}`);
             } else if (/(【锚定特效与碰撞】[：:][^\n]*)/.test(out)) {
-              out = out.replace(/(【锚定特效与碰撞】[：:][^\n]*)/, `$1\n【受击反馈与对手反应】：${rVal}`);
+              out = out.replace(/(【锚定特效与碰撞】[：:][^\n]*)/, (_m, p1) => `${p1}\n【受击反馈与对手反应】：${rVal}`);
             }
           }
           if (typeof env === "string") {
-            const eVal = env.trim();
+            const eVal = cleanShotLine(env);
             if (eVal) {
               if (/(【环境反馈】[：:])/.test(out)) {
-                out = out.replace(/(【环境反馈】[：:])([^\n]*)/, `$1${eVal}`);
+                out = out.replace(/(【环境反馈】[：:])([^\n]*)/, (_m, p1) => `${p1}${eVal}`);
               } else if (/(【受击反馈与对手反应】[：:][^\n]*)/.test(out)) {
-                out = out.replace(/(【受击反馈与对手反应】[：:][^\n]*)/, `$1\n【环境反馈】：${eVal}`);
+                out = out.replace(/(【受击反馈与对手反应】[：:][^\n]*)/, (_m, p1) => `${p1}\n【环境反馈】：${eVal}`);
               }
             }
           }
           if (typeof sfx === "string") {
-            out = out.replace(/(【音效】[：:])([^\n]*)/, `$1${sfx.trim()}`);
+            const sVal = cleanShotLine(sfx);
+            if (/(【音效】[：:])/.test(out)) {
+              out = out.replace(/(【音效】[：:])([^\n]*)/, (_m, p1) => `${p1}${sVal}`);
+            } else if (/(【环境反馈】[：:][^\n]*)/.test(out)) {
+              out = out.replace(/(【环境反馈】[：:][^\n]*)/, (_m, p1) => `${p1}\n【音效】：${sVal}`);
+            }
           }
           if (typeof dialogue === "string") {
-            out = out.replace(/(【台词】[：:])([^\n]*)/, `$1${dialogue.trim() || "无对白"}`);
+            const dVal = cleanShotLine(dialogue) || "无对白";
+            if (/(【台词】[：:])/.test(out)) {
+              out = out.replace(/(【台词】[：:])([^\n]*)/, (_m, p1) => `${p1}${dVal}`);
+            } else {
+              out = `${out.trimEnd()}\n【台词】：${dVal}`;
+            }
           }
-          return out;
+          return `${lead}${dedupeShotFields(out)}`;
         });
         if (!updated) return blk;
         const meta = recalcSegmentMetaInBlock(replaced);
@@ -2988,10 +4450,10 @@ const server = http.createServer((req, res) => {
 
       const nextBlocks = blocks.map((blk) => {
         if (!segRe.test(blk)) return blk;
-        const shotBlockRe = new RegExp(`(\\[镜头${targetNo}\\][^\\n]*\\n[\\s\\S]*?)(?=\\n\\[镜头\\d+\\]|\\n【负面提示】|\\n\`\`\`|$)`);
+        const shotBlockRe = makeShotBlockRe(targetNo);
         const origMatch = blk.match(shotBlockRe);
         if (!origMatch) return blk;
-        const origChunk = origMatch[1];
+        const origChunk = origMatch[2];
         const origTitle = (origChunk.match(/^\[镜头\d+\]\s*[^|\n]+\|\s*([^|\n]+)\|/)?.[1] || `镜头${targetNo}`).trim();
         const origActionKey = origChunk.match(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】)/)?.[1] || "【极速动势与拆招与肢体表演】";
         const origEnv = (origChunk.match(/【环境反馈】[：:]([^\n]*)/)?.[1] || "柔和自然室内光影层次通透").trim();
@@ -3027,7 +4489,7 @@ const server = http.createServer((req, res) => {
           ].join("\n");
         });
 
-        shifted = shifted.replace(shotBlockRe, `${builtChunks.join("\n\n")}\n`);
+        shifted = shifted.replace(shotBlockRe, (_, lead) => `${lead}${builtChunks.join("\n\n")}\n`);
         splitDone = true;
         const meta = recalcSegmentMetaInBlock(shifted);
         segTotalDuration = meta.totalDuration;
@@ -3185,7 +4647,7 @@ const server = http.createServer((req, res) => {
 
       const nextBlocks = blocks.map((blk) => {
         if (!segRe.test(blk)) return blk;
-        const firstShotIdx = blk.search(/\[镜头\d+\]/);
+        const firstShotIdx = blk.search(/^\[镜头\d+\]/m);
         if (firstShotIdx < 0) return blk;
         const preamble = blk.slice(0, firstShotIdx);
         const tailRegion = blk.slice(firstShotIdx);
@@ -3193,7 +4655,7 @@ const server = http.createServer((req, res) => {
         const shotsZone = endMarkerMatch ? tailRegion.slice(0, endMarkerMatch.index) : tailRegion;
         const postamble = endMarkerMatch ? tailRegion.slice(endMarkerMatch.index) : "";
 
-        const rawChunks = shotsZone.split(/(?=\[镜头\d+\])/).map((c) => c.trim()).filter(Boolean);
+        const rawChunks = shotsZone.split(/(?=^\[镜头\d+\])/m).map((c) => c.trim()).filter(Boolean);
         if (!rawChunks.length) return blk;
 
         const defaultActionKey =
@@ -3223,45 +4685,56 @@ const server = http.createServer((req, res) => {
           let visChg = false;
           if (op.duration != null && Number(op.duration) > 0) {
             const dStr = Number(op.duration).toFixed(1).replace(/\.0$/, "");
-            out = out.replace(/^(\[镜头\d+\]\s*)\d+(?:\.\d+)?\s*(?:秒|s)/i, `$1${dStr}s`);
+            out = out.replace(/^(\[镜头\d+\]\s*)\d+(?:\.\d+)?\s*(?:秒|s)/i, (_m, p1) => `${p1}${dStr}s`);
           }
-          if (typeof op.title === "string" && op.title.trim()) {
-            out = out.replace(/^(\[镜头\d+\]\s*[^|\n]+\|\s*)([^|\n]+)(\|)/, `$1${op.title.trim()} $3`);
+          if (typeof op.title === "string" && cleanShotLine(op.title)) {
+            const tVal = cleanShotLine(op.title);
+            out = out.replace(/^(\[镜头\d+\]\s*[^|\n]+\|\s*)([^|\n]+)(\|)/, (_m, p1, _p2, p3) => `${p1}${tVal} ${p3}`);
           }
-          if (typeof op.camera === "string" && op.camera.trim()) {
-            out = out.replace(/^(\[镜头\d+\]\s*[^|\n]+\|\s*[^|\n]+\|\s*)([^\n]*)/, `$1${op.camera.trim()}`);
+          if (typeof op.camera === "string" && cleanShotLine(op.camera)) {
+            const cVal = cleanShotLine(op.camera);
+            out = out.replace(/^(\[镜头\d+\]\s*[^|\n]+\|\s*[^|\n]+\|\s*)([^\n]*)/, (_m, p1) => `${p1}${cVal}`);
             visChg = true;
           }
-          if (typeof op.action === "string" && op.action.trim()) {
-            out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:])([^\n]*)/, `$1${op.action.trim()}`);
+          if (typeof op.action === "string" && cleanShotLine(op.action)) {
+            const aVal = cleanShotLine(op.action);
+            out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:])([^\n]*)/, (_m, p1) => `${p1}${aVal}`);
             visChg = true;
           }
-          if (typeof op.vfx === "string" && op.vfx.trim()) {
-            const vVal = op.vfx.trim();
+          if (typeof op.vfx === "string" && cleanShotLine(op.vfx)) {
+            const vVal = cleanShotLine(op.vfx);
             if (/(【锚定特效与碰撞】[：:])/.test(out)) {
-              out = out.replace(/(【锚定特效与碰撞】[：:])([^\n]*)/, `$1${vVal}`);
+              out = out.replace(/(【锚定特效与碰撞】[：:])([^\n]*)/, (_m, p1) => `${p1}${vVal}`);
             } else {
-              out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:][^\n]*)/, `$1\n【锚定特效与碰撞】：${vVal}`);
+              out = out.replace(/(【(?:极速动势与拆招与肢体表演|画面与动作|肢体表演|画面)】[：:][^\n]*)/, (_m, p1) => `${p1}\n【锚定特效与碰撞】：${vVal}`);
             }
             visChg = true;
           }
-          if (typeof op.reaction === "string" && op.reaction.trim()) {
+          if (typeof op.reaction === "string" && cleanShotLine(op.reaction)) {
+            const rVal = cleanShotLine(op.reaction);
             if (/(【受击反馈与对手反应】[：:])/.test(out)) {
-              out = out.replace(/(【受击反馈与对手反应】[：:])([^\n]*)/, `$1${op.reaction.trim()}`);
+              out = out.replace(/(【受击反馈与对手反应】[：:])([^\n]*)/, (_m, p1) => `${p1}${rVal}`);
             }
           }
-          if (typeof op.env === "string" && op.env.trim()) {
+          if (typeof op.env === "string" && cleanShotLine(op.env)) {
+            const eVal = cleanShotLine(op.env);
             if (/(【环境反馈】[：:])/.test(out)) {
-              out = out.replace(/(【环境反馈】[：:])([^\n]*)/, `$1${op.env.trim()}`);
+              out = out.replace(/(【环境反馈】[：:])([^\n]*)/, (_m, p1) => `${p1}${eVal}`);
             }
           }
-          if (typeof op.sfx === "string" && op.sfx.trim()) {
-            out = out.replace(/(【音效】[：:])([^\n]*)/, `$1${op.sfx.trim()}`);
+          if (typeof op.sfx === "string" && cleanShotLine(op.sfx)) {
+            const sVal = cleanShotLine(op.sfx);
+            out = out.replace(/(【音效】[：:])([^\n]*)/, (_m, p1) => `${p1}${sVal}`);
           }
           if (typeof op.dialogue === "string") {
-            out = out.replace(/(【台词】[：:])([^\n]*)/, `$1${op.dialogue.trim() || "无对白"}`);
+            const dVal = cleanShotLine(op.dialogue) || "无对白";
+            if (/(【台词】[：:])/.test(out)) {
+              out = out.replace(/(【台词】[：:])([^\n]*)/, (_m, p1) => `${p1}${dVal}`);
+            } else {
+              out = `${out.trimEnd()}\n【台词】：${dVal}`;
+            }
           }
-          target.rawText = out;
+          target.rawText = dedupeShotFields(out);
           if (visChg) {
             target.visualChanged = true;
             target.reason = "已按统一镜操作改写，旧图已撤下待重画";
@@ -3998,8 +5471,8 @@ const server = http.createServer((req, res) => {
             for (let k = fromNum; k <= toNum; k++) {
               scText = scText.replace(new RegExp(`^\\|\\s*第0*${k}段\\s*\\|[^\\n]*\\n?`, "gm"), "");
               scText = scText.replace(
-                new RegExp(`^###\\s+第\\s*0*${k}\\s*段[^\\n]*\\n[\\s\\S]*?(?=\\n---\\n|\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`, "m"),
-                ""
+                new RegExp(`(^|\\n)###\\s+第\\s*0*${k}\\s*段[^\\n]*\\n[\\s\\S]*?(?=\\n---\\n|\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`),
+                "$1"
               );
             }
             const newRows = newSegMeta
@@ -4226,7 +5699,7 @@ const server = http.createServer((req, res) => {
         try {
           let scText = fs.readFileSync(ctxMap.scriptFile, "utf8");
           scText = scText.replace(new RegExp(`^\\|\\s*第0*${delNum}段\\s*\\|[^\\n]*\\n?`, "m"), "");
-          scText = scText.replace(new RegExp(`^###\\s+第\\s*0*${delNum}\\s*段[^\\n]*\\n[\\s\\S]*?(?=\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`, "m"), "");
+          scText = scText.replace(new RegExp(`(^|\\n)###\\s+第\\s*0*${delNum}\\s*段[^\\n]*\\n[\\s\\S]*?(?=\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`), "$1");
           for (let k = delNum + 1; k <= segBlocks.length; k++) {
             scText = scText.replace(new RegExp(`(###\\s+第\\s*)0*${k}(\\s*段)`, "g"), `$1${pad2(k - 1)}$2`);
             scText = scText.replace(new RegExp(`(\\|\\s*第)0*${k}(段\\s*\\|)`, "g"), `$1${pad2(k - 1)}$2`);
@@ -4344,9 +5817,9 @@ const server = http.createServer((req, res) => {
           if (!sNum || !sec.body) continue;
           const cleanBody = String(sec.body).trim().replace(/^#{2,4}\s+[^\n]*\n+/, "");
           const titleLine = sec.heading || `### 第${pad2(sNum)}段 · ${sec.title || `第${pad2(sNum)}段`}`;
-          const reSec = new RegExp(`^###\\s+第\\s*0*${sNum}\\s*段[^\\n]*\\n[\\s\\S]*?(?=\\n---\\n|\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`, "m");
+          const reSec = new RegExp(`(^|\\n)###\\s+第\\s*0*${sNum}\\s*段[^\\n]*\\n[\\s\\S]*?(?=\\n---\\n|\\n###\\s+第\\s*\\d+\\s*段|\\n##\\s+|$)`);
           if (reSec.test(scText)) {
-            scText = scText.replace(reSec, `${titleLine}\n${cleanBody}\n`);
+            scText = scText.replace(reSec, (_, lead) => `${lead}${titleLine}\n${cleanBody}\n`);
           }
         }
         nextScriptText = scText;
@@ -4699,6 +6172,126 @@ const server = http.createServer((req, res) => {
           a.aiStatus = "done";
         }
       }
+      // Optional audit-generated fix annotations (e.g. from ✅ 整集改后总检):
+      // Creates clickable ✨待验 cards directly on the timeline without overwriting formal files.
+      if (Array.isArray(body.newAnnotations) && body.newAnnotations.length) {
+        if (!Array.isArray(draft.annotations)) draft.annotations = [];
+        let dramaForSnap = null;
+        try {
+          dramaForSnap = await loadDramaData(dramaId);
+        } catch {}
+        const vidMap = new Map((dramaForSnap?.videos || []).map((v) => [v.id, v]));
+        for (let idx = 0; idx < body.newAnnotations.length; idx++) {
+          const item = body.newAnnotations[idx];
+          if (!item || typeof item !== "object" || !item.videoId) continue;
+          const v = vidMap.get(item.videoId);
+          const shotNo = Number(item.shotNo || 1);
+          const shotObj = (v?.shots || []).find((s) => Number(s.shotNo) === shotNo);
+          const origSnap =
+            item.origSnapshot && typeof item.origSnapshot === "object"
+              ? item.origSnapshot
+              : shotObj
+              ? {
+                  duration: shotObj.duration ?? 2.2,
+                  camera: shotObj.camera || "",
+                  action: shotObj.action || "",
+                  vfx: shotObj.vfx || "无特效与碰撞",
+                  reaction: shotObj.reaction || "",
+                  env: shotObj.env || "",
+                  sfx: shotObj.sfx || "",
+                  dialogue: shotObj.dialogue || "无对白",
+                }
+              : {};
+          const segNum = Number(item.targetSegNum || v?.segNum || 0);
+          const docShort = String(v?.docName || "").replace(/\.md$/i, "");
+          const annId = String(item.id || `ann_audit_${Date.now()}_${idx}`);
+          const existing = draft.annotations.find((x) => x.id === annId);
+          const auditKind = item.auditKind === "upgrade" ? "upgrade" : item.auditKind === "fix" ? "fix" : "";
+          const defaultAuditPrefix =
+            auditKind === "upgrade" ? "✨总检升级" : auditKind === "fix" ? "🔴总检必改" : "✅总检";
+          const defaultAuditTags =
+            auditKind === "upgrade" ? ["✨总检升级"] : auditKind === "fix" ? ["🔴总检必改"] : ["✅整集总检"];
+          const calcMidSec = (() => {
+            if (Number(item.timeSec) > 0) return Number(item.timeSec);
+            const list = Array.isArray(v?.shots) ? v.shots : [];
+            let acc = 0;
+            for (const s of list) {
+              const d = Number(s?.duration || 0);
+              if (Number(s?.shotNo) === shotNo) return Number((acc + d / 2).toFixed(1));
+              acc += d;
+            }
+            return 0;
+          })();
+          const calcTimeLabel =
+            item.timeLabel ||
+            `${String(Math.floor(calcMidSec / 60)).padStart(2, "0")}:${(calcMidSec % 60).toFixed(1).padStart(4, "0")}`;
+          const targetAnn = existing || {
+            id: annId,
+            videoId: item.videoId,
+            _docName: v?.docName || undefined,
+            _segNum: segNum || undefined,
+            track: item.track || (auditKind === "upgrade" ? "✨总检升级" : auditKind === "fix" ? "🔴总检必改" : "整集总检"),
+            auditKind: auditKind || undefined,
+            scriptScope: item.scriptScope || "allow_micro_script",
+            scopeMode: "shots",
+            shotIntent: "edit_split",
+            targetSegNum: segNum || null,
+            targetLabel:
+              item.targetLabel ||
+              `${defaultAuditPrefix} · ${docShort ? `${docShort} · ` : ""}第${String(segNum || 0).padStart(2, "0")}段 · 镜${shotNo}`,
+            shotNo,
+            shotNos: Array.isArray(item.shotNos) && item.shotNos.length ? item.shotNos : [shotNo],
+            timeSec: calcMidSec,
+            timeLabel: calcTimeLabel,
+            p0: auditKind === "fix" ? true : auditKind === "upgrade" ? false : Boolean(item.p0),
+            mode: "reel",
+            tags: Array.isArray(item.tags) && item.tags.length ? item.tags : defaultAuditTags,
+            note: String(item.note || "整集改后总检发现可修补问题"),
+            targetDialogue: shotObj?.dialogue || "",
+            origSnapshot: origSnap,
+            aiStatus: "done",
+            aiResponse: null,
+            createdAt: new Date().toISOString(),
+          };
+          if (item.aiResponse && typeof item.aiResponse === "object") {
+            targetAnn.aiResponse = normalizeAiResp(item.aiResponse, targetAnn);
+            if (item.autoApplied) {
+              targetAnn.aiResponse.status = "approved";
+              targetAnn.aiResponse.autoApplied = true;
+              targetAnn.aiResponse.autoAppliedAt = item.autoAppliedAt || new Date().toISOString();
+              targetAnn._preApproveBackup = item._preApproveBackup || {
+                savedAt: new Date().toISOString(),
+                videoId: item.videoId,
+                docName: v?.docName || "",
+                segNum: segNum || null,
+                shots: [
+                  {
+                    videoId: item.videoId,
+                    docName: v?.docName || "",
+                    segNum: segNum || null,
+                    shotNo,
+                    duration: origSnap.duration,
+                    camera: origSnap.camera || "",
+                    action: origSnap.action || "",
+                    vfx: origSnap.vfx,
+                    reaction: origSnap.reaction,
+                    env: origSnap.env,
+                    sfx: origSnap.sfx || "",
+                    dialogue: origSnap.dialogue || "无对白",
+                  },
+                ],
+                scriptPatch: null,
+              };
+              if (draft.segmentState?.[item.videoId]?.shotDurationOverrides) {
+                delete draft.segmentState[item.videoId].shotDurationOverrides[String(shotNo)];
+                draft.segmentState[item.videoId]._durOverridesClearedAt = Date.now();
+              }
+            }
+          }
+          targetAnn.aiStatus = "done";
+          if (!existing) draft.annotations.push(targetAnn);
+        }
+      }
       // Optional AI-generated per-shot storyboard previews dropped straight into timeline slots
       if (body.shotOverrides && typeof body.shotOverrides === "object") {
         if (!draft.segmentState) draft.segmentState = {};
@@ -4710,13 +6303,61 @@ const server = http.createServer((req, res) => {
           };
         }
       }
+      // Auto-record per-episode post-audit completion state when audit annotations or post-audit done status arrive
+      let episodeAuditSummary = undefined;
+      try {
+        const newAnns = Array.isArray(body.newAnnotations) ? body.newAnnotations : [];
+        const hasAuditAnns = newAnns.some(
+          (x) => x && (x.auditKind === "fix" || x.auditKind === "upgrade" || x.autoApplied)
+        );
+        const stageMentionsAudit = /总检/.test(String(body.stage || "")) && (body.statusState || "done") === "done";
+        if (hasAuditAnns || stageMentionsAudit) {
+          const freshDrama = await loadDramaData(dramaId);
+          const vidToDoc = new Map((freshDrama?.videos || []).map((v) => [v.id, v.docName]));
+          const auditedDocs = new Set();
+          for (const item of newAnns) {
+            const dn = vidToDoc.get(item?.videoId);
+            if (dn) auditedDocs.add(dn);
+          }
+          if (!auditedDocs.size && draft.episodeAuditState) {
+            for (const [dn, st] of Object.entries(draft.episodeAuditState)) {
+              if (st?.status === "running") auditedDocs.add(dn);
+            }
+          }
+          if (auditedDocs.size) {
+            if (!draft.episodeAuditState || typeof draft.episodeAuditState !== "object") {
+              draft.episodeAuditState = {};
+            }
+            const nowIso = new Date().toISOString();
+            for (const dn of auditedDocs) {
+              const prev = draft.episodeAuditState[dn] || {};
+              const docAnnsNew = newAnns.filter((x) => vidToDoc.get(x?.videoId) === dn);
+              const fixCount = docAnnsNew.filter((x) => x.auditKind === "fix").length;
+              const upgradeCount = docAnnsNew.filter((x) => x.auditKind === "upgrade").length;
+              const docVids = (freshDrama?.videos || []).filter((v) => v.docName === dn);
+              draft.episodeAuditState[dn] = {
+                status: "done",
+                startedAt: prev.startedAt || nowIso,
+                completedAt: nowIso,
+                fixCount,
+                upgradeCount,
+                stage: String(body.stage || "整集总检完成"),
+                digest: computeEpisodeAuditDigest(docVids, draft),
+                manual: false,
+                cleared: false,
+              };
+            }
+          }
+          episodeAuditSummary = reconcileEpisodeAuditSummary(dramaId, freshDrama, draft, { readonly: true });
+        }
+      } catch {}
       saveDraft(dramaId, draft);
       const status = saveAiStatus(dramaId, {
         state: body.statusState || "done",
         stage: body.stage || "AI 处理完成，可点开右按钮可视化对比",
         message: body.message || "已回写理解与改稿方案",
       });
-      sendJson(res, 200, { ok: true, draft, status });
+      sendJson(res, 200, { ok: true, draft, status, episodeAuditSummary });
       return;
     }
 
@@ -4884,6 +6525,493 @@ const server = http.createServer((req, res) => {
         triggerPrompt,
         markdownPreview: mdText,
         aiStatus,
+      });
+      return;
+    }
+
+    // ==================== ✅ 整集改后总检（5.4 秒改刷完全集后一键发 Antigravity 全局扫雷） ====================
+    if (pathname === "/api/episode-post-audit" && req.method === "POST") {
+      const { dramaId, docName, autoDispatch = true } = await readJsonBody(req);
+      if (!dramaId) {
+        sendJson(res, 400, { ok: false, error: "缺少 dramaId" });
+        return;
+      }
+      const drama = await loadDramaData(dramaId);
+      const draft = loadDraft(dramaId);
+      const docVideos = (drama.videos || [])
+        .filter((v) => !docName || v.docName === docName)
+        .sort((a, b) => Number(a.segNum || 0) - Number(b.segNum || 0));
+      if (!docVideos.length) {
+        sendJson(res, 400, { ok: false, error: "当前集没有可总检的分镜段落" });
+        return;
+      }
+      const docVidSet = new Set(docVideos.map((v) => v.id));
+      const docAnns = (draft.annotations || []).filter((a) => docVidSet.has(a.videoId));
+
+      const stripDialogueText = (raw) => {
+        const s = String(raw || "").trim();
+        if (!s || /^无对白?$/i.test(s) || s === "无") return "";
+        const m = s.match(/[“"「『]([^”"」』]+)[”"」』]/);
+        const core = m ? m[1] : s.replace(/^[^：:]+[：:]/, "").replace(/[（(][^）)]*[）)]/g, "");
+        return core.replace(/[，。！？、；：“”"‘’'…—\-\s~～]/g, "").trim();
+      };
+
+      // Deterministic instant mechanical pre-scan (catches 5.4 duplicate leaks, red speech rates, duration bloat, hard slices)
+      const preAlerts = [];
+      for (const v of docVideos) {
+        const segLabel = `第${String(v.segNum || 0).padStart(2, "0")}段`;
+        const shots = v.shots || [];
+        const totalDur = shots.reduce((acc, s) => acc + (Number(s.duration) || 0), 0);
+        if (totalDur > 30.5) {
+          preAlerts.push(`- ⏱️ **${segLabel} 总时长偏长**：当前 \`${totalDur.toFixed(1)}s\`（>30s 警戒线，共 ${shots.length} 镜）`);
+        } else if (totalDur > 0 && totalDur < 13.5) {
+          preAlerts.push(`- ⏱️ **${segLabel} 总时长偏短**：当前 \`${totalDur.toFixed(1)}s\`（<14s，检查是否过碎）`);
+        }
+        let prevDlgCore = "";
+        let prevShotNo = 0;
+        for (const s of shots) {
+          const dur = Number(s.duration) || 0;
+          const dlgCore = stripDialogueText(s.dialogue);
+          if (dur > 4.5) {
+            preAlerts.push(`- 🎞️ **${segLabel} · 镜${s.shotNo} 单镜偏长**：\`${dur}s\`（建议 ≤4.2s，防模型漂移）`);
+          }
+          if (dlgCore && dur > 0) {
+            const cps = dlgCore.length / dur;
+            if (cps > 6.2) {
+              preAlerts.push(
+                `- 🔴 **${segLabel} · 镜${s.shotNo} 语速飙红（${cps.toFixed(1)} 字/秒）**：${dlgCore.length} 字 / ${dur}s → \`${String(s.dialogue || "").slice(0, 70)}\``
+              );
+            }
+          }
+          if (
+            dlgCore.length >= 8 &&
+            prevDlgCore.length >= 8 &&
+            (dlgCore.includes(prevDlgCore) || prevDlgCore.includes(dlgCore))
+          ) {
+            preAlerts.push(
+              `- 🚨 **${segLabel} · 镜${prevShotNo}→镜${s.shotNo} 疑似相邻镜串词重复（典型 5.4 秒改串行）**：\`${prevDlgCore.slice(0, 32)}\` 重复出现在镜${s.shotNo}！`
+            );
+          }
+          if (/\[\d+(?:\.\d+)?\s*[-–—]\s*\d+(?:\.\d+)?s?\]/i.test(String(s.action || ""))) {
+            preAlerts.push(`- ⚠️ **${segLabel} · 镜${s.shotNo} 含禁用的 \`[0.0-1.2s]\` 硬切片语法**`);
+          }
+          prevDlgCore = dlgCore;
+          prevShotNo = s.shotNo;
+        }
+      }
+      const unapprovedAnns = docAnns.filter((a) => a.aiResponse && a.aiResponse.status === "proposed");
+      if (unapprovedAnns.length) {
+        preAlerts.push(
+          `- ⏳ **尚有 ${unapprovedAnns.length} 条未拍板（✨待验）方案**：${unapprovedAnns
+            .map((a) => a.targetLabel || `镜${a.shotNo}`)
+            .join("、")}`
+        );
+      }
+
+      const wsCur = getWs();
+      const wsParamEnc = encodeURIComponent(wsCur.id || "default");
+      const docShort = String(docName || "全集").replace(/\.md$/i, "");
+      const statusUrl = `http://${HOST}:${PORT}/api/ai-status/${encodeURIComponent(dramaId)}?ws=${wsParamEnc}`;
+      const pushbackUrl = `http://${HOST}:${PORT}/api/ai-response/${encodeURIComponent(dramaId)}?ws=${wsParamEnc}`;
+      const auditStem = `${safeId(drama.name)}_${safeId(docShort)}_post_audit`;
+      const mdPath = path.join(wsCur.reviewDir, `${auditStem}.md`);
+
+      // === 1. 真跑项目本地 CLI 硬门禁脚本（并行非阻塞，约 0.5~2s） ===
+      const epNumMatch = docShort.match(/第\s*0*(\d+)\s*集/);
+      const epNum = epNumMatch ? Number(epNumMatch[1]) : 0;
+      const resolveEpStoryboardPath = () => {
+        const sbDir = wsCur.storyboardDir || path.join(wsCur.root, "03_分镜成品");
+        const candidates = [
+          docName ? path.join(sbDir, docName) : "",
+          docShort ? path.join(sbDir, `${docShort}.md`) : "",
+          epNum ? path.join(sbDir, `第${String(epNum).padStart(2, "0")}集.md`) : "",
+          epNum ? path.join(sbDir, `第${epNum}集.md`) : "",
+        ].filter(Boolean);
+        return candidates.find((p) => fs.existsSync(p)) || "";
+      };
+      const epFilePath = resolveEpStoryboardPath();
+      const runCliGate = (label, scriptPath, args) =>
+        new Promise((resolve) => {
+          if (!scriptPath || !fs.existsSync(scriptPath)) {
+            resolve({ label, skipped: true, ok: true, code: 0, warnCount: 0, errCount: 0, output: "" });
+            return;
+          }
+          execFile(
+            "python3",
+            [scriptPath, ...args],
+            { cwd: wsCur.root, timeout: 15_000, maxBuffer: 2 * 1024 * 1024 },
+            (err, stdout, stderr) => {
+              const out = `${stdout || ""}${stderr ? `\n${stderr}` : ""}`.trim();
+              const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
+              const warnHits = out.match(/\[WARN\]|\[W\]|Warning:|⚠️/gi) || [];
+              const errHits = out.match(/\[ERROR\]|\[E\]|Error:|❌|FAIL/gi) || [];
+              resolve({
+                label,
+                skipped: false,
+                ok: code === 0,
+                code,
+                warnCount: warnHits.length,
+                errCount: code === 0 ? 0 : Math.max(1, errHits.length),
+                output: out.slice(0, 2600),
+              });
+            }
+          );
+        });
+
+      const scriptsDir = path.join(wsCur.root, "scripts");
+      const localScriptsDir = path.join(wsCur.root, "scripts_local");
+      const cliGateTasks = [];
+      if (epFilePath) {
+        cliGateTasks.push(
+          runCliGate("分镜硬质检 (validate_storyboard.py)", path.join(scriptsDir, "validate_storyboard.py"), [
+            epFilePath,
+            "--workspace",
+            wsCur.root,
+          ]),
+          runCliGate("墨鱼丸契约 (validate_moyuwan_contract.py)", path.join(scriptsDir, "validate_moyuwan_contract.py"), [
+            epFilePath,
+            "--workspace",
+            wsCur.root,
+          ]),
+          runCliGate("UI位点与原字铁律 (scripts_local/validate_ui.py)", path.join(localScriptsDir, "validate_ui.py"), [
+            epFilePath,
+            "--workspace",
+            wsCur.root,
+          ])
+        );
+      }
+      if (epNum >= 1) {
+        const prevEp = Math.max(1, epNum - 1);
+        const nextEp = epNum + 1;
+        cliGateTasks.push(
+          runCliGate(
+            `跨集连贯性 (check_continuity.py 第${prevEp}~${nextEp}集)`,
+            path.join(scriptsDir, "check_continuity.py"),
+            ["--workspace", wsCur.root, String(prevEp), String(nextEp)]
+          )
+        );
+      }
+      const cliResults = (await Promise.all(cliGateTasks)).filter((r) => !r.skipped);
+      const cliFailCount = cliResults.filter((r) => !r.ok).length;
+      const cliWarnTotal = cliResults.reduce((acc, r) => acc + (r.warnCount || 0), 0);
+      const cliSummary = cliResults.length
+        ? cliFailCount === 0
+          ? `CLI ${cliResults.length}/${cliResults.length} 通过${cliWarnTotal > 0 ? `（${cliWarnTotal} Warning）` : "（0E/0W）"}`
+          : `CLI ${cliFailCount}/${cliResults.length} 项报错（需优先修）`
+        : "未检测到项目 CLI 校验脚本";
+
+      const cliReportLines = cliResults.length
+        ? cliResults.flatMap((r) => {
+            const badge = r.ok ? (r.warnCount ? `⚠️ PASS（含 ${r.warnCount} 预警）` : "✅ PASS") : `❌ FAIL (exit ${r.code})`;
+            const head = `- **${r.label}**：${badge}`;
+            if (!r.output) return [head];
+            const compactOut = r.output
+              .split("\n")
+              .filter((ln) => ln.trim())
+              .slice(0, r.ok && !r.warnCount ? 4 : 30)
+              .join("\n");
+            return [head, "  ```text", ...compactOut.split("\n").map((ln) => `  ${ln}`), "  ```"];
+          })
+        : ["- （当前工作区未匹配到分镜文件或 CLI 校验脚本）"];
+
+      // === 2. 提炼本集「刚修改过的镜头焦点集合」与改后摘要 ===
+      const modifiedShotKeys = new Set();
+      const segById = new Map(docVideos.map((v) => [v.id, v]));
+      for (const a of docAnns) {
+        if (!a?.videoId) continue;
+        const nos = Array.isArray(a.shotNos) && a.shotNos.length ? a.shotNos : a.shotNo ? [a.shotNo] : [];
+        for (const n of nos) modifiedShotKeys.add(`${a.videoId}::${Number(n)}`);
+        if (Array.isArray(a.aiResponse?.multiShotChanges)) {
+          for (const mc of a.aiResponse.multiShotChanges) {
+            if (mc?.shotNo) modifiedShotKeys.add(`${a.videoId}::${Number(mc.shotNo)}`);
+          }
+        }
+        if (Array.isArray(a.aiResponse?.shotOps)) {
+          for (const op of a.aiResponse.shotOps) {
+            if (op?.shotNo) modifiedShotKeys.add(`${a.videoId}::${Number(op.shotNo)}`);
+          }
+        }
+      }
+
+      const summarizeProposedFields = (pc) => {
+        if (!pc || typeof pc !== "object") return "";
+        const bits = [];
+        if (pc.duration != null) bits.push(`时长→${pc.duration}s`);
+        if (pc.camera) bits.push(`运镜→${String(pc.camera).slice(0, 40)}`);
+        if (pc.dialogue) bits.push(`台词→${String(pc.dialogue).slice(0, 60)}`);
+        if (pc.action) bits.push(`动作→${String(pc.action).slice(0, 80)}`);
+        if (pc.vfx) bits.push(`特效→${String(pc.vfx).slice(0, 40)}`);
+        return bits.join(" ｜ ");
+      };
+
+      const editHistoryLines = docAnns.length
+        ? docAnns.map((a, i) => {
+            const eng = a.aiResponse?.engine || (a.aiStatus === "done" ? "CLI" : "待处理");
+            const st =
+              a.aiResponse?.status === "approved"
+                ? "✓已拍板落盘"
+                : a.aiResponse?.status === "proposed"
+                ? "✨待验未落盘"
+                : a.aiStatus === "processing"
+                ? "⏳处理中"
+                : "待提交";
+            const vObj = segById.get(a.videoId);
+            const curShot = vObj?.shots?.find((s) => Number(s.shotNo) === Number(a.shotNo));
+            const diffBrief = summarizeProposedFields(a.aiResponse?.proposedChanges);
+            const curBrief = curShot
+              ? `当前落盘：${curShot.duration}s ｜ 运镜：${curShot.camera || "—"} ｜ 台词：${curShot.dialogue || "无对白"}`
+              : "";
+            return [
+              `${i + 1}. **${a.targetLabel || `镜${a.shotNo}`}**（\`${st}\` · 引擎 \`${eng}\` · \`videoId: ${a.videoId}\` · \`shotNo: ${a.shotNo}\`）`,
+              `   - 导演原指令：${String(a.note || "").replace(/\s+/g, " ").trim()}`,
+              ...(diffBrief ? [`   - 改后变更摘要：${diffBrief}`] : []),
+              ...(curBrief ? [`   - ${curBrief}`] : []),
+            ].join("\n");
+          })
+        : ["- （本集暂无记录在案的审片批注，请直接通读全集分镜做完整把关）"];
+
+      const durOverrideLines = [];
+      let totalDurOverrideShots = 0;
+      const segDumpLines = [];
+      for (const v of docVideos) {
+        const shots = v.shots || [];
+        const segSt = (draft.segmentState || {})[v.id] || {};
+        const durOv = segSt.shotDurationOverrides && typeof segSt.shotDurationOverrides === "object"
+          ? segSt.shotDurationOverrides
+          : {};
+        const ovEntries = Object.entries(durOv).filter(([, val]) => Number.isFinite(Number(val)) && Number(val) > 0);
+        const totalDur = shots.reduce((acc, s) => acc + (Number(s.duration) || 0), 0);
+        const ovTotalDur = shots.reduce((acc, s) => {
+          const custom = durOv[String(s.shotNo)];
+          return acc + (Number.isFinite(Number(custom)) && Number(custom) > 0 ? Number(custom) : Number(s.duration) || 0);
+        }, 0);
+        const modInSeg = shots.filter((s) => modifiedShotKeys.has(`${v.id}::${Number(s.shotNo)}`)).length;
+        if (ovEntries.length) {
+          totalDurOverrideShots += ovEntries.length;
+          const pairDesc = ovEntries
+            .sort((a, b) => Number(a[0]) - Number(b[0]))
+            .map(([sNo, targetDur]) => {
+              const origShot = shots.find((s) => Number(s.shotNo) === Number(sNo));
+              return `镜${sNo}（原 ${origShot?.duration ?? "?"}s → **${Number(targetDur)}s**）`;
+            });
+          const delta = Number((ovTotalDur - totalDur).toFixed(1));
+          const deltaStr = delta < 0 ? `缩短 ${Math.abs(delta)}s` : delta > 0 ? `拉长 +${delta}s` : "总长持平";
+          durOverrideLines.push(
+            `- **第${String(v.segNum || 0).padStart(2, "0")}段**（原 ${totalDur.toFixed(1)}s → 导演试调 **${ovTotalDur.toFixed(1)}s**，${deltaStr} · \`videoId: ${v.id}\`）：${pairDesc.join("、")}`
+          );
+        }
+        const segDurLabel = ovEntries.length
+          ? `原 ${totalDur.toFixed(1)}s → ⏱️导演拖调 ${ovTotalDur.toFixed(1)}s`
+          : `${totalDur.toFixed(1)}s`;
+        segDumpLines.push(
+          `### 第${String(v.segNum || 0).padStart(2, "0")}段（${segDurLabel} · ${shots.length}镜${modInSeg ? ` · ⚡含${modInSeg}处本轮已改镜` : ""}${ovEntries.length ? ` · ⏱️含${ovEntries.length}镜手动调时长` : ""} · \`videoId: ${v.id}\`）`
+        );
+        if (v.scene) segDumpLines.push(`- 场景：${v.scene}`);
+        for (const s of shots) {
+          const modBadge = modifiedShotKeys.has(`${v.id}::${Number(s.shotNo)}`) ? " 【⚡本轮已改】" : "";
+          const customDur = durOv[String(s.shotNo)];
+          const hasCustomDur = Number.isFinite(Number(customDur)) && Number(customDur) > 0 && Number(customDur) !== Number(s.duration);
+          const durLabel = hasCustomDur ? `原 ${s.duration}s → ⏱️导演拖调 ${Number(customDur)}s` : `${s.duration}s`;
+          segDumpLines.push(
+            `- **镜${s.shotNo}（${durLabel}）${modBadge}**｜运镜：${s.camera || "—"}｜动作：${s.action || "—"}｜特效：${s.vfx || "无特效与碰撞"}｜台词：${s.dialogue || "无对白"}`
+          );
+        }
+        segDumpLines.push("");
+      }
+
+      const mdText = [
+        `# ✅ 整集改后总检包（CLI门禁 + 审查 & 可选升级） · ${drama.name}（${docName || "全集"}）`,
+        ``,
+        `> 生成时间：${new Date().toLocaleString("zh-CN")}`,
+        `> 当前工作区：**${drama.name}** (\`${wsCur.root}\`)`,
+        `> 分镜文件：\`${epFilePath || "未匹配"}\` ｜ 本轮已改镜头数：**${modifiedShotKeys.size} 镜** ｜ 时间线手调时长：**${totalDurOverrideShots} 镜** ｜ CLI 门禁：**${cliSummary}**`,
+        `> **总检使命（方案 A · 双轨分层）**：导演已用 \`⚡ glm-5.4 秒改\` / 混合模式完成本集修改。请你以终审分镜导演身份通查全集：`,
+        `> - **轨 1 · 🔴 必改硬伤（\`auditKind: "fix"\`）**：优先清零 CLI 门禁报错/Warning、串词重复、语速飙红、前后镜/跨段/跨集连戏断层、以及 5.4 未兑现导演创意或踩品味库/资产/UI 红线的镜头；若导演在时间线上手动拖短/拖长了镜头秒数（见第三+节），**务必按导演试调目标同步缩减/调整对应镜头与段落总秒数**（同步精简过满动作描写、核对语速 ≤ 6.0 字/秒，并微调 0.1~0.5s 凑整为墨鱼丸硬门禁要求的整数秒）；`,
+        `> - **轨 2 · ✨ 可选升级（\`auditKind: "upgrade"\`）**：重点看标记为 \`【⚡本轮已改】\` 的镜头与核心高潮/喜剧拐点，若本身没错但能在运镜、微表情、喜剧停顿或声画节奏上明显再拔高一档，克制给出 **最多 2~5 处** 可选升级方案（宁缺毋滥，严禁篡改导演刚拍板的金句台词意图，没必要升的直接放行！）。`,
+        ``,
+        `## 一、 🧪 项目 CLI 硬门禁实测报告（${cliSummary}）`,
+        ...cliReportLines,
+        ``,
+        `## 二、 🤖 审片台机械预扫雷（${preAlerts.length} 项）`,
+        ...(preAlerts.length ? preAlerts : ["- ✅ 机械预扫雷 0 异常（无语速飙红、无相邻镜串词、无超时段落、无硬切片）"]),
+        ``,
+        `## 三、 🎯 本集导演修改记录（共 ${docAnns.length} 条 · 涉及 ${modifiedShotKeys.size} 镜，重点审查兑现度与连戏）`,
+        ...editHistoryLines,
+        ``,
+        `## 三+、 ⏱️ 导演在时间线上手动拖拽的镜头秒数（共 ${durOverrideLines.length} 段 · ${totalDurOverrideShots} 镜，务必按此节奏同步落实并凑整！）`,
+        ...(durOverrideLines.length
+          ? [
+              `> 导演已在审片台时间轴上亲自调短/调长以下镜头秒数。请严格按导演的目标节奏同步缩短/调整这些镜头（相应收紧动作密度、保证台词语速 ≤ 6.0 字/秒，并将本段总秒数就近凑成整数秒、同步更新段头与时长核算计算器），禁止无视导演试调直接保留旧长秒数！`,
+              ...durOverrideLines,
+            ]
+          : ["- （本集导演未在时间线上手动拖调镜头秒数）"]),
+        ``,
+        `## 四、 🎬 本集最新完整分镜全貌（共 ${docVideos.length} 段，已改镜标 \`【⚡本轮已改】\`）`,
+        ...segDumpLines,
+        `## 五、 🔗 直接落实 + 青色可回滚回写协议（导演拍板默认：模式 2 · 全直落）`,
+        `- 进度推送：\`POST ${statusUrl}\``,
+        `- 改后标记回写：\`POST ${pushbackUrl}\``,
+        `  - **流程**：① 修改正式分镜前，先对每一处准备改动的镜头保存改前完整原字段 \`origSnapshot\`（duration/camera/action/vfx/reaction/env/sfx/dialogue）；② 将全部 **🔴 必改硬伤 + 0～5 处克制可选升级** 直接落盘写入正式分镜、同步剧本与台词单，并跑通全部 CLI 门禁（0 Error）且确认墨鱼丸热同步一致；③ POST \`${pushbackUrl}\` 传 \`newAnnotations\` 数组（**务必每条都带 \`"autoApplied": true\` 与改前 \`"origSnapshot"\`**），审片台会自动把这些镜头在时间轴标成 **🩵 青蓝色 \`⚡AI已修\`**（导演看片没问题零点击直接过；不满意任意一镜直接点开「↩ 不满意·改回原版」1 秒回滚该镜！）：`,
+        `    \`\`\`json`,
+        `    {`,
+        `      "statusState": "done",`,
+        `      "stage": "✅ 整集总检已自动落实：X 处🔴必改 + Y 处✨升级（时间轴青标 ⚡AI已修 可单镜回滚）",`,
+        `      "message": "总检改进已直接落盘并同步墨鱼丸，所有改动镜均已在时间轴青色标出且保留改前原版快照",`,
+        `      "newAnnotations": [`,
+        `        {`,
+        `          "videoId": "<对应段落 videoId>",`,
+        `          "targetSegNum": 1,`,
+        `          "shotNo": 10,`,
+        `          "auditKind": "fix 或 upgrade（必填：fix=🔴总检必改，upgrade=✨可选升级）",`,
+        `          "autoApplied": true,`,
+        `          "origSnapshot": {"duration":2.6,"camera":"...","action":"...","vfx":"...","reaction":"...","env":"...","sfx":"...","dialogue":"..."},`,
+        `          "note": "【🔴必改 / ✨可选升级】一句话说清改进点",`,
+        `          "aiResponse": {`,
+        `            "understoodIntent": "...",`,
+        `            "visualDiagnosis": "...",`,
+        `            "howToRealize": "...",`,
+        `            "continuityCheck": {"status":"ok","entryNote":"...","exitNote":"...","rippleWarning":""},`,
+        `            "proposedChanges": {"duration":2.8,"camera":"...","action":"...","vfx":"...","reaction":"...","env":"...","sfx":"...","dialogue":"..."}`,
+        `          }`,
+        `        }`,
+        `      ]`,
+        `    }`,
+        `    \`\`\``,
+      ].join("\n");
+
+      fs.writeFileSync(mdPath, mdText, "utf8");
+      const relMd = path.relative(wsCur.root, mdPath);
+
+      const triggerPrompt = [
+        `你是导演审片台的终审总检导演。导演刚完成 **${drama.name} · ${docShort}** 的修改（共涉及 ${modifiedShotKeys.size} 处已改镜${totalDurOverrideShots ? `、${totalDurOverrideShots} 处时间线手调镜头秒数` : ""}），现在通过审片台一键发起「✅ 整集改后总检（CLI 门禁 + 自动落实 & 青标可回滚）」。`,
+        `审片台已先为你实跑完本集项目 CLI 硬门禁（结果：**${cliSummary}**）和机械预扫雷（${preAlerts.length} 项），全部写入总检包：\`${mdPath}\`。`,
+        `请先用 \`read_file\` 读取 \`${mdPath}\`（如涉及原著硬设定、角色音色或品味库红线，可按需核对 \`${path.join(wsCur.root, "rules_and_guides/taste_storyboard.md")}\` 与 \`${path.join(wsCur.root, "context_and_assets/assets_and_progress.md")}\`）。`,
+        `请严格按导演拍板的【模式 2 · 全直落 + 青标可回滚】执行：`,
+        `1. **🔴 必改硬伤（\`auditKind: "fix"\`）**：清零 CLI 门禁全部 Error/Warning、重复字段、语速飙红、非整数秒、前后镜连戏断层、踩品味库与资产/UI 红线的镜头；${totalDurOverrideShots ? `并严格按总检包「三+、时间线手调镜头秒数」同步缩短/调整对应镜头与段落总秒数（收紧动作密度、保证语速 ≤ 6.0 字/秒、微调凑整为整数秒）；` : ""}`,
+        `2. **✨ 可选升级（\`auditKind: "upgrade"\`）**：仅针对 \`【⚡本轮已改】\` 的镜头或核心高潮/喜剧拐点，克制精选 **0～5 处** 真正能拔高视听/喜剧张力的微调（宁缺毋滥，严禁篡改导演金句意图）；`,
+        `3. **直接落实 + 留底可回滚**：先为每个要改的镜头提取改前 \`origSnapshot\`，再把全部改进直接落盘写入正式分镜、反向同步剧本与台词审校单、跑通五项 CLI 硬门禁（0 Error）并核验墨鱼丸底层已热同步一致；最后按 \`${mdPath}\` 第五节协议回写 \`newAnnotations\`（务必每条带 \`"autoApplied": true\` 与改前 \`"origSnapshot"\`），让时间轴亮起 **🩵 青色 \`⚡AI已修\`**，导演不满意哪镜可 1 秒回滚原版！`,
+        `开始检查前先 POST \`${statusUrl}\` 更新 \`{"state":"running","stage":"正在执行 ${docShort} 整集总检并自动落实（CLI门禁 + 青标可回滚）…"}\`。`,
+      ].join("\n");
+
+      let dispatched = false;
+      let conversationId = "";
+      const conversationTitle = `✅总检 · ${drama.name} · ${docShort}`;
+      let dispatchError = "";
+
+      if (autoDispatch) {
+        const cfg = resolveAntigravityConfig();
+        if (cfg.lsAddress && cfg.csrfToken) {
+          try {
+            const docKey = docName || "__all__";
+            draft.episodePostAuditConvIds = draft.episodePostAuditConvIds || {};
+            const prevConvId = draft.episodePostAuditConvIds[docKey];
+            if (prevConvId) {
+              fetch(`http://${cfg.lsAddress}/product.v1.ConversationService/UpdateConversation`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "Connect-Protocol-Version": "1",
+                  "x-antigravity-csrf-token": cfg.csrfToken,
+                },
+                body: JSON.stringify({ conversationId: prevConvId, annotations: { archived: true } }),
+              }).catch(() => {});
+            }
+            const payload = {
+              title: conversationTitle,
+              model: "pro",
+              tags: ["review-studio", "post-audit", safeId(wsCur.id || "default")],
+              prompt: [{ text: triggerPrompt }],
+            };
+            if (cfg.projectId) payload.projectId = cfg.projectId;
+
+            const resp = await fetch(`http://${cfg.lsAddress}/product.v1.ConversationService/CreateConversation`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "x-antigravity-csrf-token": cfg.csrfToken,
+              },
+              body: JSON.stringify(payload),
+              signal: AbortSignal.timeout(12_000),
+            });
+            const json = await resp.json().catch(() => ({}));
+            if (resp.ok && json?.conversation?.id) {
+              dispatched = true;
+              conversationId = json.conversation.id;
+              draft.episodePostAuditConvIds[docKey] = conversationId;
+              saveDraft(dramaId, draft);
+            } else {
+              dispatchError = json?.message || `HTTP ${resp.status}`;
+            }
+          } catch (e) {
+            dispatchError = e?.message || String(e);
+          }
+        } else {
+          dispatchError = "未检测到本地 Antigravity 直连凭据";
+        }
+      }
+
+      const nowAuditIso = new Date().toISOString();
+      if (docName) {
+        if (!draft.episodeAuditState || typeof draft.episodeAuditState !== "object") {
+          draft.episodeAuditState = {};
+        }
+        const prevAud = draft.episodeAuditState[docName] || {};
+        draft.episodeAuditState[docName] = {
+          status: "running",
+          startedAt: nowAuditIso,
+          stage: dispatched ? "整集总检进行中…" : "总检包已就绪",
+          prevStatus: prevAud.status === "done" ? "done" : prevAud.prevStatus,
+          prevCompletedAt: prevAud.status === "done" ? prevAud.completedAt : prevAud.prevCompletedAt,
+          prevFixCount: prevAud.status === "done" ? prevAud.fixCount : prevAud.prevFixCount,
+          prevUpgradeCount: prevAud.status === "done" ? prevAud.upgradeCount : prevAud.prevUpgradeCount,
+          prevDigest: prevAud.status === "done" ? prevAud.digest : prevAud.prevDigest,
+          prevStage: prevAud.status === "done" ? prevAud.stage : prevAud.prevStage,
+          prevManual: prevAud.status === "done" ? prevAud.manual : prevAud.prevManual,
+          cleared: false,
+        };
+        saveDraft(dramaId, draft);
+      }
+      const episodeAuditSummary = reconcileEpisodeAuditSummary(dramaId, drama, draft, { readonly: true });
+
+      const aiStatus = saveAiStatus(dramaId, {
+        state: dispatched ? "running" : "queued",
+        stage: dispatched
+          ? `✅ 已直发专窗「${conversationTitle}」审查+升级（${cliSummary} · 预扫 ${preAlerts.length} 项）…`
+          : `✅ 总检包已就绪（${cliSummary} · 预扫 ${preAlerts.length} 项），切回 Antigravity 粘贴指令即可开始`,
+        message: `${docShort} 整集改后总检（${cliSummary}）`,
+        conversationId,
+        conversationTitle,
+        dispatched,
+        startedAt: nowAuditIso,
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        dispatched,
+        conversationId,
+        conversationTitle,
+        dispatchError,
+        mdPath,
+        relMd,
+        epFilePath,
+        modifiedShotCount: modifiedShotKeys.size,
+        cliSummary,
+        cliFailCount,
+        cliWarnTotal,
+        cliResults: cliResults.map(({ label, ok, code, warnCount, errCount }) => ({
+          label,
+          ok,
+          code,
+          warnCount,
+          errCount,
+        })),
+        preScanCount: preAlerts.length,
+        preAlerts,
+        triggerPrompt,
+        markdownPreview: mdText,
+        aiStatus,
+        episodeAuditSummary,
       });
       return;
     }
@@ -5624,7 +7752,8 @@ const server = http.createServer((req, res) => {
         reqPayload.mode === "gemini_single" ||
         reqPayload.mode === "gemini_episode" ||
         reqPayload.mode === "gemini_highlights" ||
-        reqPayload.mode === "gemini_board";
+        reqPayload.mode === "gemini_board" ||
+        reqPayload.mode === "gemini_board_episode";
       if (isGeminiMode) {
         if (!fs.existsSync(GEMINI_API_BIN)) {
           sendJson(res, 400, { ok: false, error: `未找到 gemini-api CLI（${GEMINI_API_BIN}）` });
@@ -5635,8 +7764,9 @@ const server = http.createServer((req, res) => {
           body.geminiModel && GEMINI_IMAGE_MODELS[body.geminiModel] && !GEMINI_VIDEO_BLOCK_RE.test(String(body.geminiModel))
             ? String(body.geminiModel)
             : quotaNow.defaultModel;
+        const isBoardMode = reqPayload.mode === "gemini_board" || reqPayload.mode === "gemini_board_episode";
         const chosenSize =
-          reqPayload.mode === "gemini_board" && GEMINI_IMAGE_MODELS[chosenModel]?.standard?.["2K"]
+          isBoardMode && GEMINI_IMAGE_MODELS[chosenModel]?.standard?.["2K"]
             ? "2K"
             : "1K";
         if (quotaNow.spentUsd >= quotaNow.hardCapUsd) {
@@ -5692,7 +7822,7 @@ const server = http.createServer((req, res) => {
           const tVid = t.videoId || reqPayload.videoId;
           const tSegTitle = t.segTitle || reqPayload.segTitle || "seg";
           const safeSegTag = String(tSegTitle).replace(/[^a-zA-Z0-9\u4e00-\u9fff]+/g, "");
-          if (reqPayload.mode === "gemini_board") {
+          if (isBoardMode) {
             const dedupeKey = `${ws.id}::${reqPayload.dramaId}::${tVid}::board`;
             if (geminiActiveKeys.has(dedupeKey)) {
               skippedDup++;

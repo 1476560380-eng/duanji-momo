@@ -24,12 +24,43 @@
     lastVideoId: "",
     discussStore: null, // { [segKey]: [{ id, role: 'user'|'assistant'|'divider', content, shotHint, model, ttftMs, createdAt }] }
     discussStreaming: false,
+    discussStreamingKey: "",
     discussSummarizing: false,
     discussPlan: null, // { segKey, summary, model, items: [...] }
+    discussSyncedScope: "",
+    discussSyncInFlight: null,
+    discussPushChain: Promise.resolve(),
     knownApprovedIds: null,
+    autoApproveFast: (() => {
+      try {
+        const v = localStorage.getItem("myw_dc_auto_approve_fast_v1");
+        return v === null ? true : v === "1";
+      } catch {
+        return true;
+      }
+    })(),
   };
 
   const DISCUSS_STORAGE_KEY = "myw_director_discuss_v1";
+  const DISCUSS_MIGRATED_KEY = "myw_director_discuss_migrated_v1";
+  const DISCUSS_CLIENT_ID = `dc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  function loadDiscussMigratedMap() {
+    try {
+      const raw = localStorage.getItem(DISCUSS_MIGRATED_KEY);
+      return raw ? JSON.parse(raw) || {} : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function markDiscussMigrated(scopeKey) {
+    try {
+      const m = loadDiscussMigratedMap();
+      m[scopeKey] = true;
+      localStorage.setItem(DISCUSS_MIGRATED_KEY, JSON.stringify(m));
+    } catch {}
+  }
 
   function loadDiscussStore() {
     if (dc.discussStore) return dc.discussStore;
@@ -42,7 +73,7 @@
     return dc.discussStore;
   }
 
-  function saveDiscussStore() {
+  function persistDiscussLocalCache() {
     if (!dc.discussStore) return;
     try {
       // 控制存储体积，每段最多保留最近 60 条
@@ -53,6 +84,124 @@
       }
       localStorage.setItem(DISCUSS_STORAGE_KEY, JSON.stringify(dc.discussStore));
     } catch {}
+  }
+
+  function pushDiscussKeyToServer(dramaId, key, messages) {
+    if (!key) return;
+    const dId = String(dramaId || key.split("::")[0] || "default");
+    const snapshot = Array.isArray(messages) ? messages.slice(-60) : [];
+    dc.discussPushChain = dc.discussPushChain
+      .catch(() => {})
+      .then(async () => {
+        try {
+          await fetch(withWs("/api/discuss/store"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              dramaId: dId,
+              mode: "set_key",
+              key,
+              messages: snapshot,
+              clientId: DISCUSS_CLIENT_ID,
+            }),
+          });
+        } catch {}
+      });
+  }
+
+  function saveDiscussStore(syncKey = null) {
+    if (!dc.discussStore) return;
+    persistDiscussLocalCache();
+    if (syncKey) {
+      const dramaId = bridge()?.state?.currentDramaId || String(syncKey).split("::")[0] || "default";
+      pushDiscussKeyToServer(dramaId, syncKey, dc.discussStore[syncKey] || []);
+    }
+  }
+
+  function applyRemoteDiscussThreads(dramaId, remoteThreads) {
+    const store = loadDiscussStore();
+    const prefix = `${dramaId}::`;
+    const remote = remoteThreads && typeof remoteThreads === "object" ? remoteThreads : {};
+    let changed = false;
+
+    for (const k of Object.keys(store)) {
+      if (dramaId !== "default" && !k.startsWith(prefix)) continue;
+      if (dc.discussStreaming && dc.discussStreamingKey === k) continue;
+      if (!(k in remote) && Array.isArray(store[k]) && store[k].length > 0) {
+        store[k] = [];
+        changed = true;
+      }
+    }
+    for (const [k, list] of Object.entries(remote)) {
+      if (dramaId !== "default" && !k.startsWith(prefix)) continue;
+      if (dc.discussStreaming && dc.discussStreamingKey === k) continue;
+      const nextArr = Array.isArray(list) ? list.slice(-60) : [];
+      if (JSON.stringify(store[k] || []) !== JSON.stringify(nextArr)) {
+        store[k] = nextArr;
+        changed = true;
+      }
+    }
+    if (changed) {
+      persistDiscussLocalCache();
+    }
+    return changed;
+  }
+
+  async function syncDiscussFromServer(dramaId, { forcePull = false } = {}) {
+    const dId = String(dramaId || bridge()?.state?.currentDramaId || "").trim();
+    if (!dId) return;
+    const wsId = window.__REVIEW_WS__ || "default";
+    const scopeKey = `${wsId}::${dId}`;
+    if (!forcePull && dc.discussSyncedScope === scopeKey) return;
+    if (dc.discussSyncInFlight && dc.discussSyncInFlight.scopeKey === scopeKey && !forcePull) {
+      return dc.discussSyncInFlight.promise;
+    }
+
+    const run = (async () => {
+      try {
+        const store = loadDiscussStore();
+        const migrated = loadDiscussMigratedMap();
+        const prefix = `${dId}::`;
+        const localThreads = {};
+        let hasLocalMsgs = false;
+        for (const [k, list] of Object.entries(store)) {
+          if ((dId === "default" || k.startsWith(prefix)) && Array.isArray(list) && list.length > 0) {
+            localThreads[k] = list.slice(-60);
+            hasLocalMsgs = true;
+          }
+        }
+
+        let resp;
+        if (!migrated[scopeKey] && hasLocalMsgs) {
+          resp = await fetch(withWs("/api/discuss/store"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              dramaId: dId,
+              mode: "merge",
+              threads: localThreads,
+              clientId: DISCUSS_CLIENT_ID,
+            }),
+          });
+        } else {
+          resp = await fetch(withWs(`/api/discuss/store?dramaId=${encodeURIComponent(dId)}`));
+        }
+        if (!resp.ok) return;
+        const data = await resp.json().catch(() => null);
+        if (!data || !data.ok) return;
+        markDiscussMigrated(scopeKey);
+        dc.discussSyncedScope = scopeKey;
+        const changed = applyRemoteDiscussThreads(dId, data.threads || {});
+        if (changed) render();
+      } catch {}
+    })();
+
+    dc.discussSyncInFlight = { scopeKey, promise: run };
+    try {
+      await run;
+    } finally {
+      if (dc.discussSyncInFlight?.promise === run) dc.discussSyncInFlight = null;
+    }
   }
 
   function getDiscussKey(v) {
@@ -93,7 +242,7 @@
       content: text || "以上已落盘，开始新一轮讨论",
       createdAt: new Date().toISOString(),
     });
-    saveDiscussStore();
+    saveDiscussStore(getDiscussKey(v));
   }
 
   function syncApprovedDivider(v, allAnns) {
@@ -215,11 +364,13 @@
       streaming: true,
       createdAt: new Date().toISOString(),
     };
+    const segKey = getDiscussKey(v);
     list.push(userItem, assistantItem);
     if (input) input.value = "";
     dc.discussStreaming = true;
+    dc.discussStreamingKey = segKey;
     dc.discussPlan = null;
-    saveDiscussStore();
+    saveDiscussStore(segKey);
     render();
 
     const ctxPayload = buildDiscussContextPayload(v, shots);
@@ -291,7 +442,8 @@
     } finally {
       assistantItem.streaming = false;
       dc.discussStreaming = false;
-      saveDiscussStore();
+      dc.discussStreamingKey = "";
+      saveDiscussStore(segKey);
       render();
     }
     return true;
@@ -447,7 +599,10 @@
       v,
       `已派发 ${chosen.length} 条（⚡秒改 ${fastJobs.length} 条${cliCount ? ` / 🧠CLI ${cliCount} 条` : ""}）`
     );
-    dc.viewFilter = "seg";
+    // 勾了「⚡秒改完自动落盘」且没有慢速 CLI 单时，原地留在「💬 讨论」不跳走，方便继续看片聊下一镜
+    if (!(dc.autoApproveFast && cliCount === 0 && fastJobs.length > 0)) {
+      dc.viewFilter = "seg";
+    }
     b.scheduleSave();
     b.renderTimelineShots?.(v);
     b.renderTimelineMarkers?.(v);
@@ -501,9 +656,21 @@
       render();
       const okJobs = fastJobs.filter((j) => j.ann.aiResponse);
       if (okJobs.length) {
-        toast(`✅ ⚡秒改完成（${okJobs.length}条），请对比确认后拍板落盘！`);
-        if (okJobs.length === 1 && !cliCount && b.openCompareModal) {
-          b.openCompareModal(okJobs[0].ann.id);
+        if (dc.autoApproveFast && b.batchApproveAnnotations) {
+          await b.batchApproveAnnotations(
+            okJobs.map((j) => j.ann.id),
+            { sourceLabel: "⚡秒改并自动落盘" }
+          );
+          // 落盘后原地保留焦点在聊天输入框，直接按空格即可接着播下一镜
+          if (dc.viewFilter === "discuss") {
+            const inpEl = document.getElementById("dcInput");
+            if (inpEl) setTimeout(() => inpEl.focus({ preventScroll: true }), 80);
+          }
+        } else {
+          toast(`✅ ⚡秒改完成（${okJobs.length}条），请对比确认或点「✅ 一键落盘」！`);
+          if (okJobs.length === 1 && !cliCount && b.openCompareModal) {
+            b.openCompareModal(okJobs[0].ann.id);
+          }
         }
       }
     } else {
@@ -1232,6 +1399,7 @@
           <button class="dc-vtab" data-dcv="all">整集 (<span id="dcAllCnt">0</span>)</button>
         </div>
         <div style="display:flex;gap:4px;align-items:center;">
+          <button id="dcBatchApproveBtn" class="btn btn-xs btn-batch-approve hidden" title="自动先存版本快照，再一次性把本集全部 ✨待验 方案拍板落盘（随时可单条撤销或版本回滚）">✅ 一键落盘 (<span id="dcPendingApproveCnt">0</span>)</button>
           <button id="dcCopyOnlyBtn" class="btn btn-xs btn-ghost" style="padding:2px 6px;" title="仅打包并复制指令（手动粘贴到你指定的窗口）">📋</button>
           <button id="dcSendAiNowBtn" class="btn btn-xs btn-primary" title="免复制直发 Antigravity 满血专窗（自动挂5件套防失忆，改完自动回写对比）">⚡ 直发 AI (<span id="dcReadyCnt">0</span>)</button>
         </div>
@@ -1381,9 +1549,10 @@
       const { v } = getActiveVideoAndShots();
       if (!v) return;
       const store = loadDiscussStore();
-      store[getDiscussKey(v)] = [];
+      const segKey = getDiscussKey(v);
+      store[segKey] = [];
       dc.discussPlan = null;
-      saveDiscussStore();
+      saveDiscussStore(segKey);
       render();
       toast("已清空本段讨论记录");
     });
@@ -1398,9 +1567,31 @@
     const inp = chatRoot.querySelector("#dcInput");
     inp?.addEventListener("keydown", (e) => {
       e.stopPropagation();
+      // 中文/日文输入法组字选词中绝不拦截空格或回车
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         smartSubmitInput();
+        return;
+      }
+      const b = bridge();
+      if (!b || b.state?.activePage !== "edit") return;
+      const isEmpty = !(inp.value || "").trim();
+      // 空框直接按 空格，或随时按 Option+空格 / Shift+空格 → 播放/暂停左屏（光标留在聊天框）
+      if (e.code === "Space" && (isEmpty || e.altKey || e.shiftKey)) {
+        e.preventDefault();
+        b.togglePlay?.();
+        return;
+      }
+      // 空框按 ← / → → 快速切上一镜 / 下一镜
+      if (isEmpty && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.code === "ArrowLeft") {
+          e.preventDefault();
+          b.jumpToShotIndex?.(Math.max(0, (b.state.reelShotIdx || 0) - 1));
+        } else if (e.code === "ArrowRight") {
+          e.preventDefault();
+          b.jumpToShotIndex?.((b.state.reelShotIdx || 0) + 1);
+        }
       }
     });
 
@@ -1424,6 +1615,21 @@
     };
     chatRoot.querySelector("#dcSendAiNowBtn")?.addEventListener("click", () => triggerExport(true));
     chatRoot.querySelector("#dcCopyOnlyBtn")?.addEventListener("click", () => triggerExport(false));
+    chatRoot.querySelector("#dcBatchApproveBtn")?.addEventListener("click", async () => {
+      const b = bridge();
+      if (!b?.batchApproveAnnotations) return;
+      const btn = document.getElementById("dcBatchApproveBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 落盘中…";
+      }
+      try {
+        await b.batchApproveAnnotations();
+      } finally {
+        if (btn) btn.disabled = false;
+        render();
+      }
+    });
 
     chatRoot.querySelector("#dcLegacyToggleBtn")?.addEventListener("click", () => {
       dc.legacyOpen = !dc.legacyOpen;
@@ -1579,6 +1785,9 @@
     mountUiShell();
     const b = bridge();
     if (!b || !b.state?.draft) return;
+    if (b.state.currentDramaId) {
+      syncDiscussFromServer(b.state.currentDramaId);
+    }
     const { v, shots } = getActiveVideoAndShots();
     syncFollowPlayhead(false);
 
@@ -1704,9 +1913,19 @@
     const allCntEl = document.getElementById("dcAllCnt");
     const readyCntEl = document.getElementById("dcReadyCnt");
     const sendBtnEl = document.getElementById("dcSendAiNowBtn");
+    const batchApproveBtnEl = document.getElementById("dcBatchApproveBtn");
+    const pendingApproveCntEl = document.getElementById("dcPendingApproveCnt");
+    const pendingApproveAnns = allAnns.filter((a) => a.aiResponse && a.aiResponse.status === "proposed");
     if (segCntEl) segCntEl.textContent = String(segAnns.length);
     if (allCntEl) allCntEl.textContent = String(allAnns.length);
     if (readyCntEl) readyCntEl.textContent = String(readyAnns.length);
+    if (batchApproveBtnEl) {
+      batchApproveBtnEl.classList.toggle("hidden", pendingApproveAnns.length === 0);
+      if (pendingApproveCntEl) pendingApproveCntEl.textContent = String(pendingApproveAnns.length);
+      else if (pendingApproveAnns.length > 0 && !batchApproveBtnEl.disabled) {
+        batchApproveBtnEl.innerHTML = `✅ 一键落盘 (<span id="dcPendingApproveCnt">${pendingApproveAnns.length}</span>)`;
+      }
+    }
     if (sendBtnEl) {
       sendBtnEl.classList.toggle("is-zero", readyAnns.length === 0);
       sendBtnEl.title = readyAnns.length
@@ -1798,15 +2017,17 @@
             const metaTxt = m.ttftMs != null
               ? `${m.model || "glm-5.3"} · ${(m.ttftMs / 1000).toFixed(2)}s`
               : m.model || "glm-5.3";
+            const createdMs = Date.parse(m.createdAt || "") || 0;
+            const isLiveStreaming = Boolean(m.streaming) && (!createdMs || Date.now() - createdMs < 90000);
             return `<div class="dc-discuss-bubble is-assistant">
               <div class="dc-discuss-hd">
                 <span class="dc-discuss-tag">🤖 讨论助手</span>
                 <div style="display:flex;align-items:center;gap:6px;">
                   <span data-discuss-meta="${esc(m.id)}">${esc(metaTxt)}</span>
-                  ${!m.streaming ? `<button class="btn btn-xs btn-ghost" style="padding:0 5px;font-size:10px;" data-copy-discuss="${esc(m.id)}" title="一键复制这条建议">📋</button>` : ""}
+                  ${!isLiveStreaming ? `<button class="btn btn-xs btn-ghost" style="padding:0 5px;font-size:10px;" data-copy-discuss="${esc(m.id)}" title="一键复制这条建议">📋</button>` : ""}
                 </div>
               </div>
-              <div class="dc-discuss-body${m.streaming ? " is-streaming" : ""}" data-discuss-body="${esc(m.id)}">${esc(m.content || (m.streaming ? "思考中…" : ""))}</div>
+              <div class="dc-discuss-body${isLiveStreaming ? " is-streaming" : ""}" data-discuss-body="${esc(m.id)}">${esc(m.content || (isLiveStreaming ? "思考中…" : ""))}</div>
             </div>`;
           })
           .join("");
@@ -1834,9 +2055,15 @@
                   </div>`
                 )
                 .join("")}
-              <div class="dc-plan-actions">
-                <button class="btn btn-xs btn-ghost" id="dcStagePlanOnlyBtn" title="仅写入待改流，暂不立刻触发 CLI">📋 仅入待改流</button>
-                <button class="btn btn-xs btn-success" id="dcDispatchPlanBtn" title="按硬坐标精准派发给现有 CLI 执行修改">⚡ 发送到对应位置执行</button>
+              <div class="dc-plan-actions" style="flex-wrap:wrap;gap:6px;align-items:center;">
+                <label class="dc-auto-approve-lbl" title="勾选后，⚡秒改（glm-5.4）生成完会自动先打版本快照并直接写入正式分镜，免二次点拍板（仍保留单条撤销与版本回滚）">
+                  <input type="checkbox" id="dcAutoApproveFastChk" ${dc.autoApproveFast ? "checked" : ""} />
+                  <span>⚡ 秒改完自动落盘</span>
+                </label>
+                <div style="display:flex;gap:6px;margin-left:auto;">
+                  <button class="btn btn-xs btn-ghost" id="dcStagePlanOnlyBtn" title="仅写入待改流，暂不立刻触发 CLI">📋 仅入待改流</button>
+                  <button class="btn btn-xs btn-success" id="dcDispatchPlanBtn" title="按硬坐标精准派发执行修改">⚡ 发送到对应位置执行</button>
+                </div>
               </div>
             </div>`
           : "";
@@ -1858,6 +2085,12 @@
         });
 
         if (plan) {
+          stream.querySelector("#dcAutoApproveFastChk")?.addEventListener("change", (e) => {
+            dc.autoApproveFast = Boolean(e.target.checked);
+            try {
+              localStorage.setItem("myw_dc_auto_approve_fast_v1", dc.autoApproveFast ? "1" : "0");
+            } catch {}
+          });
           stream.querySelector("#dcClosePlanBtn")?.addEventListener("click", () => {
             dc.discussPlan = null;
             render();
@@ -2009,11 +2242,26 @@
                 : `<div class="dc-ai-reply-txt" style="color:var(--text-muted);font-size:11px;">○ 特效设计：本方案未新增/改动特效</div>`
               : "";
 
-            const settledCls = ai?.status === "approved" ? " dc-settled" : "";
-            return `<div class="dc-msg${settledCls}" data-ann-id="${esc(a.id)}">
+            const settledCls = ai?.status === "approved" || ai?.status === "reverted" ? " dc-settled" : "";
+            const isAuditFix = a.auditKind === "fix" || (Array.isArray(a.tags) && a.tags.some((t) => String(t).includes("总检必改")));
+            const isAuditUpgrade = a.auditKind === "upgrade" || (Array.isArray(a.tags) && a.tags.some((t) => String(t).includes("总检升级")));
+            const auditBadgeHtml = isAuditFix
+              ? `<span class="dc-safe-badge" style="background:rgba(239,68,68,0.22);color:#fca5a5;border:1px solid rgba(248,113,113,0.45);">🔴 总检必改</span>`
+              : isAuditUpgrade
+              ? `<span class="dc-safe-badge" style="background:rgba(168,85,247,0.22);color:#e9d5ff;border:1px solid rgba(192,132,252,0.45);">✨ 可选升级</span>`
+              : "";
+            const auditBorderStyle = isAuditFix
+              ? ' style="border-left:3px solid #ef4444;"'
+              : isAuditUpgrade
+              ? ' style="border-left:3px solid #a855f7;"'
+              : "";
+            return `<div class="dc-msg${settledCls}" data-ann-id="${esc(a.id)}"${auditBorderStyle}>
               <div class="dc-msg-hd">
                 <span class="dc-msg-target" data-jump-ann="${esc(a.id)}" title="点击跳回对应段落/镜头">${esc(tLabel)}</span>
-                <span class="status-pill ${esc(st.cls)}">${st.spinning ? `<span class="spinner-dot"></span>` : ""}${esc(st.label)}</span>
+                <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                  ${auditBadgeHtml}
+                  <span class="status-pill ${esc(st.cls)}">${st.spinning ? `<span class="spinner-dot"></span>` : ""}${esc(st.label)}</span>
+                </div>
               </div>
               <div class="dc-msg-text" contenteditable="${isEditable ? "true" : "false"}" data-edit-ann="${esc(a.id)}" title="${isEditable ? "点击文字可直接修改错别字" : ""}">${esc(a.note || "（见附图）")}</div>
               ${a.frameUrl ? `<img class="ann-thumb" src="${esc(withWs(a.frameUrl))}" alt="涂鸦帧" style="max-height:110px;object-fit:cover;border-radius:5px;" />` : ""}
@@ -2066,14 +2314,25 @@
                 ${
                   ref?.lockAsset
                     ? `<span class="dc-safe-badge">🛡️ 防穿帮${ref.lockTrans ? " + 查前后镜" : ""}</span>`
-                    : `<span style="color:var(--text-muted);">${ai ? (ai.status === "approved" ? (ai.dismissedAsMerged ? "✓ 已合并关闭（不再重复发AI）" : "✅ 已拍板落盘（不再重复发AI）") : "点击右侧对比并拍板落盘") : ref ? "新建/封面模式" : "可拖参考图到此气泡追加"}</span>`
+                    : `<span style="color:${ai?.status === "approved" && ai?.autoApplied ? "#38bdf8" : "var(--text-muted)"};">${ai ? (ai.status === "approved" ? (ai.dismissedAsMerged ? "✓ 已合并关闭（不再重复发AI）" : ai.autoApplied ? "⚡ AI已自动落盘（没问题不用管，不满意点右侧回滚）" : "✅ 已拍板落盘（不再重复发AI）") : ai.status === "reverted" ? "不变 · 已保留改前原版（不再算待验）" : "点击右侧对比并拍板落盘") : ref ? "新建/封面模式" : "可拖参考图到此气泡追加"}</span>`
                 }
                 <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
                   ${!ai && a.wantTwoVariants ? `<span class="dc-safe-badge" style="background:rgba(139,92,246,0.22);color:#ddd6fe;">🔀 2版PK</span>` : ""}
                   ${
-                    ai && ai.status !== "approved" && !variants
+                    ai && ai.status !== "approved" && ai.status !== "reverted" && !variants
                       ? `<button class="btn btn-xs btn-success" data-dc-approve="${esc(a.id)}">✅ 拍板落盘</button>
+                         <button class="btn btn-xs btn-ghost" data-dc-keep-orig="${esc(a.id)}" title="不采纳 AI 改法，保持原版不变（不再算待验）">不变</button>
                          <button class="btn btn-xs btn-ghost" data-dc-dismiss="${esc(a.id)}" title="若本条改法已被同段另一条拍板方案涵盖，点此直接归并关闭（不覆写磁盘）">✓ 已合并</button>`
+                      : ""
+                  }
+                  ${
+                    ai && ai.status === "reverted" && !variants
+                      ? `<button class="btn btn-xs btn-ghost" data-dc-approve="${esc(a.id)}" title="重新应用该 AI 方案并拍板落盘">↻ 重新拍板</button>`
+                      : ""
+                  }
+                  ${
+                    ai && ai.status === "approved"
+                      ? `<button class="btn btn-xs btn-warn-ghost" data-dc-undo-approve="${esc(a.id)}" title="${ai.dismissedAsMerged ? "撤销已合并状态" : "回滚恢复改前原版并同步磁盘"}">${ai.dismissedAsMerged ? "↩ 撤销合并" : ai.autoApplied ? "↩ 回滚原版" : "↩ 改回不变"}</button>`
                       : ""
                   }
                   ${
@@ -2149,6 +2408,14 @@
           btn.addEventListener("click", () => b.dismissAnnotationProposal?.(btn.dataset.dcDismiss));
         });
 
+        stream.querySelectorAll("[data-dc-undo-approve]").forEach((btn) => {
+          btn.addEventListener("click", () => b.undoApprovedAnnotation?.(btn.dataset.dcUndoApprove));
+        });
+
+        stream.querySelectorAll("[data-dc-keep-orig]").forEach((btn) => {
+          btn.addEventListener("click", () => b.keepAnnotationUnchanged?.(btn.dataset.dcKeepOrig));
+        });
+
         // 悬停某条聊天/AI回填气泡时，下方 V1 时间线对应被改到的镜头立刻亮蓝框聚焦对上号！
         stream.querySelectorAll(".dc-msg[data-ann-id]").forEach((card) => {
           const highlightTouchedShots = (on) => {
@@ -2215,6 +2482,16 @@
   window.DirectorChat = {
     render,
     attachReference,
+    onRemoteDiscussUpdated(info) {
+      if (info?.clientId && info.clientId === DISCUSS_CLIENT_ID) return;
+      const curDramaId = bridge()?.state?.currentDramaId || "";
+      if (!curDramaId) return;
+      if (info?.dramaId && info.dramaId !== curDramaId) return;
+      syncDiscussFromServer(curDramaId, { forcePull: true });
+    },
+    syncDiscuss(dramaId, opts) {
+      return syncDiscussFromServer(dramaId, opts);
+    },
     async flushPendingDraft() {
       const inp = document.getElementById("dcInput");
       if ((inp?.value || "").trim() || dc.pendingRef) {
@@ -2252,6 +2529,13 @@
       }
     },
   };
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !dc.discussStreaming) {
+      const curDramaId = bridge()?.state?.currentDramaId || "";
+      if (curDramaId) syncDiscussFromServer(curDramaId, { forcePull: true });
+    }
+  });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => setTimeout(render, 60));
