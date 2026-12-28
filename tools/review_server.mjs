@@ -1114,15 +1114,17 @@ function rebindAndStampDraft(dramaId, draft, drama) {
   for (const [docName, liveDoc] of liveByDocName.entries()) {
     const byOld = orphansByDocName.get(docName);
     if (!byOld || byOld.size === 0) continue;
-    // Skip if current live docId already has visual assets or annotations
-    let liveHasData = false;
+    // Skip if current live docId already has visual assets; do NOT skip solely because post-audit created annotations on the new docId
+    let liveHasVisualAssets = false;
     for (const { vid } of liveDoc.segs.values()) {
       if (segHasVisualAssets(draft.segmentState[vid])) {
-        liveHasData = true;
+        liveHasVisualAssets = true;
         break;
       }
     }
-    if (!liveHasData) {
+    const orphanHasVisualAssets = [...byOld.values()].some((g) => g.segs.some((x) => segHasVisualAssets(x.st)));
+    let liveHasData = liveHasVisualAssets;
+    if (!liveHasData && !orphanHasVisualAssets) {
       liveHasData = draft.annotations.some((a) => String(a?.videoId || "").startsWith(`${liveDoc.docId}:`));
     }
     if (liveHasData) continue;
@@ -1162,8 +1164,28 @@ function rebindAndStampDraft(dramaId, draft, drama) {
     if (oldToNewVid.size > 0) {
       for (const [oldVid, newVid] of oldToNewVid.entries()) {
         if (!draft.segmentState[newVid] || !segHasVisualAssets(draft.segmentState[newVid])) {
+          const oldSt = draft.segmentState[oldVid] || {};
+          const curSt = draft.segmentState[newVid] || {};
           draft.segmentState[newVid] = {
-            ...(draft.segmentState[oldVid] || {}),
+            ...oldSt,
+            ...curSt,
+            storyboardImages:
+              Array.isArray(curSt.storyboardImages) && curSt.storyboardImages.length
+                ? curSt.storyboardImages
+                : oldSt.storyboardImages || [],
+            uploadedVideos:
+              Array.isArray(curSt.uploadedVideos) && curSt.uploadedVideos.length
+                ? curSt.uploadedVideos
+                : oldSt.uploadedVideos || [],
+            ...(oldSt.shotImages && (!curSt.shotImages || !Object.keys(curSt.shotImages).length)
+              ? { shotImages: oldSt.shotImages }
+              : {}),
+            ...(oldSt.shotImageHashes && (!curSt.shotImageHashes || !Object.keys(curSt.shotImageHashes).length)
+              ? { shotImageHashes: oldSt.shotImageHashes }
+              : {}),
+            ...(curSt.preferStaticBoard === undefined && oldSt.preferStaticBoard !== undefined
+              ? { preferStaticBoard: oldSt.preferStaticBoard }
+              : {}),
             _reboundFrom: oldVid,
             _reboundAt: nowIso,
           };
