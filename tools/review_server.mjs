@@ -1259,8 +1259,18 @@ function saveDraft(dramaId, draftObj, opts = {}) {
       } else {
         const ci = clientAnnById.get(da.id);
         const ca = draftObj.annotations[ci];
-        // Prevent stale browser auto-save from rolling back server autoApplied cards to proposed
-        if (da.aiResponse?.autoApplied && ca?.aiResponse?.status === "proposed") {
+        // Prevent stale browser auto-save from rolling back server AI responses, approvals, or autoApplied cards
+        const diskHasAi = Boolean(da.aiResponse);
+        const clientHasAi = Boolean(ca?.aiResponse);
+        const diskRespAt = Date.parse(da.aiResponse?.respondedAt || da.aiResponse?.updatedAt || "") || 0;
+        const clientRespAt = Date.parse(ca?.aiResponse?.respondedAt || ca?.aiResponse?.updatedAt || "") || 0;
+        const shouldKeepDisk =
+          (diskHasAi && !clientHasAi) ||
+          (diskHasAi && da.aiStatus === "done" && ca?.aiStatus === "processing") ||
+          (diskHasAi && clientHasAi && diskRespAt > clientRespAt) ||
+          (da.aiResponse?.autoApplied && ca?.aiResponse?.status === "proposed") ||
+          (da.aiResponse?.status === "approved" && ca?.aiResponse?.status === "proposed");
+        if (shouldKeepDisk) {
           draftObj.annotations[ci] = da;
         }
       }
@@ -5987,6 +5997,7 @@ const server = http.createServer((req, res) => {
       const dramaId = pathname.slice("/api/ai-status/".length);
       const body = await readJsonBody(req);
       const saved = saveAiStatus(dramaId, body);
+      emitWorkspaceEvent(getWs(), "ai-status-updated", { dramaId, status: saved });
       sendJson(res, 200, { ok: true, status: saved });
       return;
     }
@@ -6351,13 +6362,19 @@ const server = http.createServer((req, res) => {
           episodeAuditSummary = reconcileEpisodeAuditSummary(dramaId, freshDrama, draft, { readonly: true });
         }
       } catch {}
-      saveDraft(dramaId, draft);
+      const savedDraft = saveDraft(dramaId, draft);
       const status = saveAiStatus(dramaId, {
         state: body.statusState || "done",
         stage: body.stage || "AI 处理完成，可点开右按钮可视化对比",
         message: body.message || "已回写理解与改稿方案",
       });
-      sendJson(res, 200, { ok: true, draft, status, episodeAuditSummary });
+      emitWorkspaceEvent(getWs(), "ai-response-ready", {
+        dramaId,
+        draftRev: savedDraft.draftRev,
+        targetAnnIds: Object.keys(responses || {}),
+        status,
+      });
+      sendJson(res, 200, { ok: true, draft: savedDraft, status, episodeAuditSummary });
       return;
     }
 

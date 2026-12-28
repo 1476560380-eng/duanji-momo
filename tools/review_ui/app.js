@@ -1457,6 +1457,8 @@ function scheduleSave() {
       const res = await reviewApi.saveDraft(state.currentDramaId, state.draft);
       if (res?.merged && res?.draft) {
         state.draft = res.draft;
+        renderAll();
+        if (!$("compareAnnModal").classList.contains("hidden")) renderCompareModal();
       } else if (res?.draftRev != null) {
         state.draft.draftRev = res.draftRev;
       }
@@ -1704,6 +1706,27 @@ function initWorkspaceLiveEvents() {
     let info = {};
     try { info = JSON.parse(ev.data || "{}"); } catch {}
     window.DirectorChat?.onRemoteDiscussUpdated?.(info);
+  });
+  es.addEventListener("ai-status-updated", (ev) => {
+    let info = {};
+    try { info = JSON.parse(ev.data || "{}"); } catch {}
+    if (!info?.dramaId || info.dramaId !== state.currentDramaId || !info.status) return;
+    state.aiStatus = info.status;
+    renderAiLivePill();
+    const s = info.status.state;
+    if (s === "queued" || s === "processing" || s === "running") {
+      startAiPolling();
+    }
+  });
+  es.addEventListener("ai-response-ready", (ev) => {
+    let info = {};
+    try { info = JSON.parse(ev.data || "{}"); } catch {}
+    if (!info?.dramaId || info.dramaId !== state.currentDramaId) return;
+    if (state.saveTimer) {
+      clearTimeout(state.saveTimer);
+      state.saveTimer = null;
+    }
+    checkAiStatusOnce({ forceReload: true, pushedStatus: info.status || null, pushedDraftRev: info.draftRev || null });
   });
 }
 
@@ -6440,23 +6463,35 @@ function queueSegmentRhythmReview() {
 // ==========================================================================
 // AI Live Status Polling (Spinning Progress -> Auto Light-up Right Button!)
 // ==========================================================================
-async function checkAiStatusOnce() {
+async function checkAiStatusOnce(opts = {}) {
   if (!state.currentDramaId) return;
   try {
-    const res = await reviewApi.getAiStatus(state.currentDramaId);
-    if (!res.ok) return;
+    let nextStatus = opts?.pushedStatus || null;
+    if (!nextStatus) {
+      const res = await reviewApi.getAiStatus(state.currentDramaId);
+      if (!res.ok) return;
+      nextStatus = res.status || { state: "idle" };
+    }
     const prev = state.aiStatus?.state;
     const prevUpdated = state.aiStatus?.updatedAt || "";
-    state.aiStatus = res.status || { state: "idle" };
+    state.aiStatus = nextStatus;
     renderAiLivePill();
     const isBusy = (s) => s === "queued" || s === "processing" || s === "running";
+    const doneKey = `${state.currentDramaId}:${opts?.pushedDraftRev || state.aiStatus.updatedAt || ""}`;
+    const alreadyHandled = doneKey && state._lastHandledAiDoneKey === doneKey;
     if (isBusy(state.aiStatus.state)) {
       startAiPolling();
     } else if (
+      !alreadyHandled &&
       state.aiStatus.state === "done" &&
-      (isBusy(prev) || (state.aiStatus.updatedAt && state.aiStatus.updatedAt !== prevUpdated))
+      (opts?.forceReload || isBusy(prev) || (state.aiStatus.updatedAt && state.aiStatus.updatedAt !== prevUpdated))
     ) {
+      state._lastHandledAiDoneKey = doneKey;
       stopAiPolling();
+      if (state.saveTimer) {
+        clearTimeout(state.saveTimer);
+        state.saveTimer = null;
+      }
       // Auto reload draft to pick up newly pushed aiResponse & multiShotChanges!
       const fresh = await reviewApi.loadDrama(state.currentDramaId);
       if (fresh.drama) state.drama = fresh.drama;
