@@ -39,6 +39,14 @@
         return true;
       }
     })(),
+    editEngine: (() => {
+      try {
+        const v = localStorage.getItem("myw_dc_edit_engine_v1");
+        return v === "zhipu" || v === "cli" || v === "auto" ? v : "auto";
+      } catch {
+        return "auto";
+      }
+    })(),
   };
 
   const DISCUSS_STORAGE_KEY = "myw_director_discuss_v1";
@@ -473,19 +481,36 @@
       });
       const data = await resp.json();
       if (!data?.ok) throw new Error(data?.error || "整理失败");
-      const items = (Array.isArray(data.items) ? data.items : []).map((it, idx) => ({
-        id: `pi_${Date.now()}_${idx}`,
-        checked: true,
-        scopeMode: it.scopeMode || (Array.isArray(it.shotNos) && it.shotNos.length ? "shots" : "segment"),
-        segNum: Number(it.segNum || v.segNum || 1),
-        shotNos: Array.isArray(it.shotNos) ? it.shotNos.map(Number).filter(Boolean) : [],
-        coordLabel: it.coordLabel || `${v.title || `第${v.segNum || 1}段`}`,
-        shotIntent: it.shotIntent || "edit_split",
-        episodeAction: it.episodeAction || null,
-        lane: it.lane === "fast" ? "fast" : "cli",
-        laneReason: String(it.laneReason || "").trim(),
-        instruction: String(it.instruction || "").trim(),
-      })).filter((it) => it.instruction);
+      const items = (Array.isArray(data.items) ? data.items : []).map((it, idx) => {
+        const parsedShotNos = Array.isArray(it.shotNos) ? it.shotNos.map(Number).filter(Boolean) : [];
+        let lane = it.lane === "fast" ? "fast" : "cli";
+        let laneReason = String(it.laneReason || "").trim();
+        if (dc.editEngine === "cli") {
+          lane = "cli";
+          laneReason = "当前引擎已锁定 🧠 CLI";
+        } else if (dc.editEngine === "zhipu") {
+          if (parsedShotNos.length > 0 && parsedShotNos.length <= 2 && it.scopeMode !== "episode") {
+            lane = "fast";
+            laneReason = "当前引擎已锁定 ⚡ 智谱秒改";
+          } else {
+            lane = "cli";
+            laneReason = "整集/跨段或多镜需走 🧠 CLI";
+          }
+        }
+        return {
+          id: `pi_${Date.now()}_${idx}`,
+          checked: true,
+          scopeMode: it.scopeMode || (parsedShotNos.length ? "shots" : "segment"),
+          segNum: Number(it.segNum || v.segNum || 1),
+          shotNos: parsedShotNos,
+          coordLabel: it.coordLabel || `${v.title || `第${v.segNum || 1}段`}`,
+          shotIntent: it.shotIntent || "edit_split",
+          episodeAction: it.episodeAction || null,
+          lane,
+          laneReason,
+          instruction: String(it.instruction || "").trim(),
+        };
+      }).filter((it) => it.instruction);
 
       if (!items.length) {
         toast("本轮讨论结论为「无需改动」，未生成修改单");
@@ -582,6 +607,7 @@
               dialogue: effShot.dialogue,
             }
           : null,
+        aiEngine: useFastLane ? "zhipu" : "cli",
         aiStatus: useFastLane ? "processing" : "pending",
         aiResponse: null,
         createdAt: new Date().toISOString(),
@@ -1156,7 +1182,214 @@
     }).catch(() => {});
   }
 
-  async function sendChatMessage(overrideText = null, { autoDispatch = false } = {}) {
+  function parseExplicitShotNos(text, shots) {
+    const validSet = new Set((shots || []).map((s) => Number(s.shotNo)).filter(Boolean));
+    const found = [];
+    const re = /镜\s*0*(\d+)/g;
+    let m;
+    while ((m = re.exec(String(text || ""))) !== null) {
+      const n = Number(m[1]);
+      if (validSet.has(n) && !found.includes(n)) found.push(n);
+    }
+    return found;
+  }
+
+  function resolveDirectEditRoute(text, target, shots, b, { forceCli = false } = {}) {
+    if (forceCli || dc.editEngine !== "zhipu") {
+      return { engine: "cli", shotNos: target?.shotNos || [], blockedReason: "" };
+    }
+    const cleanText = String(text || "").trim();
+    if (dc.pendingRef) {
+      return { engine: "cli", shotNos: target?.shotNos || [], blockedReason: "含参考图/影片，需走 CLI" };
+    }
+    if (b?.state?.pendingFrame || b?.state?.drawStrokes?.length) {
+      return { engine: "cli", shotNos: target?.shotNos || [], blockedReason: "含画笔涂鸦，需走 CLI" };
+    }
+    if (dc.wantTwoVariants || /两版|两个版本|2个版本|2版|AB版|A\/B/i.test(cleanText)) {
+      return { engine: "cli", shotNos: target?.shotNos || [], blockedReason: "2版PK需走 CLI" };
+    }
+    if (dc.scopeMode === "episode") {
+      return { engine: "cli", shotNos: [], blockedReason: "整集操作需走 CLI" };
+    }
+    if (dc.scopeMode === "segment") {
+      return { engine: "cli", shotNos: target?.shotNos || [], blockedReason: "整段重构需走 CLI" };
+    }
+    if (dc.scopeMode === "shots" && (target?.shotIntent === "insert_before" || target?.shotIntent === "insert_after")) {
+      return { engine: "cli", shotNos: target?.shotNos || [], blockedReason: "前插/后插新镜需走 CLI" };
+    }
+    if (/(插\s*[一\d]*\s*段|加\s*[一\d]*\s*段|新增\s*[一\d]*\s*段|删\s*[一\d]*\s*段|重排|重构|整集|整段|拆镜|前插|后插|加\s*[一\d]*\s*镜|新增\s*[一\d]*\s*镜|插\s*[一\d]*\s*镜|跨段)/.test(cleanText)) {
+      return { engine: "cli", shotNos: target?.shotNos || [], blockedReason: "涉及插删段/拆镜，需走 CLI" };
+    }
+
+    const validSet = new Set((shots || []).map((s) => Number(s.shotNo)).filter(Boolean));
+    let shotNos = [];
+    if (dc.scopeMode === "shots" || dc.scopeMode === "io") {
+      shotNos = (target?.shotNos || []).map(Number).filter((n) => validSet.has(n));
+    } else if (dc.scopeMode === "auto") {
+      const explicit = parseExplicitShotNos(cleanText, shots);
+      if (explicit.length) {
+        shotNos = explicit;
+      } else {
+        const curPlayShot = shots?.[b?.state?.reelShotIdx || 0] || shots?.[0] || null;
+        if (curPlayShot && validSet.has(Number(curPlayShot.shotNo))) {
+          shotNos = [Number(curPlayShot.shotNo)];
+        }
+      }
+    }
+    if (!shotNos.length) {
+      return { engine: "cli", shotNos: [], blockedReason: "未定位到目标镜头，需走 CLI" };
+    }
+    if (shotNos.length > 2) {
+      return { engine: "cli", shotNos, blockedReason: "超过2镜，需走 CLI" };
+    }
+    if (target?.shotIntent === "delete_shot" && shotNos.length > 1) {
+      return { engine: "cli", shotNos, blockedReason: "多镜删除需走 CLI" };
+    }
+    return { engine: "zhipu", shotNos, blockedReason: "" };
+  }
+
+  async function runDirectZhipuFastEdit(ann, v, shots, targetShotNos, shotIntent, instruction) {
+    const b = bridge();
+    if (!b || !v || !ann) return;
+    const shotStr = targetShotNos.map((n) => `镜${n}`).join("+");
+    toast(`⚡ 正在直连智谱（glm-5.4）秒改 ${shotStr}（预计 3~8 秒）…`);
+    try {
+      const segmentShots = (shots || []).map((s) => ({
+        shotNo: Number(s.shotNo),
+        duration: Number(s.duration || 2.5),
+        camera: s.camera || "",
+        title: s.title || "",
+        action: s.action || "",
+        vfx: s.vfx || "无特效与碰撞",
+        reaction: s.reaction || "",
+        env: s.env || "",
+        sfx: s.sfx || "",
+        dialogue: s.dialogue || "无对白",
+      }));
+      const resp = await fetch(withWs("/api/discuss/fast-edit"), {
+        method: "POST",
+        signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(55000) : undefined,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          docName: b.state.currentDocName || "",
+          segNum: Number(v.segNum || 1),
+          targetShotNos,
+          shotIntent: shotIntent || "edit_split",
+          instruction,
+          segmentShots,
+        }),
+      });
+      const data = await resp.json();
+      if (!data?.ok || !data?.aiResponse) throw new Error(data?.error || "智谱秒改返回异常");
+      ann.aiResponse = data.aiResponse;
+      ann.aiStatus = "done";
+      ann.aiEngine = "zhipu";
+      b.scheduleSave();
+      b.renderTimelineShots?.(v);
+      b.renderSegmentBar?.();
+      b.updateGlobalCounts?.();
+      render();
+      toast(`✅ ⚡智谱秒改完成（${shotStr}），可点「🔀 原/新版对比」或「✅ 拍板落盘」`);
+    } catch (err) {
+      ann.aiStatus = "pending";
+      ann.aiEngine = "cli";
+      b.scheduleSave();
+      b.renderTimelineShots?.(v);
+      b.renderSegmentBar?.();
+      b.updateGlobalCounts?.();
+      render();
+      toast(`⚠️ 智谱秒改失败（已安全退回待改流，可点「⚡ 发给CLI」改走 CLI）：${err?.message || err}`);
+    }
+  }
+
+  function updateEngineBarUi() {
+    const b = bridge();
+    const { shots } = getActiveVideoAndShots();
+    const isDiscuss = dc.viewFilter === "discuss";
+    const inp = document.getElementById("dcInput");
+    const curText = String(inp?.value || "").trim();
+
+    document.querySelectorAll("#directorChatRoot [data-dc-engine]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.dcEngine === dc.editEngine);
+    });
+
+    const hintEl = document.getElementById("dcEngineHint");
+    const dcSendMainBtn = document.getElementById("dcSendBtn");
+    const dcDirectBtn = document.getElementById("dcDirectEditBtn");
+    const target = buildTargetDescriptor();
+    const route = resolveDirectEditRoute(curText, target, shots, b);
+
+    if (hintEl) {
+      hintEl.classList.remove("is-zhipu", "is-cli");
+      if (isDiscuss && !dc.pendingRef) {
+        if (dc.editEngine === "zhipu") {
+          hintEl.textContent = "讨论用智谱 · 改稿/整理单优先走智谱";
+          hintEl.classList.add("is-zhipu");
+        } else if (dc.editEngine === "cli") {
+          hintEl.textContent = "讨论用智谱 · 改稿/整理单全部走 CLI";
+          hintEl.classList.add("is-cli");
+        } else {
+          hintEl.textContent = "讨论用智谱 · 整理单自动分流";
+        }
+      } else if (dc.editEngine === "zhipu") {
+        if (route.engine === "zhipu") {
+          const shotStr = route.shotNos.map((n) => `镜${n}`).join("+");
+          hintEl.textContent = `发送即直连智谱改${shotStr}（3~8s）`;
+          hintEl.classList.add("is-zhipu");
+        } else {
+          hintEl.textContent = `${route.blockedReason || "当前需走 CLI"} → 记入待改流`;
+          hintEl.classList.add("is-cli");
+        }
+      } else if (dc.editEngine === "cli") {
+        hintEl.textContent = "发进待改流 · 点右上「⚡ 发给CLI」执行";
+        hintEl.classList.add("is-cli");
+      } else {
+        hintEl.textContent = "默认攒单走 CLI · 切「⚡ 智谱」可直连秒改";
+      }
+    }
+
+    if (dcSendMainBtn) {
+      dcSendMainBtn.classList.remove("dc-btn-discuss-primary", "dc-btn-zhipu-primary");
+      if (isDiscuss && !dc.pendingRef) {
+        dcSendMainBtn.textContent = dc.discussStreaming ? "回复中…" : "💬 讨论 ↵";
+        dcSendMainBtn.classList.add("dc-btn-discuss-primary");
+        dcSendMainBtn.title = "Enter 发送到轻量讨论区（智谱 glm-5.3 秒回，不改稿不落盘）";
+      } else if (route.engine === "zhipu") {
+        dcSendMainBtn.textContent = "⚡ 智谱秒改 ↵";
+        dcSendMainBtn.classList.add("dc-btn-zhipu-primary");
+        const shotStr = route.shotNos.map((n) => `镜${n}`).join("+");
+        dcSendMainBtn.title = `Enter 立即直连智谱（glm-5.4）秒改 ${shotStr}，出方案后等你确认落盘`;
+      } else {
+        dcSendMainBtn.textContent = "🧠 记入CLI ↵";
+        dcSendMainBtn.title = route.blockedReason
+          ? `${route.blockedReason}，Enter 将记入 CLI 待改流，点右上「⚡ 发给CLI」统一提交`
+          : "Enter 记入 CLI 待改流（Shift+Enter 换行），点右上「⚡ 发给CLI」发送给本地 CLI 精改";
+      }
+    }
+
+    if (dcDirectBtn) {
+      dcDirectBtn.classList.toggle("hidden", !isDiscuss);
+      if (dc.editEngine === "zhipu") {
+        dcDirectBtn.textContent = "⚡智谱改";
+        dcDirectBtn.title = "跳过讨论，按当前「⚡ 智谱」模式直接发起秒改（不支持场景自动转 CLI）";
+      } else if (dc.editEngine === "cli") {
+        dcDirectBtn.textContent = "🧠记CLI";
+        dcDirectBtn.title = "跳过讨论，直接把这句话记入 CLI 待改流";
+      } else {
+        dcDirectBtn.textContent = "⚡改";
+        dcDirectBtn.title = "跳过讨论，直接把这句话记入 CLI 待改流";
+      }
+    }
+    if (inp) {
+      inp.placeholder = isDiscuss
+        ? "💬 直接口述或打字聊怎么改（glm-5.3 秒回 · 秒改用 glm-5.4）…"
+        : dc.editEngine === "zhipu"
+        ? "⚡ 智谱秒改模式：直接说改哪镜（如「镜9台词改为…」），发送即直连智谱…"
+        : "🧠 CLI 改稿模式：直接口述或打字说怎么改（可拖入参考图或参考影片 .mp4/.mov）…";
+    }
+  }
+
+  async function sendChatMessage(overrideText = null, { autoDispatch = false, forceCli = false } = {}) {
     const b = bridge();
     const { v, shots } = getActiveVideoAndShots();
     if (!b || !v) return false;
@@ -1181,40 +1414,53 @@
 
     const target = buildTargetDescriptor();
     const curPlayShot = shots[b.state.reelShotIdx] || null;
+    const route = resolveDirectEditRoute(text, target, shots, b, { forceCli });
+    const useDirectZhipu = !forceCli && route.engine === "zhipu" && !frame && !dc.pendingRef;
+    const effShotNo = useDirectZhipu ? route.shotNos[0] : target.shotNo;
+    const effShotNos = useDirectZhipu ? route.shotNos : target.shotNos;
     const effShot =
-      dc.scopeMode === "auto"
+      useDirectZhipu
+        ? shots.find((s) => Number(s.shotNo) === Number(effShotNo)) || curPlayShot || null
+        : dc.scopeMode === "auto"
         ? null
         : shots.find((s) => Number(s.shotNo) === Number(target.shotNo)) || curPlayShot || null;
     const serializedRef = serializeRefForAnnotation(dc.pendingRef);
+    const segTitle = v?.title || "当前段";
+    const zhipuLabel = useDirectZhipu ? `⚡ 智谱秒改 · ${segTitle} · ${effShotNos.map((n) => `镜${n}`).join("+")}` : "";
 
     const ann = {
       id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       videoId: v.id,
-      track: "导演口述",
+      track: useDirectZhipu ? "⚡秒改快车道" : "导演口述",
+      aiEngine: useDirectZhipu ? "zhipu" : "cli",
       scriptScope: dc.scopeMode === "episode" || dc.scopeMode === "auto" ? "allow_micro_script" : "allow_micro_script",
-      scopeMode: dc.scopeMode,
+      scopeMode: useDirectZhipu ? "shots" : dc.scopeMode,
       passiveContext:
-        dc.scopeMode === "auto"
+        !useDirectZhipu && dc.scopeMode === "auto"
           ? { segNum: v.segNum || null, segTitle: v.title || "", playheadShotNo: curPlayShot?.shotNo || null }
           : null,
       shotIntent: target.shotIntent || "edit_split",
-      episodeAction: target.episodeAction || null,
-      insertAtSegNum: target.insertAtSegNum ?? null,
-      targetSegNum: target.targetSegNum ?? null,
-      targetLabel: dc.scopeMode === "auto" ? "✨ 导演直说（AI 自主定位）" : target.label,
-      shotNo: target.shotNo,
-      shotNos: target.shotNos,
-      ioRange: target.ioRange,
+      episodeAction: useDirectZhipu ? null : target.episodeAction || null,
+      insertAtSegNum: useDirectZhipu ? null : target.insertAtSegNum ?? null,
+      targetSegNum: useDirectZhipu ? Number(v.segNum || 1) : target.targetSegNum ?? null,
+      targetLabel: useDirectZhipu ? zhipuLabel : dc.scopeMode === "auto" ? "✨ 导演直说（AI 自主定位）" : target.label,
+      shotNo: effShotNo,
+      shotNos: effShotNos,
+      ioRange: useDirectZhipu ? null : target.ioRange,
       timeSec: Number((b.state.currentTimeSec || 0).toFixed(2)),
       timeLabel: target.ioRange
         ? `${b.fmtSec(target.ioRange.inSec)}~${b.fmtSec(target.ioRange.outSec)}`
         : b.fmtSec(b.state.currentTimeSec || 0),
       p0: false,
-      wantTwoVariants: Boolean(dc.wantTwoVariants || /两版|两个版本|2个版本|2版|AB版|A\/B/i.test(text)),
+      wantTwoVariants: useDirectZhipu ? false : Boolean(dc.wantTwoVariants || /两版|两个版本|2个版本|2版|AB版|A\/B/i.test(text)),
       wantPreviewImage: Boolean(serializedRef?.action === "preview"),
       saveToTaste: false,
       mode: b.state.stageMode || "reel",
-      tags: serializedRef ? [...(serializedRef.borrows || []), ...(serializedRef.subjects || [])] : [],
+      tags: useDirectZhipu
+        ? ["⚡秒改快车道"]
+        : serializedRef
+        ? [...(serializedRef.borrows || []), ...(serializedRef.subjects || [])]
+        : [],
       note: text || (serializedRef ? `请按「${serializedRef.title}」的参考效果调整` : "见画笔涂鸦标注"),
       attachedRef: serializedRef,
       targetDialogue: effShot?.dialogue || null,
@@ -1234,7 +1480,7 @@
             dialogue: effShot.dialogue,
           }
         : null,
-      aiStatus: "pending",
+      aiStatus: useDirectZhipu ? "processing" : "pending",
       aiResponse: null,
       createdAt: new Date().toISOString(),
     };
@@ -1245,6 +1491,7 @@
     dc.pendingRef = null;
     dc.wantTwoVariants = false;
     // 防呆自动复位：发完即自动回到最安全的默认意图，防止下次口述误删/误插！
+    const savedShotIntent = target.shotIntent || "edit_split";
     dc.shotIntent = "edit_split";
     if (dc.scopeMode === "episode" && dc.episodeAction !== "review_all") {
       dc.episodeAction = "review_all";
@@ -1260,7 +1507,17 @@
     b.renderSegmentBar?.();
     b.updateGlobalCounts?.();
     render();
-    toast(`✅ 已记录到「${target.label}」`);
+
+    if (useDirectZhipu) {
+      await runDirectZhipuFastEdit(ann, v, shots, effShotNos, savedShotIntent, ann.note);
+      return true;
+    }
+
+    if (!forceCli && dc.editEngine === "zhipu" && route.blockedReason) {
+      toast(`ℹ️ ${route.blockedReason}，已安全记入 CLI 待改流（点右上「⚡ 发给CLI」提交）`);
+    } else {
+      toast(`✅ 已记入 CLI 待改流「${target.label}」（点右上「⚡ 发给CLI」发送）`);
+    }
 
     if (autoDispatch && b.submitToAiAndExport) {
       await b.submitToAiAndExport();
@@ -1409,7 +1666,7 @@
         <div style="display:flex;gap:4px;align-items:center;">
           <button id="dcBatchApproveBtn" class="btn btn-xs btn-batch-approve hidden" title="自动先存版本快照，再一次性把本集全部 ✨待验 方案拍板落盘（随时可单条撤销或版本回滚）">✅ 一键落盘 (<span id="dcPendingApproveCnt">0</span>)</button>
           <button id="dcCopyOnlyBtn" class="btn btn-xs btn-ghost" style="padding:2px 6px;" title="仅打包并复制指令（手动粘贴到你指定的窗口）">📋</button>
-          <button id="dcSendAiNowBtn" class="btn btn-xs btn-primary" title="免复制直发 Antigravity 满血专窗（自动挂5件套防失忆，改完自动回写对比）">⚡ 直发 AI (<span id="dcReadyCnt">0</span>)</button>
+          <button id="dcSendAiNowBtn" class="btn btn-xs btn-primary" title="把待改流里的待提交卡片打包直发本地 CLI（Antigravity 满血专窗，读全书/资产锁，改完自动回写对比）">⚡ 发给CLI (<span id="dcReadyCnt">0</span>)</button>
         </div>
       </div>
 
@@ -1429,6 +1686,15 @@
       <div class="dc-composer">
         <div id="dcRefCompact" class="dc-ref-compact hidden"></div>
         <input id="dcFileInput" type="file" accept="image/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v" hidden />
+        <div id="dcEngineBar" class="dc-engine-bar">
+          <span class="dc-engine-lbl">改稿引擎</span>
+          <div class="dc-engine-seg" role="group" aria-label="改稿执行引擎">
+            <button type="button" class="dc-engine-btn" data-dc-engine="auto" title="自动模式：讨论整理单自动分流快/慢车道；改稿流默认攒单走 CLI，不意外触发直连">✨ 自动</button>
+            <button type="button" class="dc-engine-btn" data-dc-engine="zhipu" title="锁定智谱（glm-5.4）：改稿流单镜/双镜发送即直连智谱秒改（3~8s）；讨论整理单优先走智谱">⚡ 智谱</button>
+            <button type="button" class="dc-engine-btn" data-dc-engine="cli" title="锁定本地 CLI（Antigravity 满血专窗）：全部改稿走待改流与 CLI 深度精改，绝不走智谱改稿">🧠 CLI</button>
+          </div>
+          <span id="dcEngineHint" class="dc-engine-hint"></span>
+        </div>
         <div class="dc-input-row">
           <textarea id="dcInput" class="dc-textarea" rows="2" placeholder="💬 直接口述或打字聊怎么改（glm-5.3 秒回 · 秒改用 glm-5.4）…"></textarea>
           <div class="dc-input-btns">
@@ -1564,15 +1830,29 @@
       render();
       toast("已清空本段讨论记录");
     });
+    chatRoot.querySelectorAll("[data-dc-engine]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.dcEngine;
+        if (next !== "auto" && next !== "zhipu" && next !== "cli") return;
+        dc.editEngine = next;
+        try {
+          localStorage.setItem("myw_dc_edit_engine_v1", next);
+        } catch {}
+        updateEngineBarUi();
+      });
+    });
+
     chatRoot.querySelector("#dcMicBtn")?.addEventListener("click", toggleVoiceDictation);
     chatRoot.querySelector("#dcAutoSendChk")?.addEventListener("change", (e) => {
       dc.autoSendVoice = Boolean(e.target.checked);
     });
     chatRoot.querySelector("#dcWantTwoChk")?.addEventListener("change", (e) => {
       dc.wantTwoVariants = Boolean(e.target.checked);
+      updateEngineBarUi();
     });
 
     const inp = chatRoot.querySelector("#dcInput");
+    inp?.addEventListener("input", () => updateEngineBarUi());
     inp?.addEventListener("keydown", (e) => {
       e.stopPropagation();
       // 中文/日文输入法组字选词中绝不拦截空格或回车
@@ -1609,14 +1889,14 @@
       if (!b) return;
       const draftInput = (inp?.value || "").trim();
       if (draftInput || dc.pendingRef) {
-        await sendChatMessage(draftInput);
+        await sendChatMessage(draftInput, { forceCli: true });
       }
       const legacyVision = (document.getElementById("directorVisionInput")?.value || "").trim();
       const v = b.getCurrentVideo?.();
       if (legacyVision && v) {
         const alreadyIn = (b.state.draft?.annotations || []).some((a) => a.videoId === v.id && (a.note || "").includes(legacyVision.slice(0, 12)));
         if (!alreadyIn) {
-          await sendChatMessage(legacyVision);
+          await sendChatMessage(legacyVision, { forceCli: true });
         }
       }
       await b.submitToAiAndExport?.({ autoDispatch });
@@ -1942,32 +2222,19 @@
     }
 
     const isDiscuss = dc.viewFilter === "discuss";
-    const dcSendMainBtn = document.getElementById("dcSendBtn");
-    const dcDirectBtn = document.getElementById("dcDirectEditBtn");
     const dcInputEl = document.getElementById("dcInput");
     const discussBar = document.getElementById("dcDiscussActionBar");
     const discussBarInfo = document.getElementById("dcDiscussBarInfo");
     const sumBtn = document.getElementById("dcSummarizeBtn");
     const activeDiscussMsgs = v ? getActiveDiscussMessages(v) : [];
 
-    if (dcSendMainBtn) {
-      if (isDiscuss && !dc.pendingRef) {
-        dcSendMainBtn.textContent = dc.discussStreaming ? "回复中…" : "💬 讨论 ↵";
-        dcSendMainBtn.classList.add("dc-btn-discuss-primary");
-        dcSendMainBtn.title = "Enter 发送到轻量讨论区（glm-5.3 秒回，不改稿不落盘）";
-      } else {
-        dcSendMainBtn.textContent = "发送 ↵";
-        dcSendMainBtn.classList.remove("dc-btn-discuss-primary");
-        dcSendMainBtn.title = "Enter 发送到待改流（Shift+Enter 换行）";
-      }
-    }
-    if (dcDirectBtn) {
-      dcDirectBtn.classList.toggle("hidden", !isDiscuss);
-    }
+    updateEngineBarUi();
     if (dcInputEl) {
       dcInputEl.placeholder = isDiscuss
         ? "💬 直接口述或打字聊怎么改（glm-5.3 秒回 · 秒改用 glm-5.4）…"
-        : "直接口述或打字说怎么改（可拖入参考图或参考影片 .mp4/.mov）…";
+        : dc.editEngine === "zhipu"
+        ? "⚡ 智谱秒改模式：直接说改哪镜（如「镜9台词改为…」），发送即直连智谱…"
+        : "🧠 CLI 改稿模式：直接口述或打字说怎么改（可拖入参考图或参考影片 .mp4/.mov）…";
     }
     if (discussBar) {
       discussBar.classList.toggle("hidden", !isDiscuss);
@@ -2297,7 +2564,7 @@
                 ai
                   ? `<div class="dc-ai-reply">
                       <div class="dc-ai-reply-hd">
-                        <span>🤖 AI 回填方案${multiNos.length ? `（${esc(multiNos.join(" / "))}）` : ""}</span>
+                        <span>${st.engine === "zhipu" ? "⚡ 智谱方案" : "🧠 CLI 方案"}${multiNos.length ? `（${esc(multiNos.join(" / "))}）` : ""}</span>
                         ${ccTag ? `<span class="dc-safe-badge">${esc(ccTag)}</span>` : ""}
                         ${qaWarns.length ? `<span class="dc-safe-badge" style="background:rgba(245,158,11,0.22);color:#fcd34d;" title="${esc(qaWarns.join("；"))}">⚠️ 质检${qaWarns.length}项</span>` : ""}
                       </div>
@@ -2500,10 +2767,22 @@
     syncDiscuss(dramaId, opts) {
       return syncDiscussFromServer(dramaId, opts);
     },
+    getEditEngine() {
+      return dc.editEngine;
+    },
+    setEditEngine(mode) {
+      if (mode !== "auto" && mode !== "zhipu" && mode !== "cli") return dc.editEngine;
+      dc.editEngine = mode;
+      try {
+        localStorage.setItem("myw_dc_edit_engine_v1", mode);
+      } catch {}
+      updateEngineBarUi();
+      return dc.editEngine;
+    },
     async flushPendingDraft() {
       const inp = document.getElementById("dcInput");
       if ((inp?.value || "").trim() || dc.pendingRef) {
-        await sendChatMessage();
+        await sendChatMessage(null, { forceCli: true });
       }
     },
     onShotChanged(shotNo) {

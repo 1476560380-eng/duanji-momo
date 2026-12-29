@@ -37,7 +37,7 @@ cat > "$PLIST" <<EOF
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <string>${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
         <key>HOME</key>
         <string>${HOME}</string>
         <key>REVIEW_PORT</key>
@@ -59,7 +59,10 @@ EOF
 
 plutil -lint "$PLIST"
 launchctl bootout "gui/${UID_NUM}/${LABEL}" 2>/dev/null || true
-lsof -tiTCP:3890 -sTCP:LISTEN | xargs -r kill 2>/dev/null || true
+PIDS="$(lsof -tiTCP:3890 -sTCP:LISTEN 2>/dev/null || true)"
+if [ -n "$PIDS" ]; then
+  kill $PIDS 2>/dev/null || true
+fi
 sleep 0.8
 launchctl bootstrap "gui/${UID_NUM}" "$PLIST"
 sleep 1.2

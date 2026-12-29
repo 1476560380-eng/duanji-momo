@@ -22,7 +22,20 @@ import {
   loadDramaData,
   loadTasteFiles,
   resolveMoyuwanMediaPath,
+  parseShotsFromContent,
 } from "./moyuwan_adapter.mjs";
+import {
+  probeVideo,
+  detectSceneCuts,
+  buildRetakeRecommendation,
+  spliceRetakeVideo,
+  RetakeStore,
+  resolveActiveDramaId,
+  resolveWorkspaceDirForDrama,
+  getRetakeStorePath,
+  readDramaStrictFast,
+  buildMarkedAndRetakesView,
+} from "./retake_engine.mjs";
 import {
   getCurrentToolVersion,
   loadToolManifest,
@@ -6755,6 +6768,19 @@ const server = http.createServer((req, res) => {
 
       const scriptsDir = path.join(wsCur.root, "scripts");
       const localScriptsDir = path.join(wsCur.root, "scripts_local");
+      const uiLocalScript = path.join(localScriptsDir, "validate_ui.py");
+      const uiScript = fs.existsSync(uiLocalScript)
+        ? uiLocalScript
+        : fs.existsSync(path.join(scriptsDir, "validate_ui.py"))
+        ? path.join(scriptsDir, "validate_ui.py")
+        : path.join(TOOL_ROOT, "scripts", "validate_ui.py");
+      const pitfallLocalScript = path.join(localScriptsDir, "validate_ai_pitfalls.py");
+      const hasLocalPitfall = fs.existsSync(pitfallLocalScript);
+      const pitfallScript = hasLocalPitfall
+        ? pitfallLocalScript
+        : fs.existsSync(path.join(scriptsDir, "validate_ai_pitfalls.py"))
+        ? path.join(scriptsDir, "validate_ai_pitfalls.py")
+        : path.join(TOOL_ROOT, "scripts", "validate_ai_pitfalls.py");
       const cliGateTasks = [];
       if (epFilePath) {
         cliGateTasks.push(
@@ -6768,14 +6794,16 @@ const server = http.createServer((req, res) => {
             "--workspace",
             wsCur.root,
           ]),
-          runCliGate("UI位点与原字铁律 (scripts_local/validate_ui.py)", path.join(localScriptsDir, "validate_ui.py"), [
-            epFilePath,
-            "--workspace",
-            wsCur.root,
-          ]),
-          runCliGate("AI防雷与卡文一致 (scripts_local/validate_ai_pitfalls.py)", path.join(localScriptsDir, "validate_ai_pitfalls.py"), [
-            epFilePath,
-          ])
+          runCliGate(
+            `UI位点与原字铁律 (${fs.existsSync(uiLocalScript) ? "scripts_local" : "scripts"}/validate_ui.py)`,
+            uiScript,
+            [epFilePath, "--workspace", wsCur.root]
+          ),
+          runCliGate(
+            `AI防雷与卡文一致 (${hasLocalPitfall ? "scripts_local" : "scripts"}/validate_ai_pitfalls.py)`,
+            pitfallScript,
+            hasLocalPitfall ? [epFilePath] : [epFilePath, "--workspace", wsCur.root]
+          )
         );
       }
       if (epNum >= 1) {
@@ -9282,6 +9310,326 @@ const server = http.createServer((req, res) => {
         } catch {}
       }
       sendJson(res, 200, { ok: true, segmentState: segSt });
+      return;
+    }
+
+    // ==================== 穿帮复查一键直达 + 局部补拍与 0 积分无缝拼回 API ====================
+    const resolveSegmentMp4Path = (dramaId, { mp4Path, videoId, chapterNumber, segmentNumber } = {}) => {
+      if (mp4Path && fs.existsSync(mp4Path)) return mp4Path;
+      const dramaDir = path.join(MOYUWAN_DATA_DIR, "dramas", dramaId);
+      // 1) 优先查 视频原件/{ch}-{seg}.mp4
+      if (chapterNumber != null && segmentNumber != null) {
+        const chNum = Number(chapterNumber);
+        const segNum = Number(String(segmentNumber).replace(/^0+/, "") || segmentNumber);
+        const segPad = String(segNum).padStart(2, "0");
+        const candNames = [`${chNum}-${segNum}.mp4`, `${chNum}-${segPad}.mp4`, `${String(chNum).padStart(2, "0")}-${segPad}.mp4`];
+        for (const fn of candNames) {
+          const p = path.join(dramaDir, "视频原件", fn);
+          if (fs.existsSync(p)) return p;
+        }
+      }
+      // 2) 查活跃 jobs / videoDrafts.activeResultId 对应 data/media/ 文件
+      if (videoId) {
+        const fast = readDramaStrictFast(MOYUWAN_DATA_DIR, dramaId, ["videoDrafts", "jobs"]);
+        const activeResId = fast?.videoDrafts?.[videoId]?.activeResultId;
+        if (activeResId) {
+          const mp = path.join(MOYUWAN_DATA_DIR, "media", activeResId);
+          if (fs.existsSync(mp)) return mp;
+        }
+        const vJobs = (fast?.jobs || []).filter((j) => j && j.kind === "video" && j.assetId === videoId && j.status === "completed" && Array.isArray(j.result) && j.result.length);
+        const lastRes = vJobs[vJobs.length - 1]?.result?.[0];
+        if (lastRes?.id) {
+          const mp = path.join(MOYUWAN_DATA_DIR, "media", lastRes.id);
+          if (fs.existsSync(mp)) return mp;
+        }
+      }
+      return "";
+    };
+
+    if (pathname === "/api/moyuwan/marked-videos" && req.method === "GET") {
+      const reqDramaId = urlObj.searchParams.get("dramaId") || "";
+      const reqDramaName = urlObj.searchParams.get("dramaName") || "";
+      const dramaId = resolveActiveDramaId(MOYUWAN_DATA_DIR, reqDramaId, reqDramaName);
+      if (!dramaId) {
+        sendJson(res, 200, { ok: true, dramaId: "", markedCount: 0, markedItems: [], retakes: [], retakesByChapter: {}, retakesByParent: {}, workingVideoIds: [] });
+        return;
+      }
+      const view = buildMarkedAndRetakesView(MOYUWAN_DATA_DIR, dramaId);
+      if (!view) {
+        sendJson(res, 404, { ok: false, error: `未找到剧目 ${dramaId}` });
+        return;
+      }
+      sendJson(res, 200, { ok: true, ...view });
+      return;
+    }
+
+    if (pathname === "/api/retakes/list" && req.method === "GET") {
+      const reqDramaId = urlObj.searchParams.get("dramaId") || "";
+      const reqDramaName = urlObj.searchParams.get("dramaName") || "";
+      const chParam = urlObj.searchParams.get("chapter");
+      const dramaId = resolveActiveDramaId(MOYUWAN_DATA_DIR, reqDramaId, reqDramaName);
+      if (!dramaId) {
+        sendJson(res, 200, { ok: true, dramaId: "", jobs: [], segmentVersions: {} });
+        return;
+      }
+      const storePath = getRetakeStorePath(MOYUWAN_DATA_DIR, dramaId);
+      const store = new RetakeStore(storePath);
+      const jobs = chParam != null && chParam !== "" ? store.listByChapter(Number(chParam), dramaId) : store.listByDrama(dramaId);
+      sendJson(res, 200, { ok: true, dramaId, storePath, jobs, segmentVersions: store.data.segmentVersions || {} });
+      return;
+    }
+
+    if (pathname === "/api/retakes/detect-cuts" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const dramaId = resolveActiveDramaId(MOYUWAN_DATA_DIR, body?.dramaId || "", body?.dramaName || "");
+      const resolvedPath = resolveSegmentMp4Path(dramaId, body || {});
+      if (!resolvedPath) {
+        sendJson(res, 404, { ok: false, error: "未找到该段已生成的成片 MP4，请先在墨鱼丸生成视频或传入本地成片" });
+        return;
+      }
+      const [meta, det] = await Promise.all([
+        probeVideo(resolvedPath),
+        detectSceneCuts(resolvedPath, { threshold: Number(body?.threshold || 0.28), adaptive: true }),
+      ]);
+      sendJson(res, 200, { ok: true, mp4Path: resolvedPath, meta, cuts: det.cuts, elapsedMs: det.elapsedMs, cached: det.cached, threshold: det.threshold });
+      return;
+    }
+
+    if (pathname === "/api/retakes/plan" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const dramaId = resolveActiveDramaId(MOYUWAN_DATA_DIR, body?.dramaId || "", body?.dramaName || "");
+      const view = dramaId ? buildMarkedAndRetakesView(MOYUWAN_DATA_DIR, dramaId) : null;
+      // 防双扣积分检查：该段是否正在墨鱼丸队列中整段重新生成
+      const isWholeSegRunning = Boolean(body?.videoId && view?.workingVideoIds?.includes(body.videoId));
+
+      const resolvedPath = resolveSegmentMp4Path(dramaId, body || {});
+      let cuts = Array.isArray(body?.cuts) ? body.cuts : [];
+      let videoDuration = Number(body?.videoDuration || 0);
+      if (resolvedPath && (!cuts.length || !videoDuration)) {
+        const [meta, det] = await Promise.all([
+          probeVideo(resolvedPath),
+          cuts.length ? Promise.resolve({ cuts }) : detectSceneCuts(resolvedPath, { adaptive: true }),
+        ]);
+        videoDuration = videoDuration || meta.duration;
+        if (!cuts.length) cuts = det.cuts;
+      }
+
+      // 如未传 shots，尝试从工作区 03_分镜成品/*.md 自动解析本段镜头与资产
+      let shots = Array.isArray(body?.shots) ? body.shots : [];
+      let segMeta = body?.segMeta && typeof body.segMeta === "object" ? { ...body.segMeta } : {};
+      const wsDir = resolveWorkspaceDirForDrama(MOYUWAN_DATA_DIR, dramaId);
+      if ((!shots.length || !segMeta.characters?.length) && wsDir && body?.chapterNumber != null && body?.segmentNumber != null) {
+        const epPad = String(Number(body.chapterNumber)).padStart(2, "0");
+        const mdPath = path.join(wsDir, "03_分镜成品", `第${epPad}集.md`);
+        if (fs.existsSync(mdPath)) {
+          const mdText = fs.readFileSync(mdPath, "utf8");
+          const segNo = Number(String(body.segmentNumber).replace(/^0+/, "") || body.segmentNumber);
+          const segText = mdText.split(/(?=\n#{2,4}\s+第\d+集)/).find((b) => new RegExp(`第\\d+集\\s*[·\\-—]?\\s*第0?${segNo}段`).test(b.slice(0, 140)));
+          if (segText) {
+            if (!shots.length) {
+              const fence = segText.match(/```(?:text)?\n([\s\S]*?)\n```/)?.[1] || segText;
+              shots = parseShotsFromContent(fence);
+            }
+            const splitNames = (s) => String(s || "").split(/[、,，/|+]+/).map((x) => x.replace(/（[^）]*）|\([^)]*\)/g, "").trim()).filter(Boolean);
+            if (!segMeta.characters?.length) {
+              segMeta.characters = splitNames(segText.match(/(?:^|\n)\s*(?:人物|【(?:核心人物|出场人物|人物资产)】)[：:]\s*([^\n]+)/)?.[1]);
+            }
+            if (!segMeta.scene) {
+              segMeta.scene = splitNames(segText.match(/(?:^|\n)\s*(?:场景|【(?:核心场景|主要场景|场景资产)】)[：:]\s*([^\n]+)/)?.[1])[0] || "";
+            }
+            if (!segMeta.props?.length) {
+              segMeta.props = splitNames(segText.match(/(?:^|\n)\s*(?:道具|【(?:核心道具|关键道具|道具资产)】)[：:]\s*([^\n]+)/)?.[1]);
+            }
+          }
+        }
+      }
+      if (dramaId && !segMeta.allAssets) {
+        const fastAssets = readDramaStrictFast(MOYUWAN_DATA_DIR, dramaId, ["assets"]);
+        segMeta.allAssets = fastAssets?.assets || [];
+      }
+
+      const plan = buildRetakeRecommendation({
+        videoDuration: videoDuration || 24,
+        cuts,
+        inSec: body?.inSec != null ? Number(body.inSec) : null,
+        outSec: body?.outSec != null ? Number(body.outSec) : null,
+        defectSec: body?.defectSec != null ? Number(body.defectSec) : null,
+        shots,
+        segMeta,
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        dramaId,
+        mp4Path: resolvedPath,
+        cuts,
+        isWholeSegRunning,
+        doubleSpendWarning: isWholeSegRunning
+          ? "该段当前正在墨鱼丸队列中整段重新生成，建议等本次出片后再决定是否局部补拍，避免重复扣积分！"
+          : "",
+        plan,
+      });
+      return;
+    }
+
+    if (pathname === "/api/retakes/create" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const dramaId = resolveActiveDramaId(MOYUWAN_DATA_DIR, body?.dramaId || "", body?.dramaName || "");
+      if (!dramaId || !body?.parentVideoId) {
+        sendJson(res, 400, { ok: false, error: "缺少 dramaId 或 parentVideoId" });
+        return;
+      }
+      const view = buildMarkedAndRetakesView(MOYUWAN_DATA_DIR, dramaId);
+      if (!body?.force && view?.workingVideoIds?.includes(body.parentVideoId)) {
+        sendJson(res, 409, {
+          ok: false,
+          code: "WHOLE_SEGMENT_RUNNING",
+          error: "该段正在队列中整段重新生成，请等本次出片后再发起局部补拍（防重复扣积分）",
+        });
+        return;
+      }
+      const storePath = getRetakeStorePath(MOYUWAN_DATA_DIR, dramaId);
+      const store = new RetakeStore(storePath);
+      const origMp4Path = resolveSegmentMp4Path(dramaId, {
+        mp4Path: body.origMp4Path,
+        videoId: body.parentVideoId,
+        chapterNumber: body.chapterNumber,
+        segmentNumber: body.parentSegmentNo || body.segmentNumber,
+      });
+      const created = store.createJob({ ...body, dramaId, origMp4Path });
+      sendJson(res, 200, { ok: true, ...created, storePath });
+      return;
+    }
+
+    if (pathname === "/api/retakes/update" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const dramaId = resolveActiveDramaId(MOYUWAN_DATA_DIR, body?.dramaId || "", body?.dramaName || "");
+      if (!dramaId || !body?.jobId) {
+        sendJson(res, 400, { ok: false, error: "缺少 dramaId 或 jobId" });
+        return;
+      }
+      const store = new RetakeStore(getRetakeStorePath(MOYUWAN_DATA_DIR, dramaId));
+      const { jobId, dramaId: _d, dramaName: _dn, ...patch } = body;
+      const job = store.updateJob(jobId, patch);
+      sendJson(res, 200, { ok: true, job });
+      return;
+    }
+
+    if (pathname === "/api/retakes/splice" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const dramaId = resolveActiveDramaId(MOYUWAN_DATA_DIR, body?.dramaId || "", body?.dramaName || "");
+      if (!dramaId || !body?.jobId) {
+        sendJson(res, 400, { ok: false, error: "缺少 dramaId 或 jobId" });
+        return;
+      }
+      const storePath = getRetakeStorePath(MOYUWAN_DATA_DIR, dramaId);
+      const store = new RetakeStore(storePath);
+      const job = store.data.jobs.find((j) => j.id === body.jobId);
+      if (!job) {
+        sendJson(res, 404, { ok: false, error: "补拍任务不存在" });
+        return;
+      }
+      const origPath = body.origMp4Path || job.origMp4Path || resolveSegmentMp4Path(dramaId, {
+        videoId: job.parentVideoId,
+        chapterNumber: job.chapterNumber,
+        segmentNumber: job.parentSegmentNo,
+      });
+      const retakePath = body.retakeMp4Path || job.retakeMp4Path;
+      if (!origPath || !fs.existsSync(origPath)) {
+        sendJson(res, 400, { ok: false, error: "未找到原片 MP4 路径" });
+        return;
+      }
+      if (!retakePath || !fs.existsSync(retakePath)) {
+        sendJson(res, 400, { ok: false, error: "请先指定已生成的补拍小段 MP4 文件路径" });
+        return;
+      }
+      const outDir = path.join(path.dirname(storePath), "retake_splices", dramaId);
+      fs.mkdirSync(outDir, { recursive: true });
+      const v1BackupPath = path.join(outDir, `ch${job.chapterNumber}_seg${job.parentSegmentNo}_v1_orig.mp4`);
+      if (!fs.existsSync(v1BackupPath)) {
+        fs.copyFileSync(origPath, v1BackupPath);
+      }
+      const existingVers = store.data.segmentVersions?.[job.parentVideoId] || [];
+      const nextVer = Math.max(2, existingVers.length + 1);
+      const outPath = path.join(outDir, `ch${job.chapterNumber}_seg${job.parentSegmentNo}_v${nextVer}_${Date.now()}.mp4`);
+      const spliceRes = await spliceRetakeVideo({
+        origPath,
+        retakePath,
+        outPath,
+        inSec: body.inSec != null ? Number(body.inSec) : job.inSec,
+        outSec: body.outSec != null ? Number(body.outSec) : job.outSec,
+      });
+      const verRes = store.recordSplicedVersion(job.parentVideoId, {
+        origPath: v1BackupPath,
+        splicedPath: outPath,
+        jobId: job.id,
+      });
+      const updatedJob = store.updateJob(job.id, {
+        status: "spliced",
+        retakeMp4Path: retakePath,
+        splicedPath: outPath,
+        splicedAt: new Date().toISOString(),
+        spliceStats: spliceRes,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        job: updatedJob,
+        splice: spliceRes,
+        version: verRes,
+        previewUrl: `/api/retakes/media?file=${encodeURIComponent(outPath)}`,
+      });
+      return;
+    }
+
+    if (pathname === "/api/retakes/rollback" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const dramaId = resolveActiveDramaId(MOYUWAN_DATA_DIR, body?.dramaId || "", body?.dramaName || "");
+      if (!dramaId || !body?.parentVideoId) {
+        sendJson(res, 400, { ok: false, error: "缺少 dramaId 或 parentVideoId" });
+        return;
+      }
+      const store = new RetakeStore(getRetakeStorePath(MOYUWAN_DATA_DIR, dramaId));
+      const resVer = store.rollbackVersion(body.parentVideoId, Number(body.targetVer || 1));
+      sendJson(res, 200, {
+        ok: true,
+        ...resVer,
+        previewUrl: resVer.active?.path ? `/api/retakes/media?file=${encodeURIComponent(resVer.active.path)}` : "",
+      });
+      return;
+    }
+
+    if (pathname === "/api/retakes/media" && req.method === "GET") {
+      const fp = urlObj.searchParams.get("file") || "";
+      if (!fp || !fp.endsWith(".mp4") || !fs.existsSync(fp)) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      // 仅允许读取 retake_splices 或 视频原件 目录下的 MP4，防止任意路径遍历
+      const norm = path.resolve(fp);
+      const allowed = norm.includes("retake_splices") || norm.includes("视频原件") || norm.includes(path.join("data", "media"));
+      if (!allowed) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      const stat = fs.statSync(norm);
+      const range = req.headers.range;
+      if (range) {
+        const parts = range.replace(/bytes=/, "").split("-");
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
+        res.writeHead(206, {
+          "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+          "Accept-Ranges": "bytes",
+          "Content-Length": end - start + 1,
+          "Content-Type": "video/mp4",
+        });
+        fs.createReadStream(norm, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, { "Content-Length": stat.size, "Content-Type": "video/mp4", "Accept-Ranges": "bytes" });
+        fs.createReadStream(norm).pipe(res);
+      }
       return;
     }
 

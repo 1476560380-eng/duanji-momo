@@ -5431,22 +5431,35 @@ function renderAnnotationsList(v) {
   });
 }
 
+function getAnnEngineTag(a) {
+  if (!a) return "cli";
+  if (a.aiEngine === "zhipu") return "zhipu";
+  if (a.aiEngine === "cli") return "cli";
+  const eng = String(a.aiResponse?.engine || "");
+  if (eng.startsWith("fast_") || eng.includes("glm") || eng.includes("zhipu")) return "zhipu";
+  if (a.track === "⚡秒改快车道" || (Array.isArray(a.tags) && a.tags.includes("⚡秒改快车道"))) return "zhipu";
+  return "cli";
+}
+
 function getAnnDisplayStatus(a) {
-  if (a.aiResponse?.status === "approved" && a.aiResponse?.autoApplied) return { cls: "auto-applied", label: "⚡ AI已自动修·可回滚", spinning: false };
-  if (a.aiResponse?.status === "approved") return { cls: "approved", label: "✅ 已拍板", spinning: false };
-  if (a.aiResponse?.status === "reverted") return { cls: "reverted", label: "不变", spinning: false };
-  if (a.aiResponse?.status === "rejected") return { cls: "rejected", label: "✏️ 退回纠偏", spinning: false };
-  if (a.aiResponse) return { cls: "proposed", label: "🤖 AI已出方案", spinning: false };
+  const eng = getAnnEngineTag(a);
+  const engPrefix = eng === "zhipu" ? "⚡ 智谱" : "🧠 CLI";
+  if (a.aiResponse?.status === "approved" && a.aiResponse?.autoApplied) return { cls: "auto-applied", label: `${engPrefix}已自动修·可回滚`, spinning: false, engine: eng };
+  if (a.aiResponse?.status === "approved") return { cls: "approved", label: `✅ ${eng === "zhipu" ? "智谱" : "CLI"}已拍板`, spinning: false, engine: eng };
+  if (a.aiResponse?.status === "reverted") return { cls: "reverted", label: "不变", spinning: false, engine: eng };
+  if (a.aiResponse?.status === "rejected") return { cls: "rejected", label: "✏️ 退回纠偏", spinning: false, engine: eng };
+  if (a.aiResponse) return { cls: "proposed", label: `${engPrefix}已出方案`, spinning: false, engine: eng };
   if (a.aiStatus === "processing") {
     // Auto-heal zombie "processing" cards older than 2 minutes (e.g. page refreshed or server restarted mid-request)
     const createdMs = a.createdAt ? Date.parse(a.createdAt) : 0;
-    if (createdMs && Date.now() - createdMs > 120000 && a.track === "⚡秒改快车道") {
+    if (createdMs && Date.now() - createdMs > 120000 && eng === "zhipu") {
       a.aiStatus = "pending";
-      return { cls: "pending", label: "⚪ 超时已复位·可重发", spinning: false };
+      a.aiEngine = "cli";
+      return { cls: "pending", label: "⚪ 超时已复位·可重发", spinning: false, engine: "cli" };
     }
-    return { cls: "processing", label: "AI处理中", spinning: true };
+    return { cls: "processing", label: `${engPrefix}处理中`, spinning: true, engine: eng };
   }
-  return { cls: "pending", label: "⚪ 待提交", spinning: false };
+  return { cls: "pending", label: "⚪ 待发CLI", spinning: false, engine: "cli" };
 }
 
 async function addAnnotation() {

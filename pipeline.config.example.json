@@ -1,0 +1,64 @@
+{
+  "projectName": "新剧目名称占位",
+  "projectDir": "~/Downloads/你的剧目目录",
+  "engineRoot": "~/Downloads/大觉工作流/duanji-momo",
+  "workflowArchitecture": "3-module-plus-ledger-v1",
+  "workflowVersion": "3.2.0",
+  "defaultMode": "manual",
+  "module1_content": {
+    "sourceType": "novel",
+    "sourceFile": "01_原著小说/你的原著小说.txt",
+    "swappableUpstream": true,
+    "downstreamContractRef": "rules_and_guides/moyuwan_io_contract.md",
+    "stage1A_script": {
+      "enabled": true,
+      "primarySkill": "rules_and_guides/script_adaptation_guide.md",
+      "segmentSplitter": "rules_and_guides/segment_splitter_v63.md",
+      "workflowSpec": "rules_and_guides/multi_agent_workflow.md",
+      "extraSkills": [],
+      "tasteMemory": "rules_and_guides/taste_script.md",
+      "outputContract": "02_拆段大纲/第XX集_分集剧本.md",
+      "validator": "scripts/validate_script.py"
+    },
+    "stage1B_storyboard": {
+      "enabled": true,
+      "primarySkill": "director_skill/SKILL.md",
+      "guide": "rules_and_guides/storyboard_and_script_guide.md",
+      "beatCards": "rules_and_guides/beat_cards.md",
+      "tasteMemory": "rules_and_guides/taste_storyboard.md",
+      "outputContract": "03_分镜成品/第XX集.md"
+    }
+  },
+  "module2_visual_and_assets": {
+    "stylePackFile": "rules_and_guides/project_style_and_rules.md",
+    "stylePreset": "2.5D 半写实厚涂数字概念原画风（MJ/GPT双轨）",
+    "aspectRatio": "16:9",
+    "assetCardEngine": "mj_gpt_dual_track",
+    "mjProfile": "j43anr6",
+    "outputContract": "04_资产与参考图/出卡结果.md",
+    "validator": "scripts/validate_asset_cards.py"
+  },
+  "module3_moyuwan_delivery": {
+    "platform": "moyuwan",
+    "downstreamContractLocked": true,
+    "ioContract": "rules_and_guides/moyuwan_io_contract.md",
+    "contractValidator": "scripts/validate_moyuwan_contract.py",
+    "moyuwanDramaId": "",
+    "moyuwanDramaName": "新剧目名称占位",
+    "wsId": "新剧目目录名",
+    "syncScript": "sync_to_moyuwan.mjs",
+    "autoSyncWhenIdle": false,
+    "storyboardValidators": [
+      "scripts/validate_moyuwan_contract.py",
+      "scripts/validate_storyboard.py",
+      "scripts/validate_ui.py",
+      "scripts/validate_ai_pitfalls.py",
+      "scripts/check_continuity.py"
+    ],
+    "reviewMarksFile": "05_审片复盘/active_marks.json"
+  },
+  "ledger": {
+    "markdown": "context_and_assets/assets_and_progress.md",
+    "json": "context_and_assets/assets_and_progress.json"
+  }
+}

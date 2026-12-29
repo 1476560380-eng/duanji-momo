@@ -887,9 +887,10 @@
             </label>
             <button id="tlQuickFlagBtn" class="btn btn-xs btn-ghost" title="在当前红线位置立即插旗打标 (快捷键 M)">🚩 打标(M)</button>
             <button id="tlRhythmReviewBtn" class="btn btn-xs btn-ghost" title="整段戏都定稿后，让 AI 按戏剧节奏与呼吸留白统审秒数（绝不机械平均）">🎬 AI节奏终审</button>
-            <button id="tlMarkInBtn" class="btn btn-xs btn-ghost" title="设循环复审起点 (快捷键 I)">I 起点</button>
-            <button id="tlMarkOutBtn" class="btn btn-xs btn-ghost" title="设循环复审终点 (快捷键 O)">O 终点</button>
-            <button id="tlClearRangeBtn" class="btn btn-xs btn-ghost hidden" title="清除 I/O 区间">✕ 清区间</button>
+            <button id="tlMarkInBtn" class="btn btn-xs btn-ghost" title="设补拍/复审起点 (快捷键 I)">I 起点</button>
+            <button id="tlMarkOutBtn" class="btn btn-xs btn-ghost" title="设补拍/复审终点 (快捷键 Q 或 O)">Q/O 终点</button>
+            <button id="tlClearRangeBtn" class="btn btn-xs btn-ghost hidden" title="清除 I/Q 区间">✕ 清区间</button>
+            <button id="tlRetakeOpenBtn" class="btn btn-xs btn-ghost" title="按 I / Q 区间生成省积分局部补拍方案，或 0 积分无缝拼回 v2">🩹 局部补拍</button>
             <span id="tlRangeReadout" class="muted-xs hidden"></span>
 
             <div class="spacer"></div>
@@ -1758,6 +1759,7 @@
   <script src="/dual_deck_v22.js?v=2.4.6"></script>
   <script src="/framethrower_drawer.js?v=2.4.6"></script>
   <script src="/director_chat_panel.js?v=2.4.18-autoapply"></script>
+  <script src="/retake_panel.js?v=2.4.12"></script>
   <script src="/novel_studio.js?v=2.4.6"></script>
   <script src="/quick_screening.js?v=2.4.9"></script>
 </body>

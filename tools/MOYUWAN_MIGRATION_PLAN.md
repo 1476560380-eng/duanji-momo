@@ -7,7 +7,7 @@
 ## 1. 目标仓库信息
 - **GitHub 网页地址**：`https://github.com/1476560380-eng/moyuwanwww`
 - **Git 克隆地址**：`https://github.com/1476560380-eng/moyuwanwww.git`
-- **本机代码目录**：`/Users/zhishu/Desktop/墨鱼丸工作台.app/Contents/Resources/app`
+- **本机代码目录**：`~/Desktop/墨鱼丸工作台.app/Contents/Resources/app`
 - **接入前基线版本**：`v1.1.34`（Commit `10fdce7`，已与 `origin/main` 同步）
 
 ## 2. 阶段 2 迁入墨鱼丸必须落地的核心架构（V2 终极版）
