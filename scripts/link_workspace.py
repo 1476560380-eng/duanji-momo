@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-大觉工作流 v3.2.0 · 多项目软链修复 & 一键开新剧脚本（link_workspace.py）
+大觉工作流 v3.3.0 · 多项目软链修复 & 一键开新剧脚本（link_workspace.py）
 
 用途：
 1. 换一台新电脑后，把旧剧目目录拷过来，1 秒把里面所有指向旧电脑路径的死软链重绑到当前母库；
@@ -8,7 +8,7 @@
 
 用法：
   # 换电脑重绑现有剧目软链（不会覆盖你的 01/02/03/04/05 正文、画风包、口味库、总账本）
-  python3 scripts/link_workspace.py --workspace "/path/to/他们叫我创世神"
+  python3 scripts/link_workspace.py --workspace "/path/to/我的剧目工作区"
 
   # 一键初始化全新剧目工作区
   python3 scripts/link_workspace.py --workspace "/path/to/新剧目录" --init

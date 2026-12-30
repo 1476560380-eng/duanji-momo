@@ -113,6 +113,20 @@ window.uiPrompt = function uiPrompt(title, defaultValue = "", opts = {}) {
       pauseAllPreviewMedia();
     } else if (msg.type === "myw:lock-state") {
       applyReadOnlyLock(Boolean(msg.sameDramaLock), msg.reason || "");
+    } else if (msg.type === "VIDEOGEN_CHAPTER_CHANGED") {
+      const nextCh = Number(msg.chapter || 0);
+      if (nextCh > 0) {
+        const docs = getDramaDocNames();
+        const hitDoc = docs.find((d) => {
+          const m = /(\d+)/.exec(String(d || ""));
+          return m && Number(m[1]) === nextCh;
+        });
+        if (hitDoc && hitDoc !== state.currentDocName) {
+          state.currentDocName = hitDoc;
+          if ($("docSelect")) $("docSelect").value = hitDoc;
+          saveNavState?.();
+        }
+      }
     }
   });
 
@@ -1919,11 +1933,51 @@ function switchPage(page) {
   $("pageEdit").classList.toggle("hidden", page !== "edit");
   $("pageCompare").classList.toggle("hidden", page !== "compare");
   $("pageDeliver").classList.toggle("hidden", page !== "deliver");
-  $("segmentBar")?.classList.toggle("hidden", page === "create" || page === "novel");
+  $("pageVideoGen")?.classList.toggle("hidden", page !== "videogen");
+  $("segmentBar")?.classList.toggle("hidden", page === "create" || page === "novel" || page === "videogen");
 
   const showRight = (page === "edit" || page === "scriptboard") && state.rightPanelOpen;
   $("directorRightPanel").classList.toggle("hidden", !showRight);
   $("splitCenterRight").classList.toggle("hidden", !showRight);
+
+  if (prevPage === "videogen" && page !== "videogen") {
+    try {
+      $("videoGenFrame")?.contentWindow?.postMessage({ type: "REVIEW_STAGE_DEACTIVATE" }, "*");
+    } catch {}
+  }
+
+  if (page === "videogen") {
+    // 切入 ④ 视频生成时自动暂停隐藏的外层审片页面视频/音频，减少同渲染进程解码器占用
+    ["pageMedia", "pageEdit", "pageCompare", "pageDeliver"].forEach((pid) => {
+      const el = $(pid);
+      if (!el) return;
+      el.querySelectorAll("video, audio").forEach((m) => {
+        try { if (!m.paused) m.pause(); } catch {}
+      });
+    });
+    const frame = $("videoGenFrame");
+    if (frame) {
+      const wsId = new URLSearchParams(window.location.search).get("ws") || state.currentWorkspace?.id || "";
+      const docM = /(\d+)/.exec(String(state.currentDocName || ""));
+      const epNum = docM ? Number(docM[1]) : 0;
+      const curVid = String(state.selectedVideoId || state.currentVideoId || "");
+      const qs = new URLSearchParams();
+      if (wsId) qs.set("ws", wsId);
+      if (epNum > 0) qs.set("chapter", String(epNum));
+      const targetUrl = `/videogen${qs.toString() ? "?" + qs.toString() : ""}`;
+      if (frame.dataset.loadedWs !== wsId || !frame.getAttribute("src")) {
+        frame.dataset.loadedWs = wsId;
+        frame.src = targetUrl;
+      } else {
+        try {
+          frame.contentWindow?.postMessage(
+            { type: "REVIEW_STAGE_ACTIVATE", wsId, chapter: epNum, videoId: curVid },
+            "*"
+          );
+        } catch {}
+      }
+    }
+  }
 
   if (prevPage === "create" && page !== "create") {
     window.CreationStudio?.deactivate?.();
@@ -1944,12 +1998,37 @@ function switchPage(page) {
   }
 }
 
+function syncVideoGenFrameToActiveDoc() {
+  const frame = $("videoGenFrame");
+  if (!frame) return;
+  const wsId = new URLSearchParams(window.location.search).get("ws") || state.currentWorkspace?.id || "";
+  const docM = /(\d+)/.exec(String(state.currentDocName || ""));
+  const epNum = docM ? Number(docM[1]) : 0;
+  const curVid = String(state.selectedVideoId || state.currentVideoId || "");
+  const qs = new URLSearchParams();
+  if (wsId) qs.set("ws", wsId);
+  if (epNum > 0) qs.set("chapter", String(epNum));
+  const targetUrl = `/videogen${qs.toString() ? "?" + qs.toString() : ""}`;
+  if (frame.dataset.loadedWs !== wsId || !frame.getAttribute("src")) {
+    frame.dataset.loadedWs = wsId;
+    frame.src = targetUrl;
+  } else {
+    try {
+      frame.contentWindow?.postMessage(
+        { type: "REVIEW_STAGE_ACTIVATE", wsId, chapter: epNum, videoId: curVid },
+        "*"
+      );
+    } catch {}
+  }
+}
+
 function renderActivePageContent() {
   if (state.activePage === "novel") window.NovelStudio?.activate?.();
   else if (state.activePage === "media") renderMediaPage();
   else if (state.activePage === "scriptboard") renderScriptBoardPage();
   else if (state.activePage === "compare") renderComparePage();
   else if (state.activePage === "deliver") renderDeliverPage();
+  else if (state.activePage === "videogen") syncVideoGenFrameToActiveDoc();
 }
 
 function togglePopoutFocus(forceVal) {

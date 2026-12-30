@@ -1,5 +1,24 @@
 # 版本更新记录（CHANGELOG）
 
+## v3.3.0（2026-12-31）— 完整成果 3.0：审片台 v3.0.0 ④视频生成全栈引擎 × 墨鱼丸 v1.3.0 密钥代理桥与 6 大插件 × 桌面 APFS 原件总汇
+- **🎬 审片台 `④ 视频生成` 独立全栈引擎（[tools/video_studio/](tools/video_studio/) 8 大核心模块，零第三方 npm 依赖）**：
+  - 基于 Node.js 原生内置 `node:sqlite`（需 Node ≥ 22.5）实现毫秒级按集查询与草稿/版本/队列/优先级/通道并发持久化（[sqlite_store.mjs](tools/video_studio/sqlite_store.mjs)）；
+  - 1:1 对齐并增强墨鱼丸分镜交互：就地改词、台词/前缀省略、右侧实时九宫格分镜图、`@` 引用资产/音色、蓝绿启用/红未启用可视化、全品类穿戴物防叠穿自动剥离、二审改词热同步与「二审最新」校验标记（[prompt_assembler.mjs](tools/video_studio/prompt_assembler.mjs) / [video_gen_service.mjs](tools/video_studio/video_gen_service.mjs) / [video_gen_ui.html](tools/video_studio/video_gen_ui.html)）。
+- **🛡️ 永久零崩溃性能引擎（根治 Chrome `RESULT_CODE_KILLED_BAD_MESSAGE`）**：
+  - 剥离 SSE 巨型 `payload/remoteToken` + 280ms 突发合并 + 增量 delta 帧（单帧体积由 `3,564 KB` 降至 `1.02 KB`）+ 25s 心跳与 65s 断线自愈；
+  - 缩略图金字塔（`?w=64/240/640`）+ `thumb-cache` 自动回收 + `ffmpeg` 0 解码器视频封面 + 切章/关弹窗主动释放媒体解码器 + 跨 Tab 轻量休眠 + 按需激活 `contenteditable` + CSS 微缩头像 + 任务弹窗 25 条/页分页（Chrome 12 章连切 + 500 模拟任务压测 0 崩溃，峰值 RGBA 显存从 `7,371 MB` 降至 `16.3 MB`）。
+- **🔐 墨鱼丸本机加密密钥代理桥 & 多账号防串号隔离（[adapter_runner.mjs](tools/video_studio/adapter_runner.mjs) + 墨鱼丸 `v1.3.0` `POST /providers/proxy-http`）**：
+  - 审片台无需导出或读取明文 API Key，直接经墨鱼丸本机桥安全转发多账号通道请求；严格按通道 ID 隔离账号密钥（彻底杜绝停用 `Up视频` 切 `Up视频2` 后误扣旧账号），自动将已停用旧通道平滑迁新；
+  - 即梦 CLI 每日刷新余额 & 官方实价 `node quote` 联动（改镜头秒数即时更新报价、消灭假预估）+ Updream 多账号实时余额（含冻结积分）60 秒静默刷新与出片即刷。
+- **🚦 每通道独立并发 + 灵活切排队 + 优先插队 + 3 道安全锁（[queue_worker.mjs](tools/video_studio/queue_worker.mjs)）**：
+  - 支持每通道独立设定 1～20 并发且永久记住、独立错峰发车（`Up视频2` 与 `即梦 CLI` 并行互不卡顿）、429 自动等位接力；
+  - 任务列表支持单条 / 勾选 / 按章 / 全剧未发车灵活切通道与优先插队，内置 3 道安全锁（SQL 硬锁只动未发车、内存级 `<0.15ms` 校验模型时长上限、插队自动保护尾帧依赖链）；正在生成/排队/失败卡片左栏色条实时高亮；顶栏「本剧生成设置」持久化（`⌘R` 不丢）+「套用到本章 / 套用到全剧未生成」。
+- **🗂️ 桌面 APFS 零空间视频原件总汇夹（[unified_export.mjs](tools/video_studio/unified_export.mjs)）**：
+  - 以 macOS APFS 原生写时复制克隆（`cp -c`）+ 原子改名统一归拢多源成片为 `<章>-<段>.mp4`（0 额外硬盘空间、0 内存常驻、绝不动源目录）；新出片自动追加且绝不静默覆写旧片（保护剪映工程），顶栏「🔄 同步总汇」一键手动更新且覆写前旧版自动归入 `_旧版备份/`。
+- **🧩 墨鱼丸 v1.3.0 客户端 6 大外挂 & 跨机发版门禁（[tools/moyuwan_plugins/](tools/moyuwan_plugins/) / [scripts/release_preflight.sh](scripts/release_preflight.sh) / [tools/video_studio/tests/](tools/video_studio/tests/)）**：
+  - 同步墨鱼丸全新 3 大插件：`perf-smooth.js`（丝滑性能总线）、`chapter-grid-picker.js`（上下章翻页 + 5×5 宫格选集窗）、`smart-template-relay.js`（智能寻母版秒垫 + UM01~UM05 自动补建 + 先母后子去重接力），升级 `install_all_plugins.sh`、`deploy_moyuwan_overlay.sh`、`install_review_server_daemon.sh`（Node ≥ 22.5 校验）及 `resolveMediaBin` 跨机 `ffmpeg/ffprobe` 回退；
+  - 内置 4 套可移植回归盲测/压测套件与 `scripts/release_preflight.sh` 洁净室发版预检门禁。
+
 ## v3.2.0（2026-12-29）— 审片台 v2.5.0 × 墨鱼丸 v1.2.0 全链路大升级与跨机冷启动加固版
 - **🩹 本地 0 积分局部补拍与无缝拼接引擎（[tools/retake_engine.mjs](tools/retake_engine.mjs) / [tools/review_ui/retake_panel.js](tools/review_ui/retake_panel.js) / [tools/review_server.mjs](tools/review_server.mjs)）**：新增 9 条 `/api/retakes/*` 接口与 `/api/moyuwan/marked-videos` 联动；支持 `ffmpeg` 本地自动检测真实切镜点（兼容 Apple Silicon 与 Intel Mac）、4.0s 硬下限磁吸、镜头级精准资产裁剪、`apad/atrim` 0ms 音画锁帧拼回 `v2`（永久保留 `v1` 可 1 秒回退），独立账本 `05_审片复盘/retakes.json` 绝不污染正式分镜。
 - **🩵 模式 2 整集总检全直落 + 青标 `⚡AI已修` 1 秒回滚 + 3 档引擎切换（[tools/review_ui/director_chat_panel.js](tools/review_ui/director_chat_panel.js) / [tools/review_ui/app.js](tools/review_ui/app.js) / [tools/review_server.mjs](tools/review_server.mjs)）**：新增 `dcEngineBar`（自动 / ⚡智谱 `glm-5.4` 快修 / 🧠 CLI 慢车道）、时间线手调镜头秒数（`durationOverrides`）、整集总检徽标、SSE 实时推送、防旧态覆盖守卫、墨鱼丸 `docId` 重建后孤儿批注自动重绑、以及总检钩子 `scripts_local/` → 主库 `scripts/` 自动回退。

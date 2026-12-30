@@ -42,6 +42,7 @@ import {
   createToolSnapshot,
   rollbackToolVersion,
 } from "./version_manager.mjs";
+import { createVideoGenHandler } from "./video_studio/videogen_router.mjs";
 import {
   resolveAntigravityConfig,
   getAntigravityEngineInfo,
@@ -2487,6 +2488,11 @@ async function rollbackContentSnapshot(dramaId, snapId) {
   return snap;
 }
 
+const videoGenHandler = createVideoGenHandler({
+  moyuwanDataDir: MOYUWAN_DATA_DIR,
+  toolsDir: path.dirname(fileURLToPath(import.meta.url)),
+});
+
 const server = http.createServer((req, res) => {
   if (req.method === "OPTIONS") {
     res.writeHead(204, {
@@ -2509,7 +2515,18 @@ const server = http.createServer((req, res) => {
   runWithWorkspace(wsParam, async () => {
     try {
       const pathname = decodeURIComponent(urlObj.pathname);
+      if (pathname === "/favicon.ico") {
+        res.writeHead(204, { "Cache-Control": "public, max-age=86400" });
+        res.end();
+        return;
+      }
       const ws = getWs();
+
+      // ④ 视频生成独立队列与可视化资产速查模块（100% 多工作区隔离 + 只读热同步墨鱼丸）
+      if (pathname === "/videogen" || pathname.startsWith("/api/videogen/")) {
+        const handled = await videoGenHandler.handleRequest(req, res, urlObj, ws);
+        if (handled) return;
+      }
 
       // -1. Multi-Workspace & Global Power Bin API
       if (pathname === "/api/workspaces" && req.method === "GET") {

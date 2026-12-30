@@ -1,8 +1,8 @@
-# 大觉漫剧 / 短剧工业化导演工作流 —— 通用母库（v3.2.0）
+# 大觉漫剧 / 短剧工业化导演工作流 —— 通用母库（v3.3.0 · 完整成果 3.0）
 
 > **核心定位**：一套面向 AI 漫剧 / 3D CG 漫剧 / 真人写实短剧的**端到端自动化工业生产引擎**。  
-> 覆盖 **原著拆解 → 5 集单元大纲 → 改编剧本＋V6.3 事件拆段 → 三路并行电影级分镜＋双轨资产/UI/换装出卡 → 5 重确定性脚本质检 → 导演审片台 v2.5.0（3 档引擎＋模式 2 青标回滚＋0 积分局部补拍无缝拼接）→ 墨鱼丸 v1.2.0 热桥免重启同步与 3 大专区插件 → 2+3 零压缩自动切窗接力** 全链路。  
-> 📖 **换电脑冷启动 & AI 端到端 8 站对接手册**：请直接阅读 **[MIGRATION_AND_AI_HANDOFF_GUIDE.md](MIGRATION_AND_AI_HANDOFF_GUIDE.md)**。
+> 覆盖 **原著拆解 → 5 集单元大纲 → 改编剧本＋V6.3 事件拆段 → 三路并行电影级分镜＋双轨资产/UI/换装出卡 → 5 重确定性脚本质检 → 导演审片台 v3.0.0（①一审/②分镜/③二审/④全功能零崩溃视频生成引擎＋独立并发切排队＋多账号密钥代理桥＋桌面 APFS 零空间原件总汇）→ 墨鱼丸 v1.3.0 热桥免重启同步与 6 大专区外挂插件 → 2+3 零压缩自动切窗接力** 全链路。  
+> 📖 **换电脑冷启动 & AI 端到端全链路对接手册**：请直接阅读 **[MIGRATION_AND_AI_HANDOFF_GUIDE.md](MIGRATION_AND_AI_HANDOFF_GUIDE.md)**。
 
 ---
 
@@ -17,16 +17,13 @@
      │      ├── 交付：sync_to_moyuwan.mjs --staging 走热桥免重启推墨鱼丸 Staging
      │      └── 接力：scripts/create_handoff_conversation.sh 自动开新干净窗接棒
      │
-     ├── 导演审片台（本地 3890 端口 · v2.4.13-comedy · tools/review_server.mjs + tools/review_ui/）
-     │      ├── ⚡ 快车道（直连智谱 API，5 秒响应）：
-     │      │      · 💬 轻量讨论区（glm-5.3）· 🔍 一键体检 · ⚡ 单镜/相邻2镜秒改（glm-5.4）
-     │      │      · 🔥 整集标重点＋交叉审查（⚔️打戏/🔥高燃/😂搞笑/⭐名场面＋高光热力条＋只生重点图）
-     │      │      · 🍌 Gemini 1K/2K 全局 FIFO 后台排队生图 · 智谱草图（cogview-3-flash）· ▶ 快播（edge-tts）
-     │      └── 🐢 慢车道 / 重活（回连 Antigravity）：
-     │             · 拆镜 / 插段 / 改大纲 / 拍板进下一集 → wait_gate.py 或 CreateConversation
+     ├── 导演审片台（本地 3890 端口 · v3.0.0 · tools/review_server.mjs + tools/review_ui/ + tools/video_studio/）
+     │      ├── ①一审 / ②分镜 / ③二审（3档引擎：自动/智谱 glm-5.4/CLI · 模式2青标回滚 · 本地0积分局部补拍拼接 · Gemini FIFO出图 · edge-tts快播）
+     │      └── ④视频生成全栈引擎（内置 node:sqlite · 增量SSE零崩溃 · 每通道独立并发1~20 · 灵活切排队/优先插队/3道安全锁 · 即梦CLI/Updream实时积分与多账号隔离 · 桌面APFS零空间总汇夹+_旧版备份）
      │
-     └── 墨鱼丸工作台（独立桌面端 · github.com/1476560380-eng/moyuwanwww @ main）
-            └── 本地事务热桥（.runtime-bridge.json）接收 Staging 候选轨，一键合入出图出片
+     └── 墨鱼丸工作台（独立桌面端 · moyuwanwww v1.3.0）
+            ├── 本地事务热桥（.runtime-bridge.json + POST /providers/proxy-http 加密密钥零泄密代理桥）
+            └── 6大增强插件：丝滑性能总线 / UI双层 / 换装双层 / 坏片补拍 / 5×5宫格选集窗 / 智能寻母版先母后子接力
 ```
 
 ---
@@ -63,6 +60,20 @@
 | `scripts/sync_storyboard_to_script.py` | 分镜改词后反向同步回剧本 |
 | `scripts/create_handoff_conversation.sh` | **内置自动切窗接力脚本**：通过 Antigravity `ConversationService/CreateConversation` 创建/点火新干净窗口 |
 | `scripts/link_workspace.py` | **换电脑软链重绑 & 一键开新剧脚本**（自动修复全部 11 条软链接） |
+| `scripts/release_preflight.sh` | **洁净室发版预检门禁**：一键跑完 Node≥22.5 + 全量语法 + 路由闭环 + 隐私密钥扫描 + 3 套 20 项盲测 + 墨鱼丸校验 |
+
+### 3. 审片台 `④ 视频生成` 核心模块（`tools/video_studio/` · 纯 Node 内置零 npm 依赖）
+| 文件 | 职责 |
+| :--- | :--- |
+| `tools/video_studio/sqlite_store.mjs` | 基于 Node 原生 `node:sqlite` 的草稿、版本、任务队列、优先级、通道独立并发配置与标记导出持久化 |
+| `tools/video_studio/prompt_assembler.mjs` | 分镜提示词解析、镜头秒数双向推导、全品类穿戴防叠穿自动剥离与资产绑定分析 |
+| `tools/video_studio/adapter_runner.mjs` | 全通道统一运行器（即梦 CLI 原生驱动 / 墨鱼丸 `/providers/proxy-http` 零泄密密钥桥 / 多账号防串号隔离 / 实时余额与官方询价 / 跨机 `ffmpeg` 探测） |
+| `tools/video_studio/queue_worker.mjs` | 每通道独立并发调度器（1～20 永久记忆）、独立错峰、429 自动等位、尾帧依赖链唤醒与 `caffeinate` 防休眠 |
+| `tools/video_studio/video_gen_service.mjs` | 按集秒查、二审同源热同步、批量设参、整集红绿灯总检、标记定稿与桌面总汇编排 |
+| `tools/video_studio/unified_export.mjs` | 桌面 APFS 零空间克隆（`cp -c`）原件总汇引擎：`<章>-<段>.mp4` 统一命名、新出片自动追加不覆写旧片、手动同步旧版自动进 `_旧版备份/` |
+| `tools/video_studio/videogen_router.mjs` | 33 条 `/api/videogen/*` 生产路由、增量 SSE（1 KB/帧）推送、缩略图金字塔与媒体流服务 |
+| `tools/video_studio/video_gen_ui.html` | 零崩溃前端工作台（按需激活编辑器、左栏状态高亮、任务弹窗分页、通道分流与一键总汇同步） |
+| `tools/video_studio/tests/` | 4 套可移植回归测试（积分/时长 8/8、并发/切排队/安全锁 6/6、APFS 桌面总汇 6/6、Chrome 零崩溃压测） |
 
 ### 3. 导演审片台与墨鱼丸同步层
 | 文件 | 用途 |

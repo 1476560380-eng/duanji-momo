@@ -93,15 +93,10 @@
       .myw-vra-dot.ready { background: #f59e0b; }
       .myw-vra-dot.running {
         background: #3b82f6;
-        box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
-        animation: mywVraPulse 1.5s infinite;
+        box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
       }
       .myw-vra-dot.failed { background: #ef4444; }
       .myw-vra-dot.empty { background: #94a3b8; }
-      @keyframes mywVraPulse {
-        0%, 100% { opacity: 1; transform: scale(1); }
-        50% { opacity: 0.45; transform: scale(0.85); }
-      }
       .myw-vra-pill-tag {
         font-size: 10px;
         font-weight: 700;
@@ -348,6 +343,36 @@
         box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
         pointer-events: none;
       }
+
+      /* 选择章节左右快捷翻章按钮：[ ◀ 上一章 ] [ 第11章 ∨ ] [ 下一章 ▶ ] */
+      .myw-vra-ch-step-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        height: 32px;
+        padding: 0 9px;
+        border-radius: 7px;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1;
+        white-space: nowrap;
+        cursor: pointer;
+        border: 1px solid var(--line, #e2e8f0);
+        background: var(--surface, #ffffff);
+        color: var(--text, #374151);
+        transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+        flex-shrink: 0;
+      }
+      .myw-vra-ch-step-btn:hover:not(:disabled) {
+        border-color: var(--accent, #4f46e5);
+        background: rgba(79, 70, 229, 0.06);
+        color: var(--accent, #4f46e5);
+      }
+      .myw-vra-ch-step-btn:disabled {
+        opacity: 0.42;
+        cursor: not-allowed;
+      }
     `;
     document.head.appendChild(style);
   }
@@ -538,10 +563,16 @@
   }
 
   function flashAndScrollCard(cardEl, label) {
-    cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
     cardEl.classList.remove("myw-vra-flash-hit");
     void cardEl.offsetWidth;
     cardEl.classList.add("myw-vra-flash-hit");
+    cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    // 配合 content-visibility:auto，140ms 后做一次微校准，确保跨越未绘制卡片时 0px 落位误差
+    setTimeout(() => {
+      if (document.body.contains(cardEl)) {
+        cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 140);
     setTimeout(() => cardEl.classList.remove("myw-vra-flash-hit"), 2400);
     if (label) showToast(`已定位到 ${label}`, 1800);
   }
@@ -638,6 +669,12 @@
 
     const vw = window.innerWidth || 1440;
     const maxInline = vw < 1200 ? 2 : vw < 1460 ? 3 : 5;
+    // 严格签名防重绘：内容未变化时绝不碰 DOM，彻底杜绝触发其他 MutationObserver！
+    const barSig = `${maxInline}|${st.tourVideoId}|${st.overflowOpen ? 1 : 0}|` +
+      items.map((it) => `${it.videoId}:${it.displayLabel}:${it.isWorking ? 1 : 0}:${it.status}:${it.pillSuffix || ""}`).join(",");
+    if (wrap.dataset.renderSig === barSig) return;
+    wrap.dataset.renderSig = barSig;
+
     const inlineItems = items.slice(0, maxInline);
     const overflowItems = items.slice(maxInline);
 
@@ -737,6 +774,9 @@
           openRetakeDrawer(Number(btn.dataset.chapterNumber));
         });
       }
+      const btnSig = `${chNum}|${retakes.length}`;
+      if (btn.dataset.renderSig === btnSig) continue;
+      btn.dataset.renderSig = btnSig;
       btn.dataset.chapterNumber = String(chNum);
       btn.classList.toggle("has-retakes", retakes.length > 0);
       btn.title = retakes.length
@@ -944,17 +984,108 @@
   }
 
   // ============================================================
+  // 挂载点 4：「选择章节」左右快捷翻章按钮 [ ◀ 上一章 ] [ 第11章 ∨ ] [ 下一章 ▶ ]
+  // ============================================================
+  function computeChapterStepState(selectEl) {
+    const opts = Array.from(selectEl?.options || [])
+      .filter((o) => o && o.value !== "all" && !o.disabled)
+      .map((o) => ({ value: o.value, text: (o.textContent || "").trim() }));
+    const curVal = selectEl?.value || "all";
+    if (!opts.length) return { prevOpt: null, nextOpt: null, total: 0 };
+    if (curVal === "all") {
+      return { prevOpt: null, nextOpt: opts[0], total: opts.length };
+    }
+    const idx = opts.findIndex((o) => o.value === curVal);
+    if (idx < 0) return { prevOpt: null, nextOpt: opts[0], total: opts.length };
+    return {
+      prevOpt: idx > 0 ? opts[idx - 1] : null,
+      nextOpt: idx < opts.length - 1 ? opts[idx + 1] : null,
+      total: opts.length,
+    };
+  }
+
+  function renderChapterStepper() {
+    const chSel = document.querySelector('select[aria-label="选择章节"]');
+    if (!chSel) return;
+    const selectWrap = chSel.closest(".video-chapter-select");
+    const filterLabel = chSel.closest(".video-chapter-filter");
+    if (!selectWrap || !filterLabel) return;
+
+    let prevBtn = filterLabel.querySelector(".myw-vra-ch-prev");
+    let nextBtn = filterLabel.querySelector(".myw-vra-ch-next");
+
+    const bindStepButton = (btn, dir) => {
+      // 同时拦截 mousedown + click，彻底防止处于 <label> 内时误触弹出 26 章下拉框！
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const liveSel = document.querySelector('select[aria-label="选择章节"]');
+        if (!liveSel) return;
+        const stepSt = computeChapterStepState(liveSel);
+        const target = dir < 0 ? stepSt.prevOpt : stepSt.nextOpt;
+        if (!target) return;
+        setNativeSelectValue(liveSel, target.value);
+        setTimeout(renderChapterStepper, 30);
+      });
+    };
+
+    if (!prevBtn) {
+      prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "myw-vra-ch-step-btn myw-vra-ch-prev";
+      prevBtn.textContent = "◀ 上一章";
+      bindStepButton(prevBtn, -1);
+      selectWrap.insertAdjacentElement("beforebegin", prevBtn);
+    }
+    if (!nextBtn) {
+      nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "myw-vra-ch-step-btn myw-vra-ch-next";
+      nextBtn.textContent = "下一章 ▶";
+      bindStepButton(nextBtn, +1);
+      selectWrap.insertAdjacentElement("afterend", nextBtn);
+    }
+
+    if (!chSel.dataset.mywStepperBound) {
+      chSel.dataset.mywStepperBound = "1";
+      chSel.addEventListener("change", () => setTimeout(renderChapterStepper, 30));
+    }
+
+    const stepSt = computeChapterStepState(chSel);
+    const sig = `${chSel.value}|${stepSt.prevOpt?.value || ""}|${stepSt.nextOpt?.value || ""}|${stepSt.total}`;
+    if (filterLabel.dataset.mywStepSig === sig) return;
+    filterLabel.dataset.mywStepSig = sig;
+
+    prevBtn.disabled = !stepSt.prevOpt;
+    prevBtn.title = stepSt.prevOpt ? `上一章：${stepSt.prevOpt.text}` : (stepSt.total <= 1 ? "当前仅 1 章" : "已是第一章");
+    nextBtn.disabled = !stepSt.nextOpt;
+    nextBtn.title = stepSt.nextOpt ? `下一章：${stepSt.nextOpt.text}` : (stepSt.total <= 1 ? "当前仅 1 章" : "已是最后一章");
+  }
+
+  // ============================================================
   // 统一协调调度（单 MutationObserver + 防抖，离开视频页零开销）
   // ============================================================
+  let isSelfMutating = false;
   function renderAll() {
-    renderJumpBar();
-    renderChapterRetakeButtons();
-    renderCardBadges();
+    isSelfMutating = true;
+    try {
+      renderChapterStepper();
+      renderJumpBar();
+      renderChapterRetakeButtons();
+      renderCardBadges();
+    } finally {
+      setTimeout(() => { isSelfMutating = false; }, 0);
+    }
   }
 
   async function syncAndRender(forceFetch = false) {
     const toolbar = document.querySelector(".video-review-toolbar");
     if (!toolbar) return; // 不在「视频生成」页，直接退出（零开销）
+    if (!forceFetch && window.__mywPerfBus?.deferIfScrolling?.(() => syncAndRender(false))) return;
 
     const summaryText = toolbar.querySelector(".video-review-summary")?.textContent?.trim() || "";
     const dramaName = readDomDramaName();
@@ -975,7 +1106,14 @@
     st.observerTimer = setTimeout(() => {
       st.observerTimer = null;
       syncAndRender(forceFetch);
-    }, 160);
+    }, 450);
+  }
+
+  function isOwnNode(node) {
+    if (!node) return false;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || !el.closest) return false;
+    return Boolean(el.closest(`.${JUMP_BAR_CLASS}, .${RETAKE_BTN_CLASS}, .${CARD_BADGE_CLASS}, .myw-vra-ch-step-btn, #${DRAWER_ID}, .myw-vra-toast`));
   }
 
   function boot() {
@@ -1007,10 +1145,12 @@
       }
     });
 
-    const obs = new MutationObserver(() => {
-      if (document.querySelector(".video-review-toolbar")) {
-        scheduleSync(false);
-      }
+    const obs = new MutationObserver((records) => {
+      if (isSelfMutating) return;
+      if (!document.querySelector(".video-review-toolbar")) return;
+      // 忽略我们自己扩展节点内的任何变动，绝不自触发
+      const hasExternal = records.some((r) => !isOwnNode(r.target));
+      if (hasExternal) scheduleSync(false);
     });
     obs.observe(document.body, { childList: true, subtree: true });
 

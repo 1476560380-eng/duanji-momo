@@ -20,3 +20,8 @@ tools/.gemini_image_ledger.json
 tools/.agy_connection.json
 tools/workspaces.json
 drama.meta.json
+
+# Video Studio standalone provider API keys & local export path config
+tools/.videogen_provider_keys.json
+tools/.videogen_export_config.json
+06_成片导出/

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 安全覆写部署脚本：将 GitHub 拉取的 moyuwanwww 源码（v1.2.0）安全覆写到官方 墨鱼丸工作台.app
+# 安全覆写部署脚本：将 GitHub 拉取的 moyuwanwww 源码（v1.3.0）安全覆写到官方 墨鱼丸工作台.app
 # 严格保留官方客户端的 resources/cli（即梦/豆包内核）、resources/tools（ffmpeg）、node_modules 与用户 data/ 数据！
 set -euo pipefail
 
@@ -67,16 +67,21 @@ rsync -a \
   --exclude='*.bak-*' \
   "$SRC_REPO/" "$DST_APP/"
 
-# 3. 语法与关键文件自检
+# 3. 语法与关键文件自检（含 v1.3.0 密钥代理桥 + 6 大外挂插件）
 for f in \
   "$DST_APP/electron/main.mjs" \
   "$DST_APP/electron/project-storage.mjs" \
   "$DST_APP/electron/multi-project-bridge.mjs" \
   "$DST_APP/electron/workspace-hot-sync.mjs" \
+  "$DST_APP/dist/perf-smooth.js" \
+  "$DST_APP/dist/hot-sync-ui.js" \
+  "$DST_APP/dist/image-context-copy.js" \
   "$DST_APP/dist/review-studio-shell.js" \
   "$DST_APP/dist/ui-template-tab.js" \
   "$DST_APP/dist/variant-outfit-tab.js" \
-  "$DST_APP/dist/video-review-assist.js"; do
+  "$DST_APP/dist/video-review-assist.js" \
+  "$DST_APP/dist/chapter-grid-picker.js" \
+  "$DST_APP/dist/smart-template-relay.js"; do
   if [ -f "$f" ]; then
     node --check "$f"
   else
@@ -85,9 +90,15 @@ for f in \
   fi
 done
 
+# 校验 v1.3.0 本地密钥代理桥是否存在
+if ! grep -q "/providers/proxy-http" "$DST_APP/electron/multi-project-bridge.mjs"; then
+  echo "❌ 覆写后缺失 /providers/proxy-http 通道代理桥"
+  exit 1
+fi
+
 if [ ! -d "$DST_APP/resources/cli" ]; then
   echo "⚠️ 提示：目标客户端未发现 resources/cli，请确认先安装了官方完整版墨鱼丸工作台.app"
 fi
 
-echo "✅ 墨鱼丸安全覆写完成（node --check 全绿；已保留 resources/cli、resources/tools、node_modules、data）"
+echo "✅ 墨鱼丸 v1.3.0 安全覆写完成（13 项语法全绿 + 密钥代理桥就绪；已保留 resources/cli、resources/tools、node_modules、data）"
 echo "   如需回退，可从备份恢复：$BACKUP_DIR"

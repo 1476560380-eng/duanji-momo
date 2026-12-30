@@ -168,6 +168,29 @@ def main():
               f"未导入={missing or '无'} · 内容不一致={mismatched[:6] or '无'}",
               "touch 对应分镜文件触发热同步重扫，或在墨鱼丸「双开与更新」合入候选版本")
 
+    # ⑦ v3.0 视频生成引擎环境与墨鱼丸密钥桥体检
+    import shutil, subprocess
+    node_bin = shutil.which("node") or "/opt/homebrew/bin/node"
+    node_ok, node_ver = False, "未安装"
+    if node_bin and os.path.exists(node_bin):
+        try:
+            node_ver = subprocess.check_output([node_bin, "-v"], text=True, timeout=3).strip()
+            parts = [int(x) for x in node_ver.lstrip("v").split(".")[:2]]
+            node_ok = (parts[0] > 22) or (parts[0] == 22 and parts[1] >= 5)
+        except Exception:
+            pass
+    check("⑦ Node.js >= 22.5（支持内置 node:sqlite）", node_ok,
+          f"当前={node_ver} ({node_bin})", "运行 brew install node 升级到 Node 22.5+ / 24 LTS")
+
+    if ws_list:
+        hit = next((w for w in ws_list.get("workspaces", []) if os.path.realpath(w.get("root", "")) == root), None)
+        if hit:
+            q = urllib.parse.quote(hit["id"])
+            vg_st = http_json(f"http://127.0.0.1:{REVIEW_PORT}/api/videogen/unified-export/status?ws={q}", timeout=5)
+            check("⑦+ 审片台 ④视频生成 & 桌面总汇接口就绪", bool(vg_st and vg_st.get("ok")),
+                  f"桌面总汇={vg_st.get('folderName') if vg_st else '-'} ({vg_st.get('fileCount', 0) if vg_st else 0} 段)",
+                  "重启审片台 3890 检查 tools/video_studio/ 是否完整")
+
     failed = [r for r in results if not r[1]]
     print(f"\n🩺 项目联通体检：{root}\n")
     for name, ok, detail, fix in results:

@@ -1,6 +1,6 @@
 # 大觉工作流 × 导演审片台 × 墨鱼丸工作台 — 新机迁移与 AI 全链路对接手册
 
-> **版本基线**：`wanzheng-chengguo v2.0.0`（`duanji-momo v3.2.0` + `Review Studio v2.5.0` + `moyuwanwww v1.2.0`）  
+> **版本基线**：`wanzheng-chengguo v3.0.0`（`duanji-momo v3.3.0` + `Review Studio v3.0.0` + `moyuwanwww v1.3.0`）  
 > **适用对象**：  
 > 1. **人类导演**：换一台全新 macOS 电脑，10 分钟从零还原整套工业化短剧/漫剧生产环境；  
 > 2. **AI 代理（Antigravity / Codex / Claude 等）**：接手本工作流后，精确掌握 **8 个工站** 的文件真相源、CLI 命令、HTTP 接口契约、门禁闭环与交接协议，做到换电脑、换窗口、换剧目零断层直接开工。
@@ -17,46 +17,46 @@
                 ▼                                       ▼
 ┌────────────────────────────────────┐   ┌───────────────────────────────────┐
 │  1. 大觉工作流母库 (duanji-momo)    │   │  2. 导演审片台 (Review Studio)    │
-│  github.com/.../duanji-momo v3.2.0 │   │  http://127.0.0.1:3890 (v2.5.0)   │
-│  · rules_and_guides/ 规范与画风模板 │   │  · 轻量讨论 / 3档引擎(自动/智谱/CLI)│
-│  · director_skill/ 导演分镜内核     │   │  · 模式2 全直落 + 青标1秒回滚      │
-│  · scripts/ 五重确定性门禁与工具    │   │  · 时间线手调秒数 + 整集总检包     │
-│  · sync_to_moyuwan.mjs 同步引擎    │   │  · 本地0积分局部补拍拼接引擎       │
-│  · tools/moyuwan_plugins/ 插件与守护│   │  · Gemini FIFO出图 + edge-tts快播  │
+│  github.com/.../duanji-momo v3.3.0 │   │  http://127.0.0.1:3890 (v3.0.0)   │
+│  · rules_and_guides/ 规范与画风模板 │   │  · ①一审/②分镜/③二审+0积分补拍拼接 │
+│  · director_skill/ 导演分镜内核     │   │  · ④视频生成全栈(node:sqlite+零崩溃)│
+│  · scripts/ 五重门禁+发版预检门禁   │   │  · 独立并发1~20+切排队+插队+3安全锁│
+│  · sync_to_moyuwan.mjs 同步引擎    │   │  · 即梦CLI/Updream实时余量+账号隔离│
+│  · tools/moyuwan_plugins/ 6插件守护 │   │  · 桌面APFS零空间总汇夹+_旧版备份  │
 └───────────────┬────────────────────┘   └─────────────────┬─────────────────┘
-                │ 软链接挂载 (link_workspace.py)           │ HTTP + SSE + 热桥
+                │ 软链接挂载 (link_workspace.py)           │ HTTP + 增量SSE + 密钥代理桥
                 ▼                                          ▼
 ┌────────────────────────────────────┐   ┌───────────────────────────────────┐
-│  剧目独立工作区 (<剧目目录>)        │   │  3. 墨鱼丸工作台 (moyuwanwww v1.2) │
+│  剧目独立工作区 (<剧目目录>)        │   │  3. 墨鱼丸工作台 (moyuwanwww v1.3) │
 │  · 01_原著小说/   02_拆段大纲/      │══▶│  ~/Desktop/墨鱼丸工作台.app        │
 │  · 03_分镜成品/   04_资产与参考图/  │   │  · 分片防OOM存储 (project-parts/) │
-│  · 05_审片复盘/   context_and_assets│   │  · 本地热桥 (.runtime-bridge.json) │
-│  · rules_and_guides/ (本地画风/口味)│   │  · 3大插件：UI双层 / 换装双层 /    │
-│  · scripts_local/ (可选剧目专属门禁)│   │    坏片巡检+本章补拍抽屉           │
+│  · 05_审片复盘/   context_and_assets│   │  · 热桥+POST /providers/proxy-http│
+│  · rules_and_guides/ (本地画风/口味)│   │  · 6大插件：丝滑总线/UI双层/换装/  │
+│  · scripts_local/ (可选剧目专属门禁)│   │    坏片补拍/5×5宫格选集/寻母版接力 │
 └────────────────────────────────────┘   └─────────────────┬─────────────────┘
-                                                           │ 每30秒硬链导出
+                                                           │ APFS 0空间克隆 / 硬链导出
                                                            ▼
                                          ┌───────────────────────────────────┐
-                                         │ ~/Desktop/墨鱼丸视频导出/<剧名>/   │
-                                         │ S01E01_v1.mp4, S01E01_v2.mp4 ...  │
+                                         │ ~/Desktop/<剧名>_视频原件总汇/     │
+                                         │ 2-1.mp4, 7-1.mp4 ... + _旧版备份/ │
                                          └───────────────────────────────────┘
 ```
 
 ### 三大 GitHub 仓库定位
 | 仓库 | 地址 | 当前版本 / 分支 | 职责 |
 | :--- | :--- | :--- | :--- |
-| **大觉工作流母库** | `https://github.com/1476560380-eng/duanji-momo.git` | `main` · `v3.2.0` | 上游编剧/分镜规范、5 重 CLI 门禁、审片台 v2.5.0、补拍拼接引擎、墨鱼丸插件与守护安装脚本 |
-| **墨鱼丸桌面源码** | `https://github.com/1476560380-eng/moyuwanwww.git` | `main` & `feat/multi-project-studio` · `v1.2.0` | 墨鱼丸 Electron 定制层（热桥、分片存储、勾选局部合入、标记导出 IPC、3 大注入插件） |
-| **完整成果合集库** | `https://github.com/1476560380-eng/wanzheng-chengguo-1.0.git` | `main` · `v2.0.0`（保留 `v1.0.0` 可回滚） | 一键快照整合版：同库包含干净的 `duanji-momo/` + `moyuwanwww/` + 本迁移手册 |
+| **大觉工作流母库** | `https://github.com/1476560380-eng/duanji-momo.git` | `main` · `v3.3.0` | 上游编剧/分镜规范、5 重 CLI 门禁、审片台 v3.0.0（含 ④视频生成全栈与桌面总汇）、6 大插件部署与发版预检门禁 |
+| **墨鱼丸桌面源码** | `https://github.com/1476560380-eng/moyuwanwww.git` | `main` · `v1.3.0` | 墨鱼丸 Electron 定制层（热桥、`/providers/proxy-http` 密钥代理桥、分片存储、6 大注入插件） |
+| **完整成果合集库** | `https://github.com/1476560380-eng/wanzheng-chengguo-1.0.git` | `main` · `v3.0.0`（保留 `v1.0.0`/`v2.0.0` 可回滚） | 一键快照整合版：同库包含干净的 `duanji-momo/` + `moyuwanwww/` + 本迁移手册 |
 
 ---
 
 ## 二、 新 Mac 10 分钟冷启动 Checklist（人类导演操作表）
 
-> 按顺序勾选执行；全套脚本零第三方 npm/pip 工程依赖（Python 全标准库，Node 全内置模块）。
+> 按顺序勾选执行；全套脚本零第三方 npm/pip 工程依赖（Python 全标准库，Node 全内置模块含 `node:sqlite`）。
 
 ### Step 1：安装基础系统工具（macOS）
-- [ ] 安装 Homebrew、Node.js（≥ 20）、Python（≥ 3.9）、FFmpeg：
+- [ ] 安装 Homebrew、**Node.js（≥ 22.5，推荐 Node 24 LTS，支持内置 `node:sqlite`）**、Python（≥ 3.9）、FFmpeg：
   ```bash
   brew install node python3 ffmpeg
   ```
@@ -314,4 +314,26 @@ python3 "<WS>/scripts/check_continuity.py" --workspace "<WS>" <上一集号> <�
 | 审片台总检找不到 `validate_ui.py` | 新剧目没有 `scripts_local/` | v3.2.0 起审片台已自动回退到母库 `scripts/validate_ui.py` & `validate_ai_pitfalls.py` |
 | 墨鱼丸视频导出文件夹没有新成片 | 视频同步守护未装或路径不对 | `bash ~/Downloads/大觉工作流/duanji-momo/tools/moyuwan_plugins/install_video_sync_daemon.sh` |
 | 审片台智谱快车道报错 401/未配置 | 缺少 `tools/.zhipu_config.json` | 复制 `.zhipu_config.example.json` 填入真实 Key，或设 `ZHIPU_API_KEY` |
-| 补拍切片报 `ffmpeg` 未找到 | Intel Mac 或未装 ffmpeg | `brew install ffmpeg`（`retake_engine.mjs` 已同时支持 Apple Silicon `/opt/homebrew/bin` 与 Intel `/usr/local/bin`） |
+| 补拍切片报 `ffmpeg` 未找到 | Intel Mac 或未装 ffmpeg | `brew install ffmpeg`（`retake_engine.mjs` 与 `video_studio` 已自动探测 `/opt/homebrew/bin`、`/usr/local/bin` 与墨鱼丸内置 `resources/tools/`） |
+| 启动 `3890` 报 `Cannot find module 'node:sqlite'` | Node.js 版本低于 22.5 | `brew install node` 升级到 Node 22.5+ / 24 LTS 后重跑 `install_review_server_daemon.sh` |
+| 换用新通道（如 `Up视频2`）提示请重启墨鱼丸 | 墨鱼丸运行的是旧版未激活 `/providers/proxy-http` | 退出并重新打开一次墨鱼丸工作台（确保已用 `deploy_moyuwan_overlay.sh` 覆写到 v1.3.0） |
+| 桌面总汇夹想更新已重绘的旧段视频 | 自动同步为保护剪映工程不静默覆写旧片 | 在审片台顶栏点一次 `🔄 同步总汇`（覆写前旧片自动归入 `_旧版备份/`，绝不丢片） |
+
+---
+
+## 五、 3.0 新增核心模块速查（审片台 v3.0.0 × 墨鱼丸 v1.3.0）
+
+1. **④ 视频生成全栈工作台（`tools/video_studio/`）**：
+   - 本地 `05_审片复盘/video_studio/video_studio.sqlite` 独立存储每部剧的草稿、版本、队列、优先级与通道独立并发上限（每通道 1～20 永久记忆），零串剧、零第三方 npm 依赖；
+   - 审片台经墨鱼丸 `POST /providers/proxy-http` 本地密钥代理桥直通所有服务商通道，严格按通道 ID 隔离多账号密钥（绝不把旧账号密钥套到新账号上）；
+   - 重启 `3890` 守护前务必确认无 `submitting` 在途提交任务，避免中断扣费请求。
+2. **桌面 APFS 零空间视频原件总汇（`unified_export.mjs`）**：
+   - 自动汇总全剧成片至 `~/Desktop/<剧名>_视频原件总汇/`，采用 `<章>-<段>.mp4` 原件命名与 macOS APFS `cp -c` 写时复制克隆（0 额外硬盘空间、0 内存常驻、绝不动原文件夹）；
+   - 全新出片 1ms 自动追加（绝不静默覆写已有文件保护剪映工程），点顶栏 `🔄 同步总汇` 可增量更新旧段并将被替换旧片移入 `_旧版备份/`。
+3. **洁净室发版预检门禁（`scripts/release_preflight.sh`）**：
+   - 任何时候修改核心代码或准备推送 GitHub 前，运行：
+     ```bash
+     bash scripts/release_preflight.sh --moyuwan /path/to/moyuwanwww
+     ```
+   - 自动串联执行：Node ≥ 22.5 检查 → 全量 JS/MJS 语法 → 33 条 API 路由与零外部依赖核查 → 隐私/密钥/个人路径扫描 → 20 项回归盲测 → `moyuwanwww` 13 文件完整性与代理桥校验。
+
